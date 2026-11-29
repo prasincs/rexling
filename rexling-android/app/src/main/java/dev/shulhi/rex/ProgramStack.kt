@@ -1,7 +1,10 @@
 package dev.shulhi.rex
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.foundation.background
@@ -86,8 +89,11 @@ internal fun programStackPaintedWidth(count: Int,framed: Boolean=false): Dp {
     }
     if(catalog!=null) {
         val assets=LocalContext.current.assets
-        val picture=remember(assets,catalog) {ProgramTilePicture.load(assets,catalog)}
-        Canvas(modifier) {picture.draw(drawContext.canvas.nativeCanvas,size.width,size.height,rotation)}
+        // Never parse the tile catalog on the main thread: draw nothing for the frame or two until it's ready.
+        val picture by produceState(ProgramTilePicture.cached(catalog),assets,catalog) {
+            if(value==null) value=withContext(Dispatchers.Default) {ProgramTilePicture.load(assets,catalog)}
+        }
+        Canvas(modifier) {picture?.draw(drawContext.canvas.nativeCanvas,size.width,size.height,rotation)}
         return
     }
     val dark=LocalTerminalPalette.current.dark

@@ -26,9 +26,16 @@ internal class ProgramTilePicture private constructor(private val picture: Pictu
     }
     companion object {
         private var catalog: JSONObject?=null
-        private val cache=mutableMapOf<String,ProgramTilePicture>()
-        @Synchronized fun load(assets: AssetManager,name: String): ProgramTilePicture = cache.getOrPut(name) {
-            val icons=catalog ?: assets.open("program_tiles.json").bufferedReader().use {JSONObject(it.readText()).getJSONObject("icons")}.also {catalog=it}
+        private val cache=java.util.concurrent.ConcurrentHashMap<String,ProgramTilePicture>()
+        /** Non-blocking: the recorded picture if it is ready, for the first composition. */
+        fun cached(name: String): ProgramTilePicture? = cache[name]
+        /** Parses the 2 MB catalog off the main thread at app start, so tiles are usually ready before first frame. */
+        fun preload(assets: AssetManager) {synchronized(this) {catalog(assets)}}
+        private fun catalog(assets: AssetManager): JSONObject =
+            catalog ?: assets.open("program_tiles.json").bufferedReader().use {JSONObject(it.readText()).getJSONObject("icons")}.also {catalog=it}
+        /** Parses and records; may take tens of ms the first time. Call off the main thread. */
+        fun load(assets: AssetManager,name: String): ProgramTilePicture = cache[name] ?: synchronized(this) {cache.getOrPut(name) {
+            val icons=catalog(assets)
             val picture=Picture();val canvas=picture.beginRecording(61,48)
             val commands=icons.getJSONArray(name)
             for(i in 0 until commands.length()) {
@@ -45,7 +52,7 @@ internal class ProgramTilePicture private constructor(private val picture: Pictu
                 }
             }
             picture.endRecording();ProgramTilePicture(picture)
-        }
+        }}
         private fun JSONObject.float(key: String)=getDouble(key).toFloat()
         private fun path(command: JSONObject)=requireNotNull(PathParser.createPathFromPathData(command.getString("path"))).apply {
             fillType=if(command.optBoolean("evenOdd")) Path.FillType.EVEN_ODD else Path.FillType.WINDING

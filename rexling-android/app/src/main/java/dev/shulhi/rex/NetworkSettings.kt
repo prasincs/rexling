@@ -26,6 +26,8 @@ class RexApplication: Application() {
         Thread({runCatching {NativeBridge.preload()}},"rex-native-preload").start()
         // Warm the terminal font cache in parallel; TerminalView would otherwise load it on the main thread.
         Thread({StartupTrace.section("preload terminal fonts") {runCatching {TerminalFonts.preload(this)}}},"rex-font-preload").start()
+        // The program-tile catalog is a 2 MB JSON asset; parse it here instead of during first composition.
+        Thread({StartupTrace.section("preload program tiles") {runCatching {ProgramTilePicture.preload(assets)}}},"rex-tile-preload").start()
         StartupTrace.section("PortForwards.initialize") {PortForwards.initialize(this)}
         StartupTrace.section("NetworkSettings.initialize") {NetworkSettings.initialize(this)}
     }
