@@ -81,7 +81,11 @@ def main():
         env["CXX_aarch64_linux_android"] = str(compiler) + "++"
         env["AR_aarch64_linux_android"] = str(compiler_root / "bin/llvm-ar")
         env["CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"] = str(compiler)
-        env["CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS"] = "-C link-arg=-Wl,-z,max-page-size=16384"
+        # Panic locations embed source paths in .rodata. Remap the Cargo home and this checkout so
+        # the shipped library does not depend on (or reveal) where it was built.
+        cargo_home = Path(env.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
+        remap = f"--remap-path-prefix={cargo_home}=/cargo --remap-path-prefix={ROOT.parent.resolve()}=/rexling"
+        env["CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS"] = "-C link-arg=-Wl,-z,max-page-size=16384 " + remap
     if not args.host_test:
         network = ROOT.parent / "rexling-network"
         network_prefix = ROOT / ".build/network-arm64"
