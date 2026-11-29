@@ -223,42 +223,9 @@ func dialNetwork(ctx context.Context, builtIn bool, address string) (net.Conn, e
 		if err != nil {
 			return nil, err
 		}
-		if err := tailRunning(ctx, server); err != nil {
-			return nil, err
-		}
 		return server.Dial(ctx, "tcp", address)
 	}
 	return (&net.Dialer{KeepAlive: 20 * time.Second}).DialContext(ctx, "tcp", address)
-}
-
-// tailRunning waits, within ctx, until the built-in node is Running. The node starts in the
-// background on configure and takes from a fraction of a second to a few seconds to reach the
-// control server and a relay; dialing before then fails and the caller backs off before retrying.
-// States that need the user (sign-in, machine approval) fail at once instead of waiting.
-func tailRunning(ctx context.Context, server *tsnet.Server) error {
-	local, err := server.LocalClient()
-	if err != nil {
-		return err
-	}
-	for {
-		current, err := local.StatusWithoutPeers(ctx)
-		if err == nil {
-			switch current.BackendState {
-			case "Running":
-				return nil
-			case "NeedsLogin", "NeedsMachineAuth", "Stopped":
-				return fmt.Errorf("built-in Tailscale is not connected (%s)", current.BackendState)
-			}
-		}
-		select {
-		case <-ctx.Done():
-			if err != nil {
-				return err
-			}
-			return fmt.Errorf("built-in Tailscale is still starting (%s)", current.BackendState)
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
 }
 
 // Cancelling unfinished enrollment must not reset SSH clients or other routes.
