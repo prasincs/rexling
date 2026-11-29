@@ -32,6 +32,13 @@ internal object StartupTrace {
         if (!finished) Log.i(TAG, "$name at +${SystemClock.uptimeMillis() - processStart} ms (${Thread.currentThread().name})")
     }
 
+    private val milestones = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /** Logs [name] once per process, even after the first frame (e.g. the first server connection). */
+    fun milestone(name: String) {
+        if (milestones.add(name)) Log.i(TAG, "$name at +${SystemClock.uptimeMillis() - processStart} ms (${Thread.currentThread().name})")
+    }
+
     fun firstFrame() {
         if (finished) return
         mark("first frame")

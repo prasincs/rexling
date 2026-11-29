@@ -2,6 +2,8 @@ package dev.shulhi.rex
 
 object NativeBridge {
     init { StartupTrace.section("loadLibrary rex_android") { System.loadLibrary("rex_android") } }
+    /** Touching the object loads the native libraries; called on a background thread at startup. */
+    fun preload() {}
     @JvmStatic external fun create(): Long
     @JvmStatic external fun command(handle: Long, request: String): String
     @JvmStatic external fun poll(handle: Long, after: Long): String

@@ -22,6 +22,8 @@ class RexApplication: Application() {
     override fun onCreate() {
         super.onCreate()
         StartupTrace.mark("Application.onCreate")
+        // Start loading librex_android (Rust + Go, ~30 MB) right away, so the main thread doesn't wait for it later.
+        Thread({runCatching {NativeBridge.preload()}},"rex-native-preload").start()
         // Warm the terminal font cache in parallel; TerminalView would otherwise load it on the main thread.
         Thread({StartupTrace.section("preload terminal fonts") {runCatching {TerminalFonts.preload(this)}}},"rex-font-preload").start()
         StartupTrace.section("PortForwards.initialize") {PortForwards.initialize(this)}

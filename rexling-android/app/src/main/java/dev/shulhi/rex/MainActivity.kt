@@ -77,8 +77,9 @@ class MainActivity : ComponentActivity() {
                 override fun onDraw() {StartupTrace.firstFrame();decor.post {decor.viewTreeObserver.removeOnDrawListener(this)}}
             })
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) installLaunchReveal()
-        consumeAlert(intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) StartupTrace.section("launch reveal") {installLaunchReveal()}
+        StartupTrace.section("RexModel + alerts") {consumeAlert(intent)}
+        StartupTrace.mark("setContent")
         enableEdgeToEdge(statusBarStyle=SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),navigationBarStyle=SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         setContent {
             val dark=when(model.appearance) {Appearance.SYSTEM->isSystemInDarkTheme();Appearance.DARK->true;Appearance.LIGHT->false}
