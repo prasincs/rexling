@@ -42,3 +42,9 @@ gradle :app:shareRelease
 set -- dist/Rexling-*-release.apk
 [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "expected exactly one shareRelease APK, got: $*" >&2; exit 1; }
 echo "built $1"
+
+# Keep this build's R8 mapping outside the cache so obfuscated names in traces and crash
+# reports can be decoded later (exported by the `symbols` target; never served).
+mkdir -p /out/symbols
+cp app/build/outputs/mapping/release/mapping.txt /out/symbols/mapping.txt
+git -C /src rev-parse HEAD > /out/symbols/commit.txt
