@@ -19,7 +19,7 @@ def main():
     ndk = sdk / "ndk/30.0.16248370"
     host = "darwin-x86_64" if os.uname().sysname == "Darwin" else "linux-x86_64"
     tools = ndk / "toolchains/llvm/prebuilt" / host / "bin"
-    parser=argparse.ArgumentParser();parser.add_argument("--apk",default="app/build/outputs/apk/debug/app-debug.apk");parser.add_argument("--require-release",action="store_true")
+    parser=argparse.ArgumentParser();parser.add_argument("--apk",default="app/build/outputs/apk/debug/app-debug.apk");parser.add_argument("--require-release",action="store_true");parser.add_argument("--package",default="dev.shulhi.rex",help="expected applicationId (default dev.shulhi.rex)")
     args=parser.parse_args()
     apk=ROOT / args.apk
     env = os.environ.copy()
@@ -59,7 +59,7 @@ def main():
     assert any(item["name"].endswith("libc++_shared.so") for item in libraries)
     assert any(item["name"].endswith("librex_network.so") for item in libraries)
     manifest = run([sdk / "cmdline-tools/latest/bin/apkanalyzer", "manifest", "print", apk])
-    assert 'package="dev.shulhi.rex"' in manifest
+    assert f'package="{args.package}"' in manifest, f"expected package {args.package}"
     debuggable='android:debuggable="true"' in manifest
     if args.require_release:
         assert not debuggable,"Release must not be debuggable"
