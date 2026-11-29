@@ -17,8 +17,16 @@ data class TerminalMetrics(val cellWidth: Float, val cellHeight: Float, val base
 
 /** Nerd Font Mono keeps icon glyphs and text on the same fixed grid on every device. */
 class TerminalFonts(private val context: Context,private val compositeFallback: Boolean=Build.VERSION.SDK_INT>=29) {
-    private val faces=if(compositeFallback && Build.VERSION.SDK_INT>=29) Api29.faces(context.resources)
-        else listOf(R.font.jetbrains_nerd_regular,R.font.jetbrains_nerd_bold,R.font.jetbrains_nerd_italic,R.font.jetbrains_nerd_bold_italic).map(context.resources::getFont)
+    companion object {
+        /** Loads the terminal fonts (~11 MB) into their caches; call off the main thread at startup. */
+        fun preload(context: Context) {
+            if(Build.VERSION.SDK_INT>=29) Api29.faces(context.resources)
+            else NERD.forEach(context.resources::getFont)
+        }
+        private val NERD=listOf(R.font.jetbrains_nerd_regular,R.font.jetbrains_nerd_bold,R.font.jetbrains_nerd_italic,R.font.jetbrains_nerd_bold_italic)
+    }
+    private val faces=StartupTrace.section("terminal fonts") {if(compositeFallback && Build.VERSION.SDK_INT>=29) Api29.faces(context.resources)
+        else NERD.map(context.resources::getFont)}
     val regular: Typeface get()=faces[0]
     val bold: Typeface get()=faces[1]
     val italic: Typeface get()=faces[2]

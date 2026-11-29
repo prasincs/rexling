@@ -22,6 +22,8 @@ class RexApplication: Application() {
     override fun onCreate() {
         super.onCreate()
         StartupTrace.mark("Application.onCreate")
+        // Warm the terminal font cache in parallel; TerminalView would otherwise load it on the main thread.
+        Thread({StartupTrace.section("preload terminal fonts") {runCatching {TerminalFonts.preload(this)}}},"rex-font-preload").start()
         StartupTrace.section("PortForwards.initialize") {PortForwards.initialize(this)}
         StartupTrace.section("NetworkSettings.initialize") {NetworkSettings.initialize(this)}
     }
@@ -32,6 +34,10 @@ internal object NetworkSettings {
     private lateinit var context: Application
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val mutex=Mutex()
+    /** Completes once the saved network configuration is installed in the native module. */
+    private val ready=CompletableDeferred<Unit>()
+    val isReady get()=ready.isCompleted
+    suspend fun awaitReady()=ready.await()
     val status=MutableStateFlow(JSONObject())
     val revision=MutableStateFlow(0L)
     val sshKeys=MutableStateFlow<List<SshKeyInfo>>(emptyList())
@@ -64,6 +70,7 @@ internal object NetworkSettings {
     fun selectedKey(endpoint: String)=keyLibrary().selected(endpoint)
     suspend fun checkServer(endpoint: String,route: ServerNetworkRoute,keyId: String?): ServerUrlCheck =
         withContext(serverChecks) {
+            awaitReady()
             val response=try {
                 val key=keyId?.let {decrypt(keyLibrary().secret(it))}.orEmpty()
                 JSONObject(NativeBridge.probeServer(endpoint,route==ServerNetworkRoute.BUILTIN,key))
@@ -103,17 +110,30 @@ internal object NetworkSettings {
             preferences.edit().putString("routes",routes.toString()).putBoolean("tailscale_prepared",tailscaleEnabled)
                 .putBoolean("built_in",false).putBoolean("per_server_routes",true).commit()
         }
-        StartupTrace.section("network: migrateKeys") {migrateKeys()}
-        // Install configuration before any terminal or monitoring service can connect.
-        StartupTrace.section("network: interfaces") {interfaces()}
-        StartupTrace.section("network: configure") {configure()}
-        scope.launch {while(isActive) {runCatching {status.value=command("status")};delay(1500)}}
-        val manager=context.getSystemService(android.net.ConnectivityManager::class.java)
-        runCatching {manager.registerDefaultNetworkCallback(object: android.net.ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: android.net.Network) {scope.launch {interfaces()}}
-            override fun onLost(network: android.net.Network) {scope.launch {interfaces()}}
-            override fun onLinkPropertiesChanged(network: android.net.Network,properties: android.net.LinkProperties) {scope.launch {interfaces()}}
-        })}
+        // Loading the native library, reading interfaces, decrypting SSH keys and starting built-in
+        // Tailscale are kept off the main thread so they don't delay the first frame. Connections wait
+        // for [awaitReady], so configuration is still installed before any terminal or monitor connects,
+        // and later changes queue behind the same mutex.
+        scope.launch {
+            try {
+                mutex.withLock {
+                    StartupTrace.section("network: migrateKeys") {migrateKeys()}
+                    StartupTrace.section("network: interfaces") {interfaces()}
+                    StartupTrace.section("network: configure") {configure(startup=true)}
+                }
+            } catch(error: Exception) {
+                android.util.Log.w("RexNetwork","Network setup failed",error)
+            } finally {
+                ready.complete(Unit)
+            }
+            val manager=context.getSystemService(android.net.ConnectivityManager::class.java)
+            runCatching {manager.registerDefaultNetworkCallback(object: android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {scope.launch {interfaces()}}
+                override fun onLost(network: android.net.Network) {scope.launch {interfaces()}}
+                override fun onLinkPropertiesChanged(network: android.net.Network,properties: android.net.LinkProperties) {scope.launch {interfaces()}}
+            })}
+            while(isActive) {runCatching {status.value=command("status")};delay(1500)}
+        }
     }
     private fun interfaces() {
         val list=JSONArray()
@@ -129,14 +149,15 @@ internal object NetworkSettings {
         }}
         command("interfaces",JSONObject().put("interfaces",list))
     }
-    private fun configure(): String? {
+    /** [startup] installs the saved configuration; it is not a change, so connections are not retried. */
+    private fun configure(startup: Boolean=false): String? {
         val ssh=JSONObject();val library=keyLibrary()
         library.assigned().forEach {(endpoint,id)->runCatching {ssh.put(endpoint,JSONObject().put("key",decrypt(library.secret(id))))}}
         val config=JSONObject().put("built_in",builtIn).put("control_url",controlUrl).put("hostname",hostname).put("directory",context.filesDir.resolve("tailscale").absolutePath)
             .put("built_in_suspended",preferences.getBoolean("tailscale_suspended",false)).put("built_in_enabled",tailscaleEnabled).put("routes",JSONObject(preferences.getString("routes","{}")!!))
             .put("ssh",ssh).put("trusted",JSONObject(preferences.getString("trusted","{}")!!))
         val error=command("configure",JSONObject().put("config",config)).optString("error").takeIf {it.isNotEmpty()}
-        if(error==null) revision.value=revision.value+1
+        if(error==null && !startup) revision.value=revision.value+1
         return error
     }
     suspend fun save(enabled: Boolean,url: String): String? = withContext(Dispatchers.IO) {mutex.withLock {
@@ -217,7 +238,7 @@ internal object NetworkSettings {
         saveLibrary(library)
         preferences.edit().putString("trusted",trusted.toString()).putString("routes",routes.toString()).commit();configure()
     }}}
-    suspend fun login(): String? = withContext(Dispatchers.IO) {command("login").optString("error").takeIf {it.isNotEmpty()}}
+    suspend fun login(): String? = withContext(Dispatchers.IO) {awaitReady();command("login").optString("error").takeIf {it.isNotEmpty()}}
 }
 
 /** Validation for the built-in Tailscale device name: one DNS label, as Tailscale machine names are. */

@@ -217,6 +217,7 @@ internal class RexConnection(application: Application, private val scope: Corout
     @Volatile var visible = true
         set(value) {if(field!=value){field=value;if(!value) {pendingTabOrder=null;pendingPaneOrder=null;cancelDisplay();resetModifiers();cancelKeyRepeats();resizeJob?.cancel()} else {activation.navigate();queueDisplay(state.value)};command("visibility","visible" to value);if(value) sendMirror()}}
     private var pollJob: Job? = null
+    private var pendingConnect: Job? = null
 
     init {
         try {
@@ -382,9 +383,12 @@ internal class RexConnection(application: Application, private val scope: Corout
         paneFrames=emptyMap()
         lastSessionId=preferences.getString("last_session:$value","").orEmpty()
         preferences.edit { putString("endpoint", value) }
-        command("connect", "server" to value)
+        // Saved network configuration is installed off the main thread at startup; connect after it.
+        pendingConnect?.cancel()
+        if (NetworkSettings.isReady) command("connect", "server" to value)
+        else pendingConnect = scope.launch { NetworkSettings.awaitReady(); pendingConnect = null; command("connect", "server" to value) }
     }
-    fun disconnect() { pendingTabOrder=null;pendingPaneOrder=null;cancelDisplay();cancelKeyRepeats();resetModifiers(); navigationRequest = NavigationRequest(); command("disconnect") }
+    fun disconnect() { pendingConnect?.cancel(); pendingConnect = null; pendingTabOrder=null;pendingPaneOrder=null;cancelDisplay();cancelKeyRepeats();resetModifiers(); navigationRequest = NavigationRequest(); command("disconnect") }
     fun preview() = command("preview")
     fun selectSession(id: String) {
         presentation.flush()
