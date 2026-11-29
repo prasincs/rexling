@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import tarfile
@@ -49,7 +50,7 @@ def main():
     download(tool["tarball"], tool["shasum"], zig_archive)
     download(manifest["source_url"], manifest["source_sha256"], source_archive)
     zig_root = cache / zig_archive.name.removesuffix(".tar.xz")
-    source_root = cache / ("ghostty-" + manifest["revision"])
+    source_root = cache / manifest.get("source_dir", "ghostty-" + manifest["revision"])
     for archive, extracted in [(zig_archive, zig_root), (source_archive, source_root)]:
         if not extracted.exists():
             with tarfile.open(archive) as tar:
@@ -67,7 +68,14 @@ def main():
     rustup = shutil.which("rustup") or str(Path.home() / ".cargo/bin/rustup")
     env["CARGO_TARGET_DIR"] = str(ROOT / ".build/rust")
     prefix = ROOT / (".build/ghostty-host" if args.host_test else ".build/ghostty-arm64")
-    command = [zig_root / "zig", "build", "-Demit-lib-vt", "-Demit-macos-app=false", "-Demit-xcframework=false", "-Doptimize=ReleaseFast", "--prefix", prefix]
+    # Give Ghostty its versions explicitly so it never derives them from git: the library from the
+    # manifest (the official tarball's LIB_VERSION), the app version from the source's build.zig.zon.
+    lib_version_file = source_root / "LIB_VERSION"
+    if lib_version_file.exists() and lib_version_file.read_text().strip() != manifest["lib_version"]:
+        raise RuntimeError(f"{lib_version_file} does not match lib_version {manifest['lib_version']} in ghostty-source.json")
+    app_version = re.search(r'^\s*\.version\s*=\s*"([^"]+)"', (source_root / "build.zig.zon").read_text(), re.M).group(1)
+    command = [zig_root / "zig", "build", "-Demit-lib-vt", "-Demit-macos-app=false", "-Demit-xcframework=false", "-Doptimize=ReleaseFast",
+               f"-Dversion-string={app_version}", f"-Dlib-version-string={manifest['lib_version']}", "--prefix", prefix]
     if not args.host_test:
         sdk = Path(env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT") or Path.home() / "Library/Android/sdk")
         ndks = sdk / "ndk"
@@ -94,9 +102,9 @@ def main():
         network_env.update({"GOOS":"android", "GOARCH":"arm64", "CGO_ENABLED":"1", "CC":str(compiler), "CGO_LDFLAGS":"-Wl,-z,max-page-size=16384"})
         run(["go", "build", "-mod=readonly", "-trimpath", "-buildmode=c-shared", "-ldflags=-s -w", "-o", network_prefix / "librex_network.so", "."], cwd=network, env=network_env)
         env["REXLING_NETWORK_PREFIX"] = str(network_prefix)
-    # Ghostty derives its version from git. Its source is unpacked inside this checkout, so without
-    # a ceiling git reports Rexling's branch/hash/tags: release tags make build.zig panic and other
-    # commits leak Rexling's revision into libghostty-vt. Stop at the cache: deterministic "dev".
+    # Backstop for the explicit versions above: Ghostty's source is unpacked inside this checkout,
+    # and any git lookup would otherwise read Rexling's branch/hash/tags (release tags make
+    # Ghostty's build.zig panic). Stop git's search at the cache.
     run(command, cwd=source_root, env={**env, "GIT_CEILING_DIRECTORIES": str(cache.resolve())})
     env["GHOSTTY_PREFIX"] = str(prefix)
     if args.host_test:

@@ -1,7 +1,9 @@
 {
   "revision": "573c4a21e02311ae87844af26b6a7a179f82858e",
-  "source_url": "https://codeload.github.com/ghostty-org/ghostty/tar.gz/573c4a21e02311ae87844af26b6a7a179f82858e",
-  "source_sha256": "cf514fe054ed8abe849a0e136eb82e036fadeb7ed48f24127d85f801341c5642",
+  "lib_version": "1.0.2",
+  "source_url": "https://release.files.ghostty.org/libghostty-vt/1.0.2/libghostty-vt-1.0.2.tar.gz",
+  "source_sha256": "1dcafa8a3357f3a6bbf4f2696e61de611400c5469518716793dfffd35f008b3e",
+  "source_dir": "libghostty-vt-1.0.2",
   "zig_version": "0.17.0",
   "zig": {
     "aarch64-macos": {

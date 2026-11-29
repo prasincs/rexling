@@ -41,8 +41,9 @@ Android project. To select another JDK on macOS, run `./gradlew` directly from
 ```
 
 Open `rexling-android/` in Android Studio. Gradle runs the native build helper
-automatically. libghostty-vt is pinned to release 1.0.2. Ghostty revision, source checksums, Zig downloads and NDK version
-are pinned in `rexling-core/native/ghostty-source.json`. Rust dependencies share
+automatically. libghostty-vt is pinned to release 1.0.2, built from Ghostty's official source
+tarball with its versions passed explicitly (not read from git). The tarball URL and checksum,
+Ghostty revision, Zig downloads and NDK version are pinned in `rexling-core/native/ghostty-source.json`. Rust dependencies share
 `rexling-core/Cargo.lock`. SSH and built-in Tailscale dependencies are pinned in
 `rexling-network/go.mod` and `go.sum`; the helper builds their Android shared library with the NDK. The AGP, Kotlin/Compose, Gradle and AndroidX versions
 remain pinned by the Android project.
