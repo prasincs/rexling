@@ -156,7 +156,9 @@ object TerminalInput {
             val i=plain.indexOf(c)
             when {i>=0->upper[i];c in 'a'..'z'->c.uppercaseChar();else->c}
         }.joinToString("") else text
-        val input=if(control && shifted.length==1 && shifted[0].code in 0x40..0x7f)
+        // Ctrl+Space is NUL (^@), like Ctrl+@: Emacs set-mark, tmux and readline bindings expect it.
+        val input=if(control && shifted==" ") "\u0000"
+            else if(control && shifted.length==1 && shifted[0].code in 0x40..0x7f)
             ((shifted[0].code and 0x1f).toChar()).toString() else shifted
         return if(alt) "\u001b$input" else input
     }

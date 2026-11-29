@@ -27,6 +27,11 @@ class ModelsTest {
     }
     @Test fun controlAndAltProduceTerminalInput() {
         assertEquals("\u0003", TerminalInput.modified("c", control = true, alt = false))
+        assertEquals("\u0012", TerminalInput.modified("R", control = true, alt = false))
+        assertEquals("\u0000", TerminalInput.modified(" ", control = true, alt = false))
+        assertEquals("\u0000", TerminalInput.modified("@", control = true, alt = false))
+        assertEquals("\u001b\u0000", TerminalInput.modified(" ", control = true, alt = true))
+        assertEquals(" ", TerminalInput.modified(" ", control = false, alt = false))
         assertEquals("\u001bx", TerminalInput.modified("x", control = false, alt = true))
         assertEquals("λ🦀", TerminalInput.modified("λ🦀", control = false, alt = false))
         assertEquals("\u001b[A", TerminalInput.key("up"))
