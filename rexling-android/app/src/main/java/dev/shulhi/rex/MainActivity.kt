@@ -71,6 +71,12 @@ class MainActivity : ComponentActivity() {
     private val model: RexModel by viewModels()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        StartupTrace.mark("MainActivity.onCreate")
+        window.decorView.let {decor->
+            decor.viewTreeObserver.addOnDrawListener(object: android.view.ViewTreeObserver.OnDrawListener {
+                override fun onDraw() {StartupTrace.firstFrame();decor.post {decor.viewTreeObserver.removeOnDrawListener(this)}}
+            })
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) installLaunchReveal()
         consumeAlert(intent)
         enableEdgeToEdge(statusBarStyle=SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),navigationBarStyle=SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))

@@ -19,7 +19,12 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 class RexApplication: Application() {
-    override fun onCreate() {super.onCreate(); PortForwards.initialize(this); NetworkSettings.initialize(this)}
+    override fun onCreate() {
+        super.onCreate()
+        StartupTrace.mark("Application.onCreate")
+        StartupTrace.section("PortForwards.initialize") {PortForwards.initialize(this)}
+        StartupTrace.section("NetworkSettings.initialize") {NetworkSettings.initialize(this)}
+    }
 }
 
 /** Keys are encrypted individually with an app-only, non-exportable Android Keystore key. */
@@ -98,10 +103,10 @@ internal object NetworkSettings {
             preferences.edit().putString("routes",routes.toString()).putBoolean("tailscale_prepared",tailscaleEnabled)
                 .putBoolean("built_in",false).putBoolean("per_server_routes",true).commit()
         }
-        migrateKeys()
+        StartupTrace.section("network: migrateKeys") {migrateKeys()}
         // Install configuration before any terminal or monitoring service can connect.
-        interfaces()
-        configure()
+        StartupTrace.section("network: interfaces") {interfaces()}
+        StartupTrace.section("network: configure") {configure()}
         scope.launch {while(isActive) {runCatching {status.value=command("status")};delay(1500)}}
         val manager=context.getSystemService(android.net.ConnectivityManager::class.java)
         runCatching {manager.registerDefaultNetworkCallback(object: android.net.ConnectivityManager.NetworkCallback() {

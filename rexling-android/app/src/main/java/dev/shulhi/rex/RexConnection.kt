@@ -220,7 +220,7 @@ internal class RexConnection(application: Application, private val scope: Corout
 
     init {
         try {
-            handle = NativeBridge.create()
+            handle = StartupTrace.section("NativeBridge.create") { NativeBridge.create() }
             check(handle != 0L) { "Could not start native terminal" }
             command("activity_seen","items" to seen)
             pollJob = scope.launch(Dispatchers.IO) {
