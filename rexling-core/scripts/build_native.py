@@ -90,7 +90,10 @@ def main():
         network_env.update({"GOOS":"android", "GOARCH":"arm64", "CGO_ENABLED":"1", "CC":str(compiler), "CGO_LDFLAGS":"-Wl,-z,max-page-size=16384"})
         run(["go", "build", "-mod=readonly", "-trimpath", "-buildmode=c-shared", "-ldflags=-s -w", "-o", network_prefix / "librex_network.so", "."], cwd=network, env=network_env)
         env["REXLING_NETWORK_PREFIX"] = str(network_prefix)
-    run(command, cwd=source_root, env=env)
+    # Ghostty derives its version from git. Its source is unpacked inside this checkout, so without
+    # a ceiling git reports Rexling's branch/hash/tags: release tags make build.zig panic and other
+    # commits leak Rexling's revision into libghostty-vt. Stop at the cache: deterministic "dev".
+    run(command, cwd=source_root, env={**env, "GIT_CEILING_DIRECTORIES": str(cache.resolve())})
     env["GHOSTTY_PREFIX"] = str(prefix)
     if args.host_test:
         run([cargo, "test", "--locked", "--workspace", "--all-features", "--manifest-path", ROOT / "Cargo.toml"], cwd=ROOT, env=env)
