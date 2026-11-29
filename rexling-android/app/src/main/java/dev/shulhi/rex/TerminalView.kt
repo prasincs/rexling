@@ -1050,7 +1050,13 @@ class TerminalView(context: Context) : View(context) {
             else -> null
         }
         if (named != null) { onInput(TerminalInput.key(named,event.isCtrlPressed,event.isAltPressed,event.isShiftPressed)); return true }
-        val point = event.unicodeChar
+        // Hardware keyboards report no character while Ctrl is held (e.g. on ChromeOS), so Ctrl+R
+        // would be dropped. Look the character up without Ctrl and let TerminalInput apply it. Alt
+        // keeps a layout's own Alt characters (AltGr) and falls back to the plain key only if none.
+        var point = event.getUnicodeChar(event.metaState and KeyEvent.META_CTRL_MASK.inv())
+        if (point == 0 && event.isAltPressed) {
+            point = event.getUnicodeChar(event.metaState and (KeyEvent.META_CTRL_MASK or KeyEvent.META_ALT_MASK).inv())
+        }
         if (point != 0 && point and KeyCharacterMapCompat.COMBINING_ACCENT == 0) {
             onInput(TerminalInput.modified(String(Character.toChars(point)), event.isCtrlPressed, event.isAltPressed)); return true
         }
