@@ -80,7 +80,8 @@ print(c.get("cpus",0), c.get("memoryInBytes",0)//1073741824)' 2>/dev/null || ech
   # Apple container 1.5 drops the build ("Stream unexpectedly closed") when the build secrets
   # total more than ~4.4 KB with a context this size. Send only what signing needs: the keystore
   # and a minimal alias/password file, written to a private temp dir and removed on exit.
-  SECRETS=$(mktemp -d); chmod 700 "$SECRETS"; trap 'rm -rf "$SECRETS"' EXIT INT TERM
+  SECRETS=$(mktemp -d); chmod 700 "$SECRETS"
+  SNAP=$(mktemp -d); trap 'rm -rf "$SECRETS" "$SNAP"' EXIT INT TERM
   ( umask 077; for k in KEY_ALIAS KEYSTORE_PASSWORD KEY_PASSWORD; do printf '%s=%s\n' "$k" "$(env_get $k)"; done ) > "$SECRETS/signing.env"
   total=$(( $(wc -c < "$SELFHOST/keystore/rexling-release.jks") + $(wc -c < "$SECRETS/signing.env") ))
   if [ "$total" -gt 4300 ]; then
@@ -88,20 +89,35 @@ print(c.get("cpus",0), c.get("memoryInBytes",0)//1073741824)' 2>/dev/null || ech
     echo "Use an RSA-2048 keystore (init-keystore.sh default) or the compose runtime." >&2
     exit 1
   fi
+  # Both passes below must see the same source. Build from a fresh clone of HEAD (tracked files only),
+  # so edits or commits made during the build can't leak into the second pass. ALLOW_DIRTY=1 builds
+  # the working tree as-is, to test local edits, and warns if it changed between the passes.
+  if [ "${ALLOW_DIRTY:-0}" = 1 ]; then
+    CONTEXT=$ROOT
+  else
+    git clone -q --no-local --no-checkout "$ROOT" "$SNAP/src"
+    git -C "$SNAP/src" checkout -q --detach "$(git rev-parse HEAD)"
+    CONTEXT=$SNAP/src
+  fi
+  tree_state() { git -C "$ROOT" rev-parse HEAD; git -C "$ROOT" diff HEAD | shasum; }
+  before=$(tree_state)
   build() {
-    container build --progress plain -f "$SELFHOST/Dockerfile" \
+    container build --progress plain -f "$CONTEXT/selfhost/Dockerfile" \
       --cpus "$BUILDER_CPUS" --memory "${BUILDER_MEMORY_GIB}G" \
       --build-arg APP_ID="$APP_ID" \
       --build-arg SIGNING_CERT_SHA256="$SIGNING_CERT_SHA256" \
       --build-arg REQUIRE_RELEASE_KEY=1 \
       --secret id=rexling_keystore,src="$SELFHOST/keystore/rexling-release.jks" \
       --secret id=rexling_signing_env,src="$SECRETS/signing.env" \
-      "$@" "$ROOT"
+      "$@" "$CONTEXT"
   }
   log "building (first run downloads the SDK/NDK and toolchains; later runs reuse caches)"
   rm -rf "$OUT/dist"; mkdir -p "$OUT/dist"
   build --target dist --output type=local,dest="$OUT/dist"
   build --target host -t "$IMAGE"
+  if [ "$CONTEXT" = "$ROOT" ] && [ "$(tree_state)" != "$before" ]; then
+    echo "warning: the checkout changed during the build; the served APK may not match $(git rev-parse --short HEAD)" >&2
+  fi
   log "restarting $NAME on $BIND_ADDR:$HOST_PORT"
   container stop "$NAME" >/dev/null 2>&1 || true
   container delete "$NAME" >/dev/null 2>&1 || true
