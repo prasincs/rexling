@@ -32,7 +32,16 @@ internal class ProgramTilePicture private constructor(private val picture: Pictu
         /** Parses the 2 MB catalog off the main thread at app start, so tiles are usually ready before first frame. */
         fun preload(assets: AssetManager) {synchronized(this) {catalog(assets)}}
         private fun catalog(assets: AssetManager): JSONObject =
-            catalog ?: assets.open("program_tiles.json").bufferedReader().use {JSONObject(it.readText()).getJSONObject("icons")}.also {catalog=it}
+            catalog ?: JSONObject(readAsset(assets)).getJSONObject("icons").also {catalog=it}
+        /**
+         * One bulk read: AssetInputStream takes the AssetManager lock on every read() call, and the
+         * main thread needs that lock to create the Activity. Small buffered reads of 2 MB starve it.
+         */
+        private fun readAsset(assets: AssetManager): String = assets.open("program_tiles.json",AssetManager.ACCESS_BUFFER).use {input ->
+            val bytes=ByteArray(input.available());var read=0
+            while(read<bytes.size) {val n=input.read(bytes,read,bytes.size-read);if(n<0) break;read+=n}
+            String(bytes,0,read,Charsets.UTF_8)
+        }
         /** Parses and records; may take tens of ms the first time. Call off the main thread. */
         fun load(assets: AssetManager,name: String): ProgramTilePicture = cache[name] ?: synchronized(this) {cache.getOrPut(name) {
             val icons=catalog(assets)

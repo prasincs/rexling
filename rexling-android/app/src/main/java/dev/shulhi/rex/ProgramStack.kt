@@ -1,8 +1,9 @@
 package dev.shulhi.rex
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.platform.LocalContext
@@ -90,9 +91,10 @@ internal fun programStackPaintedWidth(count: Int,framed: Boolean=false): Dp {
     if(catalog!=null) {
         val assets=LocalContext.current.assets
         // Never parse the tile catalog on the main thread: draw nothing for the frame or two until it's ready.
-        val picture by produceState(ProgramTilePicture.cached(catalog),assets,catalog) {
-            if(value==null) value=withContext(Dispatchers.Default) {ProgramTilePicture.load(assets,catalog)}
-        }
+        // The state is keyed on the tile name, so a pane whose program changes (shell -> claude) redraws.
+        val state=remember(assets,catalog) {mutableStateOf(ProgramTilePicture.cached(catalog))}
+        if(state.value==null) LaunchedEffect(state) {state.value=withContext(Dispatchers.Default) {ProgramTilePicture.load(assets,catalog)}}
+        val picture=state.value
         Canvas(modifier) {picture?.draw(drawContext.canvas.nativeCanvas,size.width,size.height,rotation)}
         return
     }
