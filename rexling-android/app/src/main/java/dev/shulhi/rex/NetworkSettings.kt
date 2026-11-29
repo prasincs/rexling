@@ -42,6 +42,8 @@ internal object NetworkSettings {
     suspend fun awaitReady()=ready.await()
     val status=MutableStateFlow(JSONObject())
     val revision=MutableStateFlow(0L)
+    /** Counts transitions of built-in Tailscale to Running, so waiting connections can retry at once. */
+    val tailscaleUp=MutableStateFlow(0L)
     val sshKeys=MutableStateFlow<List<SshKeyInfo>>(emptyList())
     private val serverChecks=Dispatchers.IO.limitedParallelism(2)
     val sshKeyBindings=MutableStateFlow<Map<String,String>>(emptyMap())
@@ -135,12 +137,20 @@ internal object NetworkSettings {
                 override fun onLost(network: android.net.Network) {scope.launch {interfaces()}}
                 override fun onLinkPropertiesChanged(network: android.net.Network,properties: android.net.LinkProperties) {scope.launch {interfaces()}}
             })}
+            val polling=android.os.SystemClock.uptimeMillis()
+            var running=false
             while(isActive) {
                 runCatching {
                     status.value=command("status")
-                    if(status.value.optJSONObject("tailscale")?.optString("BackendState")=="Running") StartupTrace.milestone("tailscale running")
+                    val now=status.value.optJSONObject("tailscale")?.optString("BackendState")=="Running"
+                    if(now) StartupTrace.milestone("tailscale running")
+                    if(now && !running) tailscaleUp.value=tailscaleUp.value+1
+                    running=now
                 }
-                delay(1500)
+                // While built-in Tailscale is still starting, check often so connections that tried too
+                // early can retry as soon as it's up instead of waiting out their backoff.
+                val starting=tailscaleEnabled && !running && android.os.SystemClock.uptimeMillis()-polling<20_000
+                delay(if(starting) 300 else 1500)
             }
         }
     }
