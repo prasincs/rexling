@@ -22,6 +22,7 @@ class RexApplication: Application() {
     override fun onCreate() {
         super.onCreate()
         StartupTrace.mark("Application.onCreate")
+        RexStats.init(this)
         StartupTrace.watchMainThread()
         // Start loading librex_android (Rust + Go, ~30 MB) right away, so the main thread doesn't wait for it later.
         Thread({runCatching {NativeBridge.preload()}},"rex-native-preload").start()
@@ -147,6 +148,8 @@ internal object NetworkSettings {
                     val asked=android.os.SystemClock.uptimeMillis()
                     status.value=command("status")
                     val backend=status.value.optJSONObject("tailscale")?.optString("BackendState")
+                    if(backend!=null) StartupTrace.noteOnce("ts:$backend")
+                    StartupTrace.note("ts_built_in",status.value.optBoolean("built_in"))
                     StartupTrace.early("status poll ${android.os.SystemClock.uptimeMillis()-asked} ms: built_in=${status.value.optBoolean("built_in")} backend=$backend enabled=$tailscaleEnabled error=${status.value.optString("error")}")
                     val now=backend=="Running"
                     if(now) StartupTrace.milestone("tailscale running")

@@ -218,6 +218,32 @@ internal class RexConnection(application: Application, private val scope: Corout
         set(value) {if(field!=value){field=value;if(!value) {pendingTabOrder=null;pendingPaneOrder=null;cancelDisplay();resetModifiers();cancelKeyRepeats();resizeJob?.cancel()} else {activation.navigate();queueDisplay(state.value)};command("visibility","visible" to value);if(value) sendMirror()}}
     private var pollJob: Job? = null
     private var pendingConnect: Job? = null
+    // RexStats: when the current connect was requested, when the connection last dropped, the last phase seen.
+    @Volatile private var connectRequestedAt=0L
+    private var droppedAt=0L
+    private var statsPhase=""
+    private fun recordConnectionStats(value: AppState) {
+        if(value.phase==statsPhase) return
+        val previous=statsPhase;statsPhase=value.phase
+        val now=android.os.SystemClock.uptimeMillis()
+        val route=runCatching {NetworkSettings.route(value.endpoint.ifBlank {savedEndpoint}).key}.getOrDefault("unknown")
+        when {
+            value.connected -> {
+                val reconnect=droppedAt!=0L
+                val since=if(reconnect) droppedAt else connectRequestedAt
+                RexStats.record("connect",org.json.JSONObject().put("type",if(reconnect) "reconnect" else "connect")
+                    .put("ms",if(since>0) now-since else -1).put("route",route).put("from",previous).put("device",RexStats.device()))
+                droppedAt=0L
+            }
+            previous=="connected" -> {
+                droppedAt=now
+                RexStats.record("disconnect",org.json.JSONObject().put("to",value.phase).put("route",route)
+                    .put("error",RexStats.errorClass(value.error)).put("device",RexStats.device()))
+            }
+            value.phase=="error" -> RexStats.record("connect_error",org.json.JSONObject().put("route",route)
+                .put("error",RexStats.errorClass(value.error)).put("device",RexStats.device()))
+        }
+    }
 
     init {
         try {
@@ -321,6 +347,7 @@ internal class RexConnection(application: Application, private val scope: Corout
         val value=if(policyOutput===raw.activity && inferredBlocks.isEmpty()) raw else raw.copy(activity=policyOutput,
             workingBlocks=if(inferredBlocks.isEmpty()) raw.workingBlocks else raw.workingBlocks-inferredBlocks)
         mutableState.value=value
+        recordConnectionStats(value)
         if(value.connected) StartupTrace.milestone("first server connected")
         else if(value.phase=="error") StartupTrace.milestone("server connection error")
         mutableChrome.value=presentation.chrome(value).copy(revision=0,screen=null,previewFrames=emptyMap())
@@ -387,7 +414,7 @@ internal class RexConnection(application: Application, private val scope: Corout
         preferences.edit { putString("endpoint", value) }
         // Saved network configuration is installed off the main thread at startup; connect after it.
         pendingConnect?.cancel()
-        fun send() { StartupTrace.milestone("connect requested"); command("connect", "server" to value) }
+        fun send() { StartupTrace.milestone("connect requested"); connectRequestedAt=android.os.SystemClock.uptimeMillis(); command("connect", "server" to value) }
         if (NetworkSettings.isReady) send()
         else pendingConnect = scope.launch { NetworkSettings.awaitReady(); pendingConnect = null; send() }
     }
