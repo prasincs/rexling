@@ -13,7 +13,13 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID = ROOT.parent / "rexling-android"
-TARGET = "aarch64-linux-android"
+# Android ABIs this helper can build. arm64-v8a keeps its historical .build paths.
+ABIS = {
+    "arm64-v8a": {"rust": "aarch64-linux-android", "zig": "aarch64-linux-android.28", "clang": "aarch64-linux-android28-clang",
+                  "goarch": "arm64", "sysroot": "aarch64-linux-android", "suffix": "arm64"},
+    "x86_64": {"rust": "x86_64-linux-android", "zig": "x86_64-linux-android.28", "clang": "x86_64-linux-android28-clang",
+               "goarch": "amd64", "sysroot": "x86_64-linux-android", "suffix": "x86_64"},
+}
 
 
 def run(command, **kwargs):
@@ -67,58 +73,76 @@ def main():
     cargo = shutil.which("cargo") or str(Path.home() / ".cargo/bin/cargo")
     rustup = shutil.which("rustup") or str(Path.home() / ".cargo/bin/rustup")
     env["CARGO_TARGET_DIR"] = str(ROOT / ".build/rust")
-    prefix = ROOT / (".build/ghostty-host" if args.host_test else ".build/ghostty-arm64")
     # Give Ghostty its versions explicitly so it never derives them from git: the library from the
     # manifest (the official tarball's LIB_VERSION), the app version from the source's build.zig.zon.
     lib_version_file = source_root / "LIB_VERSION"
     if lib_version_file.exists() and lib_version_file.read_text().strip() != manifest["lib_version"]:
         raise RuntimeError(f"{lib_version_file} does not match lib_version {manifest['lib_version']} in ghostty-source.json")
     app_version = re.search(r'^\s*\.version\s*=\s*"([^"]+)"', (source_root / "build.zig.zon").read_text(), re.M).group(1)
-    command = [zig_root / "zig", "build", "-Demit-lib-vt", "-Demit-macos-app=false", "-Demit-xcframework=false", "-Doptimize=ReleaseFast",
-               f"-Dversion-string={app_version}", f"-Dlib-version-string={manifest['lib_version']}", "--prefix", prefix]
-    if not args.host_test:
-        sdk = Path(env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT") or Path.home() / "Library/Android/sdk")
-        ndks = sdk / "ndk"
-        ndk = Path(env["ANDROID_NDK_HOME"]) if env.get("ANDROID_NDK_HOME") else ndks / manifest["android_ndk_version"]
-        env["ANDROID_HOME"] = str(sdk)
-        env["ANDROID_NDK_HOME"] = str(ndk)
-        command += ["-Dtarget=aarch64-linux-android.28"]
-        compiler_root = ndk / "toolchains/llvm/prebuilt" / ("darwin-x86_64" if host == "macos" else "linux-x86_64")
-        compiler = compiler_root / "bin/aarch64-linux-android28-clang"
-        env["CC_aarch64_linux_android"] = str(compiler)
-        env["CXX_aarch64_linux_android"] = str(compiler) + "++"
-        env["AR_aarch64_linux_android"] = str(compiler_root / "bin/llvm-ar")
-        env["CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"] = str(compiler)
-        # Panic locations embed source paths in .rodata. Remap the Cargo home and this checkout so
-        # the shipped library does not depend on (or reveal) where it was built.
-        cargo_home = Path(env.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
-        remap = f"--remap-path-prefix={cargo_home}=/cargo --remap-path-prefix={ROOT.parent.resolve()}=/rexling"
-        env["CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS"] = "-C link-arg=-Wl,-z,max-page-size=16384 " + remap
-    if not args.host_test:
-        network = ROOT.parent / "rexling-network"
-        network_prefix = ROOT / ".build/network-arm64"
-        network_prefix.mkdir(parents=True, exist_ok=True)
-        network_env = env.copy()
-        network_env.update({"GOOS":"android", "GOARCH":"arm64", "CGO_ENABLED":"1", "CC":str(compiler), "CGO_LDFLAGS":"-Wl,-z,max-page-size=16384"})
-        run(["go", "build", "-mod=readonly", "-trimpath", "-buildmode=c-shared", "-ldflags=-s -w", "-o", network_prefix / "librex_network.so", "."], cwd=network, env=network_env)
-        env["REXLING_NETWORK_PREFIX"] = str(network_prefix)
+    zig_build = [zig_root / "zig", "build", "-Demit-lib-vt", "-Demit-macos-app=false", "-Demit-xcframework=false", "-Doptimize=ReleaseFast",
+                 f"-Dversion-string={app_version}", f"-Dlib-version-string={manifest['lib_version']}"]
     # Backstop for the explicit versions above: Ghostty's source is unpacked inside this checkout,
     # and any git lookup would otherwise read Rexling's branch/hash/tags (release tags make
     # Ghostty's build.zig panic). Stop git's search at the cache.
-    run(command, cwd=source_root, env={**env, "GIT_CEILING_DIRECTORIES": str(cache.resolve())})
-    env["GHOSTTY_PREFIX"] = str(prefix)
+    zig_env = {"GIT_CEILING_DIRECTORIES": str(cache.resolve())}
+
     if args.host_test:
+        prefix = ROOT / ".build/ghostty-host"
+        run([*zig_build, "--prefix", prefix], cwd=source_root, env={**env, **zig_env})
+        env["GHOSTTY_PREFIX"] = str(prefix)
         run([cargo, "test", "--locked", "--workspace", "--all-features", "--manifest-path", ROOT / "Cargo.toml"], cwd=ROOT, env=env)
         return
-    run([rustup, "target", "add", TARGET], env=env)
-    run([cargo, "build", "--locked", "--release", "--target", TARGET, "--manifest-path", ROOT / "Cargo.toml", "-p", "rexling-jni"], cwd=ROOT, env=env)
-    destination = ANDROID / "app/src/main/jniLibs/arm64-v8a"
-    destination.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(ROOT / f".build/rust/{TARGET}/release/librex_android.so", destination / "librex_android.so")
-    shutil.copyfile(network_prefix / "librex_network.so", destination / "librex_network.so")
-    shutil.copyfile(compiler_root / "sysroot/usr/lib/aarch64-linux-android/libc++_shared.so", destination / "libc++_shared.so")
-    print(f"Android arm64 JNI libraries built in {destination}")
 
+    abis = [a.strip() for a in os.environ.get("REXLING_ABIS", "arm64-v8a").split(",") if a.strip()]
+    unknown = [a for a in abis if a not in ABIS]
+    if not abis or unknown:
+        raise RuntimeError(f"REXLING_ABIS must list ABIs from {sorted(ABIS)}; got {abis}")
+    sdk = Path(env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT") or Path.home() / "Library/Android/sdk")
+    ndk = Path(env["ANDROID_NDK_HOME"]) if env.get("ANDROID_NDK_HOME") else sdk / "ndk" / manifest["android_ndk_version"]
+    env["ANDROID_HOME"] = str(sdk)
+    env["ANDROID_NDK_HOME"] = str(ndk)
+    compiler_root = ndk / "toolchains/llvm/prebuilt" / ("darwin-x86_64" if host == "macos" else "linux-x86_64")
+    # Panic locations embed source paths in .rodata. Remap the Cargo home and this checkout so
+    # the shipped library does not depend on (or reveal) where it was built.
+    cargo_home = Path(env.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
+    remap = f"--remap-path-prefix={cargo_home}=/cargo --remap-path-prefix={ROOT.parent.resolve()}=/rexling"
+    jni_libs = ANDROID / "app/src/main/jniLibs"
+    for stale in set(ABIS) - set(abis):
+        shutil.rmtree(jni_libs / stale, ignore_errors=True)
+
+    for abi in abis:
+        spec = ABIS[abi]
+        target = spec["rust"]
+        compiler = compiler_root / "bin" / spec["clang"]
+        upper = target.upper().replace("-", "_")
+        lower = target.replace("-", "_")
+        abi_env = env.copy()
+        abi_env[f"CC_{lower}"] = str(compiler)
+        abi_env[f"CXX_{lower}"] = str(compiler) + "++"
+        abi_env[f"AR_{lower}"] = str(compiler_root / "bin/llvm-ar")
+        abi_env[f"CARGO_TARGET_{upper}_LINKER"] = str(compiler)
+        abi_env[f"CARGO_TARGET_{upper}_RUSTFLAGS"] = "-C link-arg=-Wl,-z,max-page-size=16384 " + remap
+
+        network_prefix = ROOT / f".build/network-{spec['suffix']}"
+        network_prefix.mkdir(parents=True, exist_ok=True)
+        network_env = abi_env.copy()
+        network_env.update({"GOOS": "android", "GOARCH": spec["goarch"], "CGO_ENABLED": "1", "CC": str(compiler), "CGO_LDFLAGS": "-Wl,-z,max-page-size=16384"})
+        run(["go", "build", "-mod=readonly", "-trimpath", "-buildmode=c-shared", "-ldflags=-s -w", "-o", network_prefix / "librex_network.so", "."],
+            cwd=ROOT.parent / "rexling-network", env=network_env)
+        abi_env["REXLING_NETWORK_PREFIX"] = str(network_prefix)
+
+        prefix = ROOT / f".build/ghostty-{spec['suffix']}"
+        run([*zig_build, f"-Dtarget={spec['zig']}", "--prefix", prefix], cwd=source_root, env={**abi_env, **zig_env})
+        abi_env["GHOSTTY_PREFIX"] = str(prefix)
+
+        run([rustup, "target", "add", target], env=abi_env)
+        run([cargo, "build", "--locked", "--release", "--target", target, "--manifest-path", ROOT / "Cargo.toml", "-p", "rexling-jni"], cwd=ROOT, env=abi_env)
+        destination = jni_libs / abi
+        destination.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / f".build/rust/{target}/release/librex_android.so", destination / "librex_android.so")
+        shutil.copyfile(network_prefix / "librex_network.so", destination / "librex_network.so")
+        shutil.copyfile(compiler_root / f"sysroot/usr/lib/{spec['sysroot']}/libc++_shared.so", destination / "libc++_shared.so")
+        print(f"Android {abi} JNI libraries built in {destination}")
 
 if __name__ == "__main__":
     main()

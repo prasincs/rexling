@@ -19,9 +19,12 @@ def main():
     ndk = sdk / "ndk/30.0.16248370"
     host = "darwin-x86_64" if os.uname().sysname == "Darwin" else "linux-x86_64"
     tools = ndk / "toolchains/llvm/prebuilt" / host / "bin"
-    parser=argparse.ArgumentParser();parser.add_argument("--apk",default="app/build/outputs/apk/debug/app-debug.apk");parser.add_argument("--require-release",action="store_true");parser.add_argument("--package",default="dev.shulhi.rex",help="expected applicationId (default dev.shulhi.rex)")
+    parser=argparse.ArgumentParser();parser.add_argument("--apk",default="app/build/outputs/apk/debug/app-debug.apk");parser.add_argument("--require-release",action="store_true");parser.add_argument("--package",default="dev.shulhi.rex",help="expected applicationId (default dev.shulhi.rex)");parser.add_argument("--abis",default="arm64-v8a",help="comma-separated ABIs the APK must contain (default arm64-v8a)")
     args=parser.parse_args()
     apk=ROOT / args.apk
+    abis=[a.strip() for a in args.abis.split(",") if a.strip()]
+    machines={"arm64-v8a": "AArch64", "x86_64": "X86-64"}
+    assert abis and all(a in machines for a in abis), f"unsupported --abis {args.abis}"
     env = os.environ.copy()
     studio = Path("/Applications/Android Studio.app/Contents/jbr/Contents/Home")
     if studio.exists(): env["JAVA_HOME"] = str(studio)
@@ -43,10 +46,12 @@ def main():
         for name in archive.namelist():
             if name.startswith("assets/dexopt/"):profiles.append({"name":name,"bytes":archive.getinfo(name).file_size})
             if not name.startswith("lib/") or not name.endswith(".so"): continue
-            assert name.startswith("lib/arm64-v8a/"), name
-            path = Path(temporary) / Path(name).name
+            abi = name.split("/")[1]
+            assert abi in abis, (name, abis)
+            path = Path(temporary) / abi / Path(name).name
+            path.parent.mkdir(exist_ok=True)
             path.write_bytes(archive.read(name))
-            assert "AArch64" in run([tools / "llvm-readelf", "-h", path]), name
+            assert machines[abi] in run([tools / "llvm-readelf", "-h", path]), name
             headers = run([tools / "llvm-readelf", "-lW", path])
             alignments = [int(line.split()[-1], 16) for line in headers.splitlines() if line.strip().startswith("LOAD ")]
             assert alignments and all(value >= 16384 for value in alignments), (name, alignments)
@@ -55,9 +60,9 @@ def main():
                 assert all(symbol in symbols for symbol in expected), "missing JNI export"
             assert archive.getinfo(name).compress_type == zipfile.ZIP_STORED, name
             libraries.append({"name": name, "bytes": path.stat().st_size, "load_alignment": min(alignments)})
-    assert any(item["name"].endswith("librex_android.so") for item in libraries)
-    assert any(item["name"].endswith("libc++_shared.so") for item in libraries)
-    assert any(item["name"].endswith("librex_network.so") for item in libraries)
+    for abi in abis:
+        for library in ("librex_android.so", "libc++_shared.so", "librex_network.so"):
+            assert any(item["name"] == f"lib/{abi}/{library}" for item in libraries), f"missing lib/{abi}/{library}"
     manifest = run([sdk / "cmdline-tools/latest/bin/apkanalyzer", "manifest", "print", apk])
     assert f'package="{args.package}"' in manifest, f"expected package {args.package}"
     debuggable='android:debuggable="true"' in manifest

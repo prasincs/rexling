@@ -18,6 +18,7 @@ def main():
     p.add_argument("--signing", choices=["release", "development"], required=True)
     p.add_argument("--cert-sha256", required=True)
     p.add_argument("--verify-json", required=True)
+    p.add_argument("--abis", default="arm64-v8a")
     a = p.parse_args()
 
     verify = json.loads(Path(a.verify_json).read_text())
@@ -37,7 +38,7 @@ def main():
         "built_at": built.isoformat().replace("+00:00", "Z"),
         "signing": a.signing,
         "signing_cert_sha256": a.cert_sha256,
-        "abi": "arm64-v8a",
+        "abis": [x for x in a.abis.split(",") if x],
         "min_sdk": 28,
     }
     (out / "latest.json").write_text(json.dumps(info, indent=2) + "\n")
@@ -55,7 +56,7 @@ def main():
         ("Commit", info["commit"][:12]),
         ("Commit date", info["commit_date"]),
         ("Built", info["built_at"]),
-        ("Target", "arm64-v8a · Android 9 (API 28)+"),
+        ("Target", " + ".join(info["abis"]) + " · Android 9 (API 28)+"),
         ("Size", mib),
     ]
     table = "\n".join(f"<tr><th>{e(k)}</th><td>{e(v)}</td></tr>" for k, v in rows)

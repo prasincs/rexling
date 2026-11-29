@@ -92,7 +92,7 @@ RUN set -eu; case "$BUILDARCH" in \
     curl -fsSL --retry 3 -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$t/rustup-init"; \
     echo "$sum  /tmp/rustup-init" | sha256sum -c -; chmod +x /tmp/rustup-init; \
     /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION" \
-      --target aarch64-linux-android --component clippy; \
+      --target aarch64-linux-android --target x86_64-linux-android --component clippy; \
     rm /tmp/rustup-init; rustc --version; cargo --version
 
 RUN set -eu; case "$BUILDARCH" in amd64) sum=$GO_SHA256_AMD64;; arm64) sum=$GO_SHA256_ARM64;; esac; \
@@ -106,9 +106,11 @@ RUN git config --system --add safe.directory /src
 ############################################################################################
 FROM toolchain AS builder
 ARG APP_ID=dev.shulhi.rex
+# Android ABIs packaged into one universal APK (arm64 phones, x86_64 Chromebooks/emulators).
+ARG ABIS=arm64-v8a,x86_64
 # Empty means "the commit's own timestamp" (reproducible versionName). Set to override.
 ARG SOURCE_DATE_EPOCH=
-ENV APP_ID=${APP_ID}
+ENV APP_ID=${APP_ID} ABIS=${ABIS}
 WORKDIR /src
 # .dockerignore keeps out build outputs, the keystore, .env and selfhost/out.
 COPY . /src
@@ -149,8 +151,9 @@ RUN --mount=type=secret,id=rexling_keystore,required=false \
 # Pass a new REPRO_NONCE to re-run it; no cache mounts, so every round starts cold.
 FROM toolchain AS repro
 ARG APP_ID=dev.shulhi.rex
+ARG ABIS=arm64-v8a,x86_64
 ARG REPRO_NONCE=
-ENV APP_ID=${APP_ID}
+ENV APP_ID=${APP_ID} ABIS=${ABIS}
 RUN apt-get update \
  && apt-get install -y --no-install-recommends diffoscope-minimal binutils-multiarch \
  && rm -rf /var/lib/apt/lists/*

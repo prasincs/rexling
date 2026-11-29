@@ -4,7 +4,7 @@
 set -eu
 
 cd /src/rexling-android
-set -- dist/Rexling-*-arm64-release.apk
+set -- dist/Rexling-*-release.apk
 apk=$1
 name=$(basename "$apk")
 keystore=/run/secrets/rexling_keystore
@@ -52,7 +52,7 @@ if [ "$signing" = release ]; then
 fi
 
 echo "==> verify_apk.py on the final APK"
-python3 scripts/verify_apk.py --apk "$apk" --require-release --package "$APP_ID" > /run/signing/verify.json
+python3 scripts/verify_apk.py --apk "$apk" --require-release --package "$APP_ID" --abis "$ABIS" > /run/signing/verify.json
 cat /run/signing/verify.json
 
 # Same format as Gradle's shareRelease task: "<hex>  <name>\n".
@@ -66,5 +66,5 @@ python3 /src/selfhost/scripts/make_index.py \
   --commit "$(git -C /src rev-parse HEAD)" \
   --commit-date "$(git -C /src log -1 --format=%cI)" \
   --package "$APP_ID" --signing "$signing" --cert-sha256 "$cert_sha256" \
-  --verify-json /run/signing/verify.json
+  --verify-json /run/signing/verify.json --abis "$ABIS"
 ls -l /out/dist

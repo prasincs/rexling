@@ -66,15 +66,17 @@ collect() { # ROUND_DIR
   } > "$1/L0-inputs.txt"
   dpkg-query -W -f '${Package}=${Version}\n' | LC_ALL=C sort > "$1/L0-dpkg.txt"
   # L1 leaves
-  put L1-go rexling-core/.build/network-arm64/librex_network.so librex_network.so
-  put L1-go rexling-core/.build/network-arm64/librex_network.h librex_network.h
-  if [ -d rexling-core/.build/ghostty-arm64 ]; then
-    (cd rexling-core/.build/ghostty-arm64 && find . -type f) | while read -r f; do
-      put L1-ghostty "rexling-core/.build/ghostty-arm64/$f" "$(echo "${f#./}" | tr / _)"
-    done
-  fi
-  # L2 link
-  put L2-rust rexling-core/.build/rust/aarch64-linux-android/release/librex_android.so librex_android.so
+  for pair in arm64:aarch64-linux-android x86_64:x86_64-linux-android; do
+    sfx=${pair%%:*}; triple=${pair#*:}
+    put L1-go "rexling-core/.build/network-$sfx/librex_network.so" "${sfx}_librex_network.so"
+    put L1-go "rexling-core/.build/network-$sfx/librex_network.h" "${sfx}_librex_network.h"
+    if [ -d "rexling-core/.build/ghostty-$sfx" ]; then
+      (cd "rexling-core/.build/ghostty-$sfx" && find . -type f) | while read -r f; do
+        put L1-ghostty "rexling-core/.build/ghostty-$sfx/$f" "${sfx}_$(echo "${f#./}" | tr / _)"
+      done
+    fi
+    put L2-rust "rexling-core/.build/rust/$triple/release/librex_android.so" "${sfx}_librex_android.so"
+  done
   # Debug-stripped copies separate debug-info-only differences (e.g. cache paths) from code/data.
   for lvl in L1-go L1-ghostty L2-rust; do
     [ -d "$a/$lvl" ] || continue
@@ -131,7 +133,7 @@ round() { # N
     cd rexling-android
     echo "==> round $n: TZ=$TZ umask=$(umask) ${workers:-all workers} ($(date -u +%H:%M:%SZ))"
     ./scripts/gradle.sh --no-daemon --console=plain $workers \
-      --init-script /src/selfhost/gradle/selfhost.init.gradle :app:assembleRelease > "$d/build.log" 2>&1 \
+      --init-script /src/selfhost/gradle/selfhost.init.gradle -Prexling.abis="$ABIS" :app:assembleRelease > "$d/build.log" 2>&1 \
       || { echo "round $n build failed; tail:"; tail -n 60 "$d/build.log"; echo failed > "$d/FAILED"; }
     cd ..
     collect "$d"   # partial artifacts still show which levels were reached

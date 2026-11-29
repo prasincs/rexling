@@ -19,7 +19,7 @@ fi
 # Lint and unit tests read the app's resources only; jniLibs are rebuilt by Gradle's buildRust.
 gradle() {
   ./scripts/gradle.sh --no-daemon --console=plain --stacktrace \
-    --init-script /src/selfhost/gradle/selfhost.init.gradle "$@"
+    --init-script /src/selfhost/gradle/selfhost.init.gradle -Prexling.abis="$ABIS" "$@"
 }
 
 echo "==> unit tests and release lint"
@@ -33,12 +33,12 @@ gradle :app:assembleRelease
 
 echo "==> verify_apk.py on Gradle's release output"
 python3 scripts/verify_apk.py --apk app/build/outputs/apk/release/app-release.apk \
-  --require-release --package "$APP_ID"
+  --require-release --package "$APP_ID" --abis "$ABIS"
 
 echo "==> shareRelease"
 rm -rf dist
 gradle :app:shareRelease
 
-set -- dist/Rexling-*-arm64-release.apk
+set -- dist/Rexling-*-release.apk
 [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "expected exactly one shareRelease APK, got: $*" >&2; exit 1; }
 echo "built $1"
