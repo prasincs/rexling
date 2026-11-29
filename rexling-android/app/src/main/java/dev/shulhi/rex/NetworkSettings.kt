@@ -149,9 +149,11 @@ internal object NetworkSettings {
                     if(now && !running) tailscaleUp.value=tailscaleUp.value+1
                     running=now
                 }
-                // While built-in Tailscale is still starting, check often so connections that tried too
-                // early can retry as soon as it's up instead of waiting out their backoff.
-                val starting=tailscaleEnabled && !running && android.os.SystemClock.uptimeMillis()-polling<20_000
+                // For the first 20 s, until Tailscale reports Running, check often so connections that tried
+                // too early retry as soon as it's up. Not gated on tailscaleEnabled: that preference-derived
+                // flag can be false while the built-in node is still coming up (seen on a phone: Running was
+                // only noticed on the 1.5 s tick, delaying half the reconnects by ~1.4 s).
+                val starting=!running && android.os.SystemClock.uptimeMillis()-polling<20_000
                 delay(if(starting) 300 else 1500)
             }
         }
