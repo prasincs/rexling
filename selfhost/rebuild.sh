@@ -5,6 +5,7 @@
 #   ./selfhost/rebuild.sh                  # fast-forward the current branch from origin, rebuild
 #   SYNC_UPSTREAM=1 ./selfhost/rebuild.sh  # also merge shulhi/rexling main (signed merge commit)
 #   NO_PULL=1 ./selfhost/rebuild.sh        # build the checkout as it is
+#   PROFILEABLE=1 ./selfhost/rebuild.sh    # diagnostic build that adb/Perfetto can CPU-profile
 #
 # Runtime: Docker/Podman Compose if available, otherwise Apple's `container` CLI (macOS).
 # Override with RUNTIME=compose|container.
@@ -105,6 +106,7 @@ print(c.get("cpus",0), c.get("memoryInBytes",0)//1073741824)' 2>/dev/null || ech
     container build --progress plain -f "$CONTEXT/selfhost/Dockerfile" \
       --cpus "$BUILDER_CPUS" --memory "${BUILDER_MEMORY_GIB}G" \
       --build-arg APP_ID="$APP_ID" \
+      --build-arg PROFILEABLE="${PROFILEABLE:-0}" \
       --build-arg SIGNING_CERT_SHA256="$SIGNING_CERT_SHA256" \
       --build-arg REQUIRE_RELEASE_KEY=1 \
       --secret id=rexling_keystore,src="$SELFHOST/keystore/rexling-release.jks" \

@@ -110,7 +110,9 @@ ARG APP_ID=dev.shulhi.rex
 ARG ABIS=arm64-v8a,x86_64
 # Empty means "the commit's own timestamp" (reproducible versionName). Set to override.
 ARG SOURCE_DATE_EPOCH=
-ENV APP_ID=${APP_ID} ABIS=${ABIS}
+# 1 = profileable diagnostic build (CPU sampling with adb); never for normal releases.
+ARG PROFILEABLE=0
+ENV APP_ID=${APP_ID} ABIS=${ABIS} PROFILEABLE=${PROFILEABLE}
 WORKDIR /src
 # .dockerignore keeps out build outputs, the keystore, .env and selfhost/out.
 COPY . /src

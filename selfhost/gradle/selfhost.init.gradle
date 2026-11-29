@@ -17,3 +17,15 @@ if (appId && appId != 'dev.shulhi.rex') {
         }
     }
 }
+
+// Diagnostic builds only (PROFILEABLE=1 in rebuild.sh): mark the release build profileable so
+// `adb shell am start --start-profiler` / Perfetto can sample it. Otherwise identical to a release.
+if (System.getenv('REXLING_PROFILEABLE') == '1') {
+    allprojects { p ->
+        p.plugins.withId('com.android.application') {
+            p.extensions.getByName('androidComponents').finalizeDsl { ext ->
+                ext.buildTypes.getByName('release').profileable = true
+            }
+        }
+    }
+}

@@ -9,6 +9,8 @@ if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
 fi
 export SOURCE_DATE_EPOCH
 export REXLING_APPLICATION_ID="$APP_ID"
+export REXLING_PROFILEABLE="${PROFILEABLE:-0}"
+[ "$REXLING_PROFILEABLE" = 1 ] && echo "==> PROFILEABLE diagnostic build" >&2
 
 dirty=$(git -C /src status --porcelain --untracked-files=no)
 if [ -n "$dirty" ]; then
