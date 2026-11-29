@@ -1,0 +1,19 @@
+// Applied with --init-script by the self-host container build (selfhost/scripts/container-build.sh).
+//
+// Only overrides the applicationId, and only when REXLING_APPLICATION_ID differs from the upstream
+// dev.shulhi.rex (e.g. dev.shulhi.rex.selfhosted to install side by side). The Kotlin namespace and
+// JNI class names stay dev.shulhi.rex. Signing is deliberately not configured here: the release APK
+// is re-signed after Gradle finishes, so keystore passwords never reach Gradle's intermediates.
+def appId = System.getenv('REXLING_APPLICATION_ID')
+if (appId && appId != 'dev.shulhi.rex') {
+    if (!(appId ==~ /[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+/)) {
+        throw new GradleException("REXLING_APPLICATION_ID is not a valid application ID: ${appId}")
+    }
+    allprojects { p ->
+        p.plugins.withId('com.android.application') {
+            p.extensions.getByName('androidComponents').finalizeDsl { ext ->
+                ext.defaultConfig.applicationId = appId
+            }
+        }
+    }
+}

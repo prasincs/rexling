@@ -9,3 +9,9 @@
 *.stream
 *.trace.jsonl
 rexling-core/probe/evidence/private/
+
+# selfhost/: signing material and local build output never belong in Git
+selfhost/.env
+selfhost/.env.*
+selfhost/keystore/
+selfhost/out/

@@ -1,0 +1,73 @@
+# Rexling self-hosted APK server (Docker Compose v2 / Podman Compose; BuildKit is required for
+# the secret and cache mounts). On macOS with Apple's `container` CLI, which has no compose,
+# use ./rebuild.sh, which runs the equivalent commands.
+#
+#   ./scripts/init-keystore.sh      # once: keystore/ and .env
+#   docker compose up -d --build    # or ./rebuild.sh
+#
+# Compose reads .env next to this file for BIND_ADDR, HOST_PORT, APP_ID and SIGNING_CERT_SHA256.
+# The passwords in it reach the build only as the rexling_signing_env BuildKit secret.
+name: rexling-selfhost
+
+services:
+  rexling:
+    image: rexling-selfhost:latest
+    build:
+      context: ..
+      dockerfile: selfhost/Dockerfile
+      target: host
+      args:
+        APP_ID: ${APP_ID:-dev.shulhi.rex}
+        SIGNING_CERT_SHA256: ${SIGNING_CERT_SHA256:-}
+        REQUIRE_RELEASE_KEY: "1"
+      secrets:
+        - rexling_keystore
+        - rexling_signing_env
+    # Never 0.0.0.0: loopback by default, or your host's Tailscale 100.x.y.z address.
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${HOST_PORT:-8080}:8080"
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  # Optional: HTTPS on your tailnet without exposing any host port.
+  #   TS_AUTHKEY=tskey-... docker compose --profile tailscale up -d
+  # Serves https://rexling.<tailnet>.ts.net/ through the sidecar's own tailnet node. Alternatively,
+  # with Tailscale on the host and BIND_ADDR=127.0.0.1, run once on the host:
+  #   tailscale serve --bg --https=443 http://127.0.0.1:8080
+  tailscale:
+    profiles: [tailscale]
+    image: tailscale/tailscale:stable
+    hostname: rexling
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+    configs:
+      - source: ts_serve
+        target: /config/serve.json
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+    depends_on: [rexling]
+    restart: unless-stopped
+
+configs:
+  ts_serve:
+    content: |
+      {"TCP": {"443": {"HTTPS": true}},
+       "Web": {"$${TS_CERT_DOMAIN}:443": {"Handlers": {"/": {"Proxy": "http://rexling:8080"}}}}}
+
+secrets:
+  rexling_keystore:
+    file: ./keystore/rexling-release.jks
+  rexling_signing_env:
+    file: ./.env
+
+volumes:
+  tailscale-state:
