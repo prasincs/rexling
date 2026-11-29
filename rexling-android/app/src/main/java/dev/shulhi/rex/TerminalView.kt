@@ -1039,6 +1039,13 @@ class TerminalView(context: Context) : View(context) {
             onScroll((if(keyCode==KeyEvent.KEYCODE_PAGE_UP) -1 else 1)*(screen?.rows ?: 24));return true
         }
         if (!controlled) return super.onKeyDown(keyCode, event)
+        // Paste shortcuts from hardware keyboards: Ctrl+Shift+V (terminal convention), Shift+Insert (xterm)
+        // and a dedicated Paste key. Same path as the menu's Paste, so images upload and text is pasted
+        // through Rex. Plain Ctrl+V still sends ^V (quoted insert).
+        if ((event.isCtrlPressed && event.isShiftPressed && keyCode == KeyEvent.KEYCODE_V) ||
+            (event.isShiftPressed && !event.isCtrlPressed && keyCode == KeyEvent.KEYCODE_INSERT) || keyCode == KeyEvent.KEYCODE_PASTE) {
+            if (interactive) onPaste(); return true
+        }
         val named = when (keyCode) {
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "enter"
             KeyEvent.KEYCODE_DEL -> "backspace"; KeyEvent.KEYCODE_FORWARD_DEL -> "delete"
