@@ -127,6 +127,7 @@ internal object NetworkSettings {
                 android.util.Log.w("RexNetwork","Network setup failed",error)
             } finally {
                 ready.complete(Unit)
+                StartupTrace.milestone("network setup ready")
             }
             val manager=context.getSystemService(android.net.ConnectivityManager::class.java)
             runCatching {manager.registerDefaultNetworkCallback(object: android.net.ConnectivityManager.NetworkCallback() {
@@ -134,7 +135,13 @@ internal object NetworkSettings {
                 override fun onLost(network: android.net.Network) {scope.launch {interfaces()}}
                 override fun onLinkPropertiesChanged(network: android.net.Network,properties: android.net.LinkProperties) {scope.launch {interfaces()}}
             })}
-            while(isActive) {runCatching {status.value=command("status")};delay(1500)}
+            while(isActive) {
+                runCatching {
+                    status.value=command("status")
+                    if(status.value.optJSONObject("tailscale")?.optString("BackendState")=="Running") StartupTrace.milestone("tailscale running")
+                }
+                delay(1500)
+            }
         }
     }
     private fun interfaces() {

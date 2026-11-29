@@ -322,6 +322,7 @@ internal class RexConnection(application: Application, private val scope: Corout
             workingBlocks=if(inferredBlocks.isEmpty()) raw.workingBlocks else raw.workingBlocks-inferredBlocks)
         mutableState.value=value
         if(value.connected) StartupTrace.milestone("first server connected")
+        else if(value.phase=="error") StartupTrace.milestone("server connection error")
         mutableChrome.value=presentation.chrome(value).copy(revision=0,screen=null,previewFrames=emptyMap())
     }
     private fun setState(next: AppState) {mutableState.value=next;mutableChrome.value=presentation.chrome(next).copy(revision=0,screen=null,previewFrames=emptyMap())}
@@ -386,8 +387,9 @@ internal class RexConnection(application: Application, private val scope: Corout
         preferences.edit { putString("endpoint", value) }
         // Saved network configuration is installed off the main thread at startup; connect after it.
         pendingConnect?.cancel()
-        if (NetworkSettings.isReady) command("connect", "server" to value)
-        else pendingConnect = scope.launch { NetworkSettings.awaitReady(); pendingConnect = null; command("connect", "server" to value) }
+        fun send() { StartupTrace.milestone("connect requested"); command("connect", "server" to value) }
+        if (NetworkSettings.isReady) send()
+        else pendingConnect = scope.launch { NetworkSettings.awaitReady(); pendingConnect = null; send() }
     }
     fun disconnect() { pendingConnect?.cancel(); pendingConnect = null; pendingTabOrder=null;pendingPaneOrder=null;cancelDisplay();cancelKeyRepeats();resetModifiers(); navigationRequest = NavigationRequest(); command("disconnect") }
     fun preview() = command("preview")
