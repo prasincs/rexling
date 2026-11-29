@@ -72,6 +72,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         StartupTrace.mark("MainActivity.onCreate")
+        val main=android.os.Handler(android.os.Looper.getMainLooper())
+        window.addOnFrameMetricsAvailableListener(object: android.view.Window.OnFrameMetricsAvailableListener {
+            override fun onFrameMetricsAvailable(window: android.view.Window,metrics: android.view.FrameMetrics,dropped: Int) {
+                if(!StartupTrace.frameMetrics(metrics)) main.post {window.removeOnFrameMetricsAvailableListener(this)}
+            }
+        },main)
         window.decorView.let {decor->
             decor.viewTreeObserver.addOnDrawListener(object: android.view.ViewTreeObserver.OnDrawListener {
                 override fun onDraw() {StartupTrace.firstFrame();decor.post {decor.viewTreeObserver.removeOnDrawListener(this)}}
