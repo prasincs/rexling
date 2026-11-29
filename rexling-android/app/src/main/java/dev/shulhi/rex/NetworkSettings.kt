@@ -22,6 +22,7 @@ class RexApplication: Application() {
     override fun onCreate() {
         super.onCreate()
         StartupTrace.mark("Application.onCreate")
+        StartupTrace.watchMainThread()
         // Start loading librex_android (Rust + Go, ~30 MB) right away, so the main thread doesn't wait for it later.
         Thread({runCatching {NativeBridge.preload()}},"rex-native-preload").start()
         // Warm the terminal font cache in parallel; TerminalView would otherwise load it on the main thread.
@@ -143,8 +144,11 @@ internal object NetworkSettings {
             var running=false
             while(isActive) {
                 runCatching {
+                    val asked=android.os.SystemClock.uptimeMillis()
                     status.value=command("status")
-                    val now=status.value.optJSONObject("tailscale")?.optString("BackendState")=="Running"
+                    val backend=status.value.optJSONObject("tailscale")?.optString("BackendState")
+                    StartupTrace.early("status poll ${android.os.SystemClock.uptimeMillis()-asked} ms: built_in=${status.value.optBoolean("built_in")} backend=$backend enabled=$tailscaleEnabled error=${status.value.optString("error")}")
+                    val now=backend=="Running"
                     if(now) StartupTrace.milestone("tailscale running")
                     if(now && !running) tailscaleUp.value=tailscaleUp.value+1
                     running=now
