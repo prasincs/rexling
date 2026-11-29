@@ -202,11 +202,15 @@ func tailServer() (*tsnet.Server, error) {
 	// The state directory depends only on the control server, so renaming keeps the node's identity
 	// and sign-in; tsnet re-sends the hostname to control on every start.
 	server := &tsnet.Server{Dir: filepath.Join(config.Directory, hex.EncodeToString(sum[:16])), Hostname: tailHostname(config), ControlURL: config.ControlURL,
-		Logf: func(string, ...any) {}, UserLogf: func(string, ...any) {}}
+		Logf: startupLogf("log"), UserLogf: startupLogf("user")}
+	began := time.Now()
+	androidLog("RexTailscale", "tsnet Start begin")
 	if err := server.Start(); err != nil {
+		androidLog("RexTailscale", "tsnet Start failed: "+err.Error())
 		server.Close()
 		return nil, err
 	}
+	androidLog("RexTailscale", fmt.Sprintf("tsnet Start returned after %d ms", time.Since(began).Milliseconds()))
 	tail.server = server
 	return server, nil
 }
