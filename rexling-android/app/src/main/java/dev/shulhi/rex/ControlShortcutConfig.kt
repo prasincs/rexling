@@ -95,6 +95,9 @@ internal object ControlShortcutConfig {
                 base==" "->"\u0000"
                 token.length==1 && token[0]=='?'->"\u007f"
                 token.length==1 && token[0].uppercaseChar().code in 64..95->((token[0].uppercaseChar().code and 31).toChar()).toString()
+                // A shortcut is sent as one string, where the engine cannot turn a modified-Enter marker
+                // into a key event; Ctrl+Enter in a sequence stays a plain Enter, as before.
+                lower=="return" || lower=="enter"->TerminalInput.key("enter")
                 named.isNotEmpty() && lower !in listOf("plus","equals")->TerminalInput.key(when(lower) {
                     "return"->"enter";"escape"->"esc";"bs"->"backspace";"pgup"->"pageup";"pgdn"->"pagedown";else->lower
                 },control=true,shift=shift)
