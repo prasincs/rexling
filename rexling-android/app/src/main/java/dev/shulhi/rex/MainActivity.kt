@@ -1,5 +1,7 @@
 package dev.shulhi.rex
 
+import dev.shulhi.rex.metrics.Metrics
+import dev.shulhi.rex.metrics.Screen
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 
@@ -72,6 +74,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         StartupTrace.mark("MainActivity.onCreate")
+        runCatching {dev.shulhi.rex.metrics.FrameStats.attach(window)}
         window.decorView.let {decor->
             decor.viewTreeObserver.addOnDrawListener(object: android.view.ViewTreeObserver.OnDrawListener {
                 override fun onDraw() {StartupTrace.firstFrame();decor.post {decor.viewTreeObserver.removeOnDrawListener(this)}}
@@ -96,9 +99,12 @@ class MainActivity : ComponentActivity() {
         intent?.data=null
     }
     override fun onNewIntent(intent: Intent) {super.onNewIntent(intent);consumeAlert(intent)}
-    override fun onWindowFocusChanged(hasFocus: Boolean) {super.onWindowFocusChanged(hasFocus);model.windowFocusChanged(hasFocus)}
-    override fun onStart(){super.onStart();BackgroundAlerts.foreground.value=true;model.resume()}
-    override fun onStop(){if(!isChangingConfigurations) BackgroundAlerts.foreground.value=false;model.pause();super.onStop()}
+    override fun onWindowFocusChanged(hasFocus: Boolean) {super.onWindowFocusChanged(hasFocus);Metrics.windowFocus(hasFocus);model.windowFocusChanged(hasFocus)}
+    override fun onStart(){super.onStart();Metrics.activityStarted();BackgroundAlerts.foreground.value=true;model.resume()}
+    override fun onResume(){super.onResume();Metrics.activityResumed()}
+    override fun onPause(){Metrics.activityPaused();super.onPause()}
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {super.onTopResumedActivityChanged(isTopResumedActivity);Metrics.topResumed(isTopResumedActivity)}
+    override fun onStop(){if(!isChangingConfigurations) BackgroundAlerts.foreground.value=false;model.pause();Metrics.activityStopped(isChangingConfigurations,isFinishing);super.onStop()}
 }
 
 @Composable internal fun RexTheme(dark: Boolean,theme: AppTheme,content: @Composable ()->Unit) {
@@ -177,6 +183,16 @@ private data class TerminalCloseTarget(val session: String,val id: String,val la
     val context=LocalContext.current
     var networkAction by remember {mutableStateOf<(() ->Unit)?>(null)}
     var networkDenied by remember {mutableStateOf<(() ->Unit)?>(null)}
+    // Which screen frame and latency metrics are attributed to (dev.shulhi.rex.metrics).
+    val metricsScreen=when {
+        servers || addServer -> Screen.SERVERS
+        menu || appearance || about || networkSettings || sshKeysSettings || preferencesOpen || neovimSettings || toolbarSettings ||
+            controlSettings || alerts || fontPicker -> Screen.SETTINGS
+        picker.isNotEmpty() -> Screen.SWITCHER
+        newSession || forwards || closeTarget!=null -> Screen.SHEET_OTHER
+        else -> Screen.TERMINAL
+    }
+    SideEffect {Metrics.screen(metricsScreen)}
     val localNetwork=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {granted->
         val action=networkAction;val denied=networkDenied;networkAction=null;networkDenied=null
         if(granted) action?.invoke() else {denied?.invoke();model.images.notice="Allow local network access to connect to Rex."}

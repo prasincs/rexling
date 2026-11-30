@@ -1,5 +1,9 @@
 package dev.shulhi.rex
 
+import dev.shulhi.rex.metrics.ConnectionMetrics
+import dev.shulhi.rex.metrics.InputKind
+import dev.shulhi.rex.metrics.LatencyProbe
+import dev.shulhi.rex.metrics.Route
 import android.app.Application
 import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
@@ -111,20 +115,22 @@ internal class RexConnection(application: Application, private val scope: Corout
                 mutableTerminal.value=frame.screen
                 mutableDisplayLayout.value=TerminalDisplayLayout(frame.target,true,frame.screen.columns,frame.screen.rows,frame.screen.scroll.below>0)
             } finally {android.os.Trace.endSection()}
-        }
+            LatencyProbe.presented(true)
+        } else LatencyProbe.presented(false)
     }}
     private fun frameTarget(value: AppState)="${value.endpoint}:${value.connectionEpoch}:${value.navigationId}:${value.selectedSession}:${value.selectedBlock}"
-    private fun cancelDisplay() {displayFrames.clear();queuedScreen=null;queuedTarget="";boundView=null;boundTarget=""}
-    private fun queueDisplay(next: AppState) {
+    private fun cancelDisplay() {displayFrames.clear();LatencyProbe.presented(false);queuedScreen=null;queuedTarget="";boundView=null;boundTarget=""}
+    private fun queueDisplay(next: AppState,received: Long=0L) {
         val target=frameTarget(next)
         if(next.screen==null || (displayedTarget.isNotEmpty() && displayedTarget!=target)) {
             cancelDisplay();displayedTarget="";mutableTerminal.value=null;mutableDisplayLayout.value=TerminalDisplayLayout(target=target)
         }
-        if(target==displayedTarget && next.screen==mutableTerminal.value) {displayFrames.clear();queuedScreen=null;queuedTarget="";return}
+        if(target==displayedTarget && next.screen==mutableTerminal.value) {displayFrames.clear();LatencyProbe.presented(false);queuedScreen=null;queuedTarget="";return}
         if(target==queuedTarget && next.screen==queuedScreen) return
         if(next.screen!=null && foreground && visible && !navigationRequest.pending) {
             queuedScreen=next.screen;queuedTarget=target
             displayFrames.offer(DisplayFrame(target,next.screen,"$handle.${next.revision}"))
+            if(received>0L) LatencyProbe.queued(received,connectionMetrics.route)
         }
     }
     // Compose observes geometry/scroll affordances; live pixels are pushed to
@@ -187,6 +193,7 @@ internal class RexConnection(application: Application, private val scope: Corout
         resetModifiers()
         if(!command("input","text" to input,"session" to current.selectedSession,"block" to current.selectedBlock,
                 "navigationId" to current.navigationId,"connectionEpoch" to current.connectionEpoch)) return false
+        LatencyProbe.input(InputKind.KEY)
         keyboardRequest=""
         return true
     }
@@ -207,6 +214,7 @@ internal class RexConnection(application: Application, private val scope: Corout
     }
     fun retryNow() {if(foreground && savedEndpoint.isNotBlank()) {cancelKeyRepeats();resizeJob?.cancel();activation.resume();command("retry")}}
     fun networkChanged(change: NetworkChange) {
+        connectionMetrics.networkChanged(change.available,change.reroute)
         if(foreground && (!change.available || change.reroute || !state.value.connected)) {cancelKeyRepeats();resizeJob?.cancel();command("network","online" to change.available,"force" to change.reroute)}
     }
     private var handle = 0L
@@ -218,32 +226,8 @@ internal class RexConnection(application: Application, private val scope: Corout
         set(value) {if(field!=value){field=value;if(!value) {pendingTabOrder=null;pendingPaneOrder=null;cancelDisplay();resetModifiers();cancelKeyRepeats();resizeJob?.cancel()} else {activation.navigate();queueDisplay(state.value)};command("visibility","visible" to value);if(value) sendMirror()}}
     private var pollJob: Job? = null
     private var pendingConnect: Job? = null
-    // RexStats: when the current connect was requested, when the connection last dropped, the last phase seen.
-    @Volatile private var connectRequestedAt=0L
-    private var droppedAt=0L
-    private var statsPhase=""
-    private fun recordConnectionStats(value: AppState) {
-        if(value.phase==statsPhase) return
-        val previous=statsPhase;statsPhase=value.phase
-        val now=android.os.SystemClock.uptimeMillis()
-        val route=runCatching {NetworkSettings.route(value.endpoint.ifBlank {savedEndpoint}).key}.getOrDefault("unknown")
-        when {
-            value.connected -> {
-                val reconnect=droppedAt!=0L
-                val since=if(reconnect) droppedAt else connectRequestedAt
-                RexStats.record("connect",org.json.JSONObject().put("type",if(reconnect) "reconnect" else "connect")
-                    .put("ms",if(since>0) now-since else -1).put("route",route).put("from",previous).put("device",RexStats.device()))
-                droppedAt=0L
-            }
-            previous=="connected" -> {
-                droppedAt=now
-                RexStats.record("disconnect",org.json.JSONObject().put("to",value.phase).put("route",route)
-                    .put("error",RexStats.errorClass(value.error)).put("device",RexStats.device()))
-            }
-            value.phase=="error" -> RexStats.record("connect_error",org.json.JSONObject().put("route",route)
-                .put("error",RexStats.errorClass(value.error)).put("device",RexStats.device()))
-        }
-    }
+    // On-device metrics for this connection: attempts, closes and their causes (dev.shulhi.rex.metrics).
+    private val connectionMetrics=ConnectionMetrics {Route.of(runCatching {NetworkSettings.route(state.value.endpoint.ifBlank {savedEndpoint}).key}.getOrNull())}
 
     init {
         try {
@@ -257,9 +241,11 @@ internal class RexConnection(application: Application, private val scope: Corout
                     val update=NativeBridge.awaitUpdate(handle,decoder.revision,250)
                     if(update<0) break
                     if(update>decoder.revision) {
+                        val received=System.nanoTime()
                         try {
                             android.os.Trace.beginSection("Rexlet.decodeUpdate")
                             val decoded=try {decoder.decodeUpdate(NativeBridge.readUpdate(handle,decoder.revision))} finally {android.os.Trace.endSection()}
+                            LatencyProbe.decoded(received,System.nanoTime()-received,connectionMetrics.route)
                             android.os.Trace.beginSection("Rexlink.ready.$handle.${decoder.revision}");android.os.Trace.endSection()
                             withContext(Dispatchers.Main.immediate) {
                                 val next=when(decoded) {
@@ -308,7 +294,7 @@ internal class RexConnection(application: Application, private val scope: Corout
                                 if(old.controlled!=next.controlled || old.selectedBlock!=next.selectedBlock || old.phase!=next.phase) cancelKeyRepeats()
                                 if(!next.controlled || old.selectedBlock!=next.selectedBlock) resetModifiers()
                                 publishActivityState(next)
-                                queueDisplay(next)
+                                queueDisplay(next,received)
                                 hasSemanticPrompts=next.screen?.hasSemanticPrompt==true
                                 hasScreen=next.screen!=null
                                 screenDimensions=next.screen?.let {it.columns to it.rows}
@@ -347,12 +333,12 @@ internal class RexConnection(application: Application, private val scope: Corout
         val value=if(policyOutput===raw.activity && inferredBlocks.isEmpty()) raw else raw.copy(activity=policyOutput,
             workingBlocks=if(inferredBlocks.isEmpty()) raw.workingBlocks else raw.workingBlocks-inferredBlocks)
         mutableState.value=value
-        recordConnectionStats(value)
+        connectionMetrics.phase(value.phase,value.error)
         if(value.connected) StartupTrace.milestone("first server connected")
         else if(value.phase=="error") StartupTrace.milestone("server connection error")
         mutableChrome.value=presentation.chrome(value).copy(revision=0,screen=null,previewFrames=emptyMap())
     }
-    private fun setState(next: AppState) {mutableState.value=next;mutableChrome.value=presentation.chrome(next).copy(revision=0,screen=null,previewFrames=emptyMap())}
+    private fun setState(next: AppState) {mutableState.value=next;connectionMetrics.phase(next.phase,next.error);mutableChrome.value=presentation.chrome(next).copy(revision=0,screen=null,previewFrames=emptyMap())}
     private fun command(type: String, vararg args: Pair<String, Any>): Boolean {
         if (handle == 0L) return false
         val request = JSONObject().put("type", type)
@@ -414,11 +400,11 @@ internal class RexConnection(application: Application, private val scope: Corout
         preferences.edit { putString("endpoint", value) }
         // Saved network configuration is installed off the main thread at startup; connect after it.
         pendingConnect?.cancel()
-        fun send() { StartupTrace.milestone("connect requested"); connectRequestedAt=android.os.SystemClock.uptimeMillis(); command("connect", "server" to value) }
+        fun send() { StartupTrace.milestone("connect requested"); connectionMetrics.connectRequested(); command("connect", "server" to value) }
         if (NetworkSettings.isReady) send()
         else pendingConnect = scope.launch { NetworkSettings.awaitReady(); pendingConnect = null; send() }
     }
-    fun disconnect() { pendingConnect?.cancel(); pendingConnect = null; pendingTabOrder=null;pendingPaneOrder=null;cancelDisplay();cancelKeyRepeats();resetModifiers(); navigationRequest = NavigationRequest(); command("disconnect") }
+    fun disconnect() { connectionMetrics.userDisconnect(); pendingConnect?.cancel(); pendingConnect = null; pendingTabOrder=null;pendingPaneOrder=null;cancelDisplay();cancelKeyRepeats();resetModifiers(); navigationRequest = NavigationRequest(); command("disconnect") }
     fun preview() = command("preview")
     fun selectSession(id: String) {
         presentation.flush()
@@ -625,7 +611,7 @@ internal class RexConnection(application: Application, private val scope: Corout
         setState(state.value.copy(controlled = false, phase = if (state.value.connected) "paused" else state.value.phase))
         command("pause")
     }
-    fun resume() { policyInput=null;if(!foreground) {activation.resume();restoreWorkspace=true};foreground = true; command("resume") }
+    fun resume() { connectionMetrics.resumed();policyInput=null;if(!foreground) {activation.resume();restoreWorkspace=true};foreground = true; command("resume") }
     fun toggleControl() { controlModifier = !controlModifier }
     fun toggleAlt() { altModifier = !altModifier }
     fun toggleShift() {shiftState=ShiftKeyState(latched=!shiftState.active)}
@@ -648,7 +634,7 @@ internal class RexConnection(application: Application, private val scope: Corout
         flushImeComposition()
         val input = TerminalInput.modified(text, controlModifier, altModifier, shiftModifier)
         controlModifier = false; altModifier = false;shiftState=shiftState.consume();keyboardRequest=""
-        command("input", "text" to input,"session" to state.value.selectedSession,"block" to state.value.selectedBlock,"navigationId" to state.value.navigationId,"connectionEpoch" to state.value.connectionEpoch)
+        if(command("input", "text" to input,"session" to state.value.selectedSession,"block" to state.value.selectedBlock,"navigationId" to state.value.navigationId,"connectionEpoch" to state.value.connectionEpoch)) LatencyProbe.input(InputKind.KEY)
     }
     fun scrollPrompt(direction: Int) {
         val current=state.value
@@ -665,7 +651,7 @@ internal class RexConnection(application: Application, private val scope: Corout
             "lines" to lines,"bottom" to bottom)
     }
     fun key(name: String) = type(TerminalInput.key(name))
-    fun paste(text: String) { if (visible && state.value.controlled && !navigationRequest.pending) {flushImeComposition();command("paste", "text" to text,"session" to state.value.selectedSession,"block" to state.value.selectedBlock,"navigationId" to state.value.navigationId,"connectionEpoch" to state.value.connectionEpoch)} }
+    fun paste(text: String) { if (visible && state.value.controlled && !navigationRequest.pending) {flushImeComposition();if(command("paste", "text" to text,"session" to state.value.selectedSession,"block" to state.value.selectedBlock,"navigationId" to state.value.navigationId,"connectionEpoch" to state.value.connectionEpoch)) LatencyProbe.input(InputKind.PASTE)} }
     fun resize(columns: Int, rows: Int) {
         val size = columns.coerceIn(1, 512) to rows.coerceIn(1, 256)
         lastSize = size

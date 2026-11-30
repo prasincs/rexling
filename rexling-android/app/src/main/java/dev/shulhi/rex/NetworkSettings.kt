@@ -22,7 +22,7 @@ class RexApplication: Application() {
     override fun onCreate() {
         super.onCreate()
         StartupTrace.mark("Application.onCreate")
-        RexStats.init(this)
+        dev.shulhi.rex.metrics.Metrics.init(this)
         StartupTrace.watchMainThread()
         // Start loading librex_android (Rust + Go, ~30 MB) right away, so the main thread doesn't wait for it later.
         Thread({runCatching {NativeBridge.preload()}},"rex-native-preload").start()

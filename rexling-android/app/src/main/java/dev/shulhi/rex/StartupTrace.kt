@@ -4,6 +4,12 @@ import android.os.Process
 import android.os.SystemClock
 import android.os.Trace
 import android.util.Log
+import dev.shulhi.rex.metrics.Attrs
+import dev.shulhi.rex.metrics.Catalog
+import dev.shulhi.rex.metrics.Keys
+import dev.shulhi.rex.metrics.LocalField
+import dev.shulhi.rex.metrics.Metrics
+import dev.shulhi.rex.metrics.StartupSection
 import org.json.JSONObject
 
 /**
@@ -19,7 +25,7 @@ internal object StartupTrace {
     private val summary = JSONObject()
     private fun offset() = SystemClock.uptimeMillis() - processStart
     private fun inWindow() = offset() < WINDOW_MS
-    /** Adds a value to this launch's RexStats record (first 20 s only). */
+    /** Adds a value to this launch's rex.app.launch record (first 20 s only). */
     fun note(key: String, value: Any) { if (inWindow()) synchronized(summary) { summary.put(key, value) } }
     /** Records the offset at which [key] first happened, once. */
     fun noteOnce(key: String) { if (inWindow()) synchronized(summary) { if (!summary.has(key)) summary.put(key, offset()) } }
@@ -88,14 +94,27 @@ internal object StartupTrace {
                     Log.w(TAG,"main unblocked after $blocked ms")
                     stalls++;stallTotal+=blocked
                     if(blocked>stallMax) {stallMax=blocked;stallTop=topFrame}
+                    Catalog.mainStalls.add()
+                    Catalog.mainStallDuration.record(blocked,Attrs.of {put(Keys.WINDOW_STATE,Metrics.windowState)})
                 }
                 Thread.sleep(100)
             }
-            // One RexStats record per launch, covering the first 20 s.
+            // One rex.app.launch event per process, covering the first 20 s.
             val record=synchronized(summary) {JSONObject(summary.toString())}
-            record.put("stalls",stalls).put("stall_ms",stallTotal).put("stall_max_ms",stallMax).put("stall_top",stallTop)
-                .put("launch",RexStats.launchType()).put("device",RexStats.device())
-            RexStats.record("launch",record)
+            val measures=HashMap<String,Long>()
+            for(key in record.keys()) {
+                val value=record.opt(key) as? Number ?: continue
+                when {
+                    key.startsWith("s:") -> StartupSection.of(key.removePrefix("s:"))?.let {measures["section.${it.wire}"]=value.toLong()}
+                    key.startsWith("m:") -> MILESTONES[key.removePrefix("m:")]?.let {measures[it]=value.toLong()}
+                }
+            }
+            measures["stalls"]=stalls.toLong();measures["stall_total"]=stallTotal;measures["stall_max"]=stallMax
+            val builtIn=record.opt("ts_built_in") as? Boolean
+            val attrs=Attrs.of {put(Keys.LAUNCH_TYPE,Metrics.launchType());if(builtIn!=null) put(Keys.TAILSCALE_BUILT_IN,builtIn)}+Metrics.deviceFlags()
+            val local=if(stallTop.isNotEmpty() && LocalField.valid(LocalField.STALL_TOP_FRAME,stallTop)) mapOf(LocalField.STALL_TOP_FRAME to stallTop) else emptyMap()
+            Catalog.appLaunch.emit(attrs,measures,local)
+            main.post {Metrics.launchWindowEnded()}
         },"rex-main-watchdog").apply {isDaemon=true;priority=Thread.MAX_PRIORITY}.start()
     }
 
@@ -104,6 +123,11 @@ internal object StartupTrace {
         val now=SystemClock.uptimeMillis()-processStart
         if(now<seconds*1000L) Log.i(TAG,"$message at +$now ms")
     }
+
+    /** StartupTrace milestone and mark names that become rex.app.launch measures. */
+    private val MILESTONES=mapOf("Application.onCreate" to "app_create","MainActivity.onCreate" to "activity_create","setContent" to "set_content",
+        "first frame" to "first_frame","network setup ready" to "network_ready","tailscale running" to "tailscale_running",
+        "connect requested" to "connect_requested","first server connected" to "first_connected","server connection error" to "first_connect_error")
 
     fun firstFrame() {
         if (finished) return

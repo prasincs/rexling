@@ -241,6 +241,7 @@ class TerminalView(context: Context) : View(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {scrollMotion.reset();clearSelection();configureRendering();reportDimensions();reportCursorViewport()}
     override fun onDraw(canvas: Canvas) {
         val frame = selection?.frame ?: screen ?: return
+        val drawStart=System.nanoTime()
         val saved = canvas.save()
         canvas.clipRect(0, 0, width, height)
         canvas.drawColor(palette.background)
@@ -360,6 +361,7 @@ class TerminalView(context: Context) : View(context) {
         canvas.restoreToCount(saved)
         if(token!=null) android.os.Trace.endSection()
         android.os.Trace.endSection()
+        dev.shulhi.rex.metrics.LatencyProbe.drawn(drawStart,System.nanoTime())
     }
     /** Rows compare by content only; a row that moved is the same drawing. */
     private fun sameCells(a: List<TerminalCell>,b: List<TerminalCell>): Boolean {
