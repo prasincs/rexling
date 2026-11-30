@@ -95,13 +95,22 @@ impl Drop for Session {
 
 type InputReply = Pin<Box<dyn Future<Output = Result<Value>>>>;
 struct InputAck {target:Target,paste:bool,reply:InputReply}
-// Kotlin's marker for Shift+Enter (TerminalInput.SHIFT_ENTER).
+// Kotlin's marker for a modified Enter (TerminalInput.key): kitty's ESC[13;<1+mods>u,
+// e.g. Shift+Enter is ESC[13;2u and Ctrl+Enter ESC[13;5u.
 const SHIFT_ENTER:&str="\x1b[13;2u";
+/// Rex's modifier string (Ghostty's order, joined with '+') for a modified-Enter marker.
+fn enter_mods(text:&str)->Option<String> {
+    let n:u8=text.strip_prefix("\x1b[13;")?.strip_suffix('u')?.parse().ok()?;
+    if !(2..=8).contains(&n) {return None}
+    let bits=n-1;
+    let mods:Vec<&str>=[(1,"shift"),(4,"ctrl"),(2,"alt")].iter().filter(|(b,_)|bits&b!=0).map(|(_,m)|*m).collect();
+    Some(mods.join("+"))
+}
 fn input_event(paste:bool,text:&str)->Value {
     if paste {json!({"type":"paste","payload":{"text":text}})}
     // A real key event, so Rex encodes it for the program's keyboard mode:
     // ESC[13;2u with the kitty protocol, ESC[27;2;13~ otherwise.
-    else if text==SHIFT_ENTER {json!({"type":"key","payload":{"key":"enter","mods":"shift","consumed_mods":"","text":"","unshifted_codepoint":13,"composing":false,"action":"press"}})}
+    else if let Some(mods)=enter_mods(text) {json!({"type":"key","payload":{"key":"enter","mods":mods,"consumed_mods":"","text":"","unshifted_codepoint":13,"composing":false,"action":"press"}})}
     else {json!({"type":"key","payload":{"key":"unidentified","mods":"","consumed_mods":"","text":text,"unshifted_codepoint":0,"composing":false,"action":"press"}})}
 }
 
@@ -137,6 +146,15 @@ mod shift_enter_tests {
         assert_eq!(event["payload"]["mods"],"shift");
         assert_eq!(input_event(false,"\r")["payload"]["key"],"unidentified");
         assert_eq!(input_event(true,SHIFT_ENTER)["type"],"paste");
+    }
+    #[test]
+    fn modified_enter_carries_rex_mods() {
+        assert_eq!(input_event(false,"\x1b[13;5u")["payload"]["mods"],"ctrl");
+        assert_eq!(input_event(false,"\x1b[13;6u")["payload"]["mods"],"shift+ctrl");
+        assert_eq!(input_event(false,"\x1b[13;8u")["payload"]["mods"],"shift+ctrl+alt");
+        assert_eq!(input_event(false,"\x1b[13;5u")["payload"]["key"],"enter");
+        assert_eq!(input_event(false,"\x1b[13;1u")["payload"]["key"],"unidentified");
+        assert_eq!(input_event(false,"\x1b[13;9u")["payload"]["key"],"unidentified");
     }
 }
 type PreviewTask = Pin<Box<dyn Future<Output = Result<Vec<(String, Arc<Frame>)>>>>>;

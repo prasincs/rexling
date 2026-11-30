@@ -37,6 +37,9 @@ class ModelsTest {
         assertEquals("\u001b[A", TerminalInput.key("up"))
         assertEquals("\r", TerminalInput.key("enter"))
         assertEquals(TerminalInput.SHIFT_ENTER, TerminalInput.key("enter", shift=true))
+        assertEquals("\u001b[13;5u", TerminalInput.key("enter", control=true))
+        assertEquals("\u001b[13;6u", TerminalInput.key("enter", control=true, shift=true))
+        assertEquals("\u001b\r", TerminalInput.key("enter", alt=true))
         assertEquals(TerminalInput.SHIFT_ENTER, TerminalInput.modified("\r", control=false, alt=false, shift=true))
     }
     @Test fun parsesHistoryViewportAndKeepsOldFramesCompatible() {

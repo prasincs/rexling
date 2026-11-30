@@ -169,7 +169,9 @@ object TerminalInput {
         val sequence=keys[name] ?: return ""
         val modifier=1+(if(shift) 1 else 0)+(if(alt) 2 else 0)+(if(control) 4 else 0)
         if(modifier==1) return sequence
-        if(name=="enter" && modifier==2) return SHIFT_ENTER
+        // Enter with Shift or Ctrl has no legacy encoding (it would be a plain \r): send kitty's
+        // ESC[13;<modifier>u, which the engine turns into a real key event for Rex to encode.
+        if(name=="enter" && (shift || control)) return "\u001b[13;${modifier}u"
         if(name=="tab" && shift) return (if(alt) "\u001b" else "")+"\u001b[Z"
         if(sequence.startsWith("\u001b[") || sequence.startsWith("\u001bO")) {
             val body=sequence.substring(2)
