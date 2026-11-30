@@ -67,7 +67,29 @@ enum class DisconnectCause(override val wire: String): Wire {
     USER("user"), APP_PAUSED("app_paused"), NETWORK_LOST("network_lost"), NETWORK_CHANGED("network_changed"),
     KEEPALIVE_TIMEOUT("keepalive_timeout"), PEER_RESET("peer_reset"), PEER_EOF("peer_eof"),
     SERVER_RESTART("server_restart"), TAILSCALE_DOWN("tailscale_down"), AUTH_REVOKED("auth_revoked"),
-    TLS("tls"), PROTOCOL("protocol"), UNKNOWN("unknown")
+    TLS("tls"), PROTOCOL("protocol"), APP_RETRY("app_retry"), UNKNOWN("unknown")
+}
+
+/** Which core code path dropped the connection (core's errorSource). */
+enum class DisconnectSource(override val wire: String): Wire {
+    CONNECT("connect"), ATTACH("attach"), EVENT("event"), CONTROL_READ("control_read"), DATA_READ("data_read"),
+    DATA_DECODE("data_decode"), HEARTBEAT("heartbeat"), INPUT("input"), INPUT_ACK("input_ack"), RELEASE("release"),
+    COMMAND("command"), RETRY("retry"), NETWORK("network"), NONE("none"), UNKNOWN("unknown");
+    companion object { fun of(code: String) = if(code.isEmpty()) NONE else entries.firstOrNull {it.wire==code} ?: UNKNOWN }
+}
+
+/** The kind of failure behind a connection loss (core's errorKind). */
+enum class FailureKind(override val wire: String): Wire {
+    IO_TIMEOUT("io_timeout"), IO_RESET("io_reset"), IO_EOF("io_eof"), IO_REFUSED("io_refused"), IO_OTHER("io_other"),
+    RPC("rpc"), RPC_NOT_FOUND("rpc_not_found"), TIMEOUT("timeout"), WEBSOCKET("websocket"), CLOSED("closed"),
+    DECODE("decode"), OTHER("other"), NONE("none"), UNKNOWN("unknown");
+    companion object { fun of(code: String) = if(code.isEmpty()) NONE else entries.firstOrNull {it.wire==code} ?: UNKNOWN }
+}
+
+/** The FrameMetrics component that took most of a long frame; UNATTRIBUTED is time outside every component. */
+enum class FramePhase(override val wire: String): Wire {
+    UNKNOWN_DELAY("unknown_delay"), INPUT("input"), ANIMATION("animation"), LAYOUT("layout"), DRAW("draw"),
+    SYNC("sync"), COMMAND_ISSUE("command_issue"), SWAP("swap"), GPU("gpu"), UNATTRIBUTED("unattributed")
 }
 
 enum class LaunchType(override val wire: String): Wire { FIRST_AFTER_UPDATE("first_after_update"), COLD("cold") }

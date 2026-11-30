@@ -552,3 +552,16 @@ What shipped in `rexling-android/app/src/main/java/dev/shulhi/rex/metrics/`, and
 - Not done yet: generating the catalog tables from `Catalog`, the CI grep, an "Export metrics" share action, the Go and Rust
   additions.
 
+Round 13 (after the first Chromebook data):
+
+- Core now publishes `errorSource` and `errorKind`, fixed codes set where the connection is lost (`recover(source, error)` in
+  `rexling-core/jni/src/engine.rs`; `retry`/`network` for app-requested reconnects). `rex.connection.close` carries them as
+  `rex.disconnect.source` and `rex.failure.kind`, plus `rex.disconnect.to` (the phase it went to) and `m.lifetime_ms`.
+  New cause `app_retry`: the app asked core to reconnect while connected. This answers open question 1 without a protocol change.
+- `rex.frame.throttled` missed ChromeOS throttling: there the ~1 s wait happens inside the frame (UI thread blocked in
+  `nSyncAndDrawFrame`), not before it, and the window still reports `top_focused`. New histogram `rex.frame.long.duration`
+  (frames >= 250 ms) by `rex.frame.phase`, the FrameMetrics component that took most of the frame (`unattributed` = time outside
+  every component). A frame >= 900 ms whose dominant phase is sync, swap, gpu, unknown_delay or unattributed now also counts as
+  throttled.
+- `rex.frame.wait` is sampled only when output was queued for display, so its count is far below `rex.frame.count` by design.
+

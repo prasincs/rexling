@@ -333,12 +333,12 @@ internal class RexConnection(application: Application, private val scope: Corout
         val value=if(policyOutput===raw.activity && inferredBlocks.isEmpty()) raw else raw.copy(activity=policyOutput,
             workingBlocks=if(inferredBlocks.isEmpty()) raw.workingBlocks else raw.workingBlocks-inferredBlocks)
         mutableState.value=value
-        connectionMetrics.phase(value.phase,value.error)
+        connectionMetrics.phase(value.phase,value.error,value.errorSource,value.errorKind)
         if(value.connected) StartupTrace.milestone("first server connected")
         else if(value.phase=="error") StartupTrace.milestone("server connection error")
         mutableChrome.value=presentation.chrome(value).copy(revision=0,screen=null,previewFrames=emptyMap())
     }
-    private fun setState(next: AppState) {mutableState.value=next;connectionMetrics.phase(next.phase,next.error);mutableChrome.value=presentation.chrome(next).copy(revision=0,screen=null,previewFrames=emptyMap())}
+    private fun setState(next: AppState) {mutableState.value=next;connectionMetrics.phase(next.phase,next.error,next.errorSource,next.errorKind);mutableChrome.value=presentation.chrome(next).copy(revision=0,screen=null,previewFrames=emptyMap())}
     private fun command(type: String, vararg args: Pair<String, Any>): Boolean {
         if (handle == 0L) return false
         val request = JSONObject().put("type", type)

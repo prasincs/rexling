@@ -69,6 +69,10 @@ object Keys {
     val CONNECT_FROM=EnumKey<ConnectFrom>("rex.connect.from")
     val ERROR_TYPE=EnumKey<ErrorType>("error.type")
     val DISCONNECT_CAUSE=EnumKey<DisconnectCause>("rex.disconnect.cause")
+    val DISCONNECT_SOURCE=EnumKey<DisconnectSource>("rex.disconnect.source")
+    val DISCONNECT_TO=EnumKey<ConnectFrom>("rex.disconnect.to")
+    val FAILURE_KIND=EnumKey<FailureKind>("rex.failure.kind")
+    val FRAME_PHASE=EnumKey<FramePhase>("rex.frame.phase")
     val LAUNCH_TYPE=EnumKey<LaunchType>("rex.launch.type")
     val LATENCY_PHASE=EnumKey<LatencyPhase>("rex.latency.phase")
     val INPUT_KIND=EnumKey<InputKind>("rex.input.kind")
@@ -99,9 +103,9 @@ object Catalog {
         launchMilestones.toSet()+setOf("stalls","stall_total","stall_max")+StartupSection.entries.map {"section.${it.wire}"}, MetricUnit.MS)
     val processExit=EventDef("rex.process.exit", setOf(Keys.EXIT_REASON, Keys.EXIT_IMPORTANCE), setOf("age"), MetricUnit.S)
     val connectionAttempt=EventDef("rex.connection.attempt", Keys.DEVICE_FLAGS+setOf(Keys.CONNECT_TYPE, Keys.ROUTE, Keys.CONNECT_OUTCOME,
-        Keys.CONNECT_FROM, Keys.ERROR_TYPE), setOf("duration"), MetricUnit.MS)
+        Keys.CONNECT_FROM, Keys.ERROR_TYPE, Keys.DISCONNECT_SOURCE, Keys.FAILURE_KIND), setOf("duration"), MetricUnit.MS)
     val connectionClose=EventDef("rex.connection.close", Keys.DEVICE_FLAGS+setOf(Keys.DISCONNECT_CAUSE, Keys.ERROR_TYPE, Keys.ROUTE,
-        Keys.WINDOW_STATE), setOf("lifetime"), MetricUnit.S)
+        Keys.WINDOW_STATE, Keys.DISCONNECT_SOURCE, Keys.DISCONNECT_TO, Keys.FAILURE_KIND), setOf("lifetime", "lifetime_ms"), MetricUnit.S)
 
     // Histograms
     val connectionAttemptDuration=Histogram("rex.connection.attempt.duration", MetricUnit.MS, Layout.MS_COARSE,
@@ -113,6 +117,8 @@ object Catalog {
     val frameDuration=Histogram("rex.frame.duration", MetricUnit.MS, Layout.MS_FINE, setOf(Keys.SCREEN, Keys.WINDOW_STATE))
     /** Time from the app wanting a frame (output queued, key sent) to that frame's vsync. A 1 Hz throttle shows up near 1000. */
     val frameWait=Histogram("rex.frame.wait", MetricUnit.MS, Layout.MS_FINE, setOf(Keys.SCREEN, Keys.WINDOW_STATE))
+    /** Frames over 250 ms, by the FrameMetrics component that took most of the time. */
+    val frameLongDuration=Histogram("rex.frame.long.duration", MetricUnit.MS, Layout.MS_FINE, setOf(Keys.SCREEN, Keys.FRAME_PHASE))
     val mainStallDuration=Histogram("rex.main.stall.duration", MetricUnit.MS, Layout.MS_FINE, setOf(Keys.WINDOW_STATE))
 
     // Counters (session.c)
@@ -131,5 +137,5 @@ object Catalog {
     val metricsDropped=counter("rex.metrics.dropped")
 
     val events=listOf(appLaunch, processExit, connectionAttempt, connectionClose)
-    val histograms=listOf(connectionAttemptDuration, connectionLifetime, inputEchoLatency, outputLatency, frameDuration, frameWait, mainStallDuration)
+    val histograms=listOf(connectionAttemptDuration, connectionLifetime, inputEchoLatency, outputLatency, frameDuration, frameWait, frameLongDuration, mainStallDuration)
 }

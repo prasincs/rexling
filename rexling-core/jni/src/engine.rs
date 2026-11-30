@@ -395,6 +395,10 @@ struct Actor {
     server_version: String,
     server_version_reply: Option<ProgramTask>,
     error: String,
+    /// Where the last connection loss came from and what kind of failure it was: fixed codes for
+    /// the app's on-device metrics, so the message itself never has to be classified there.
+    error_source: &'static str,
+    error_kind: &'static str,
     notice: String,
     supports_undo_close: bool,
     program_resume: Option<ProgramResumeWatch>,
@@ -476,6 +480,8 @@ impl Actor {
             server_version: String::new(),
             server_version_reply: None,
             error: String::new(),
+            error_source: "",
+            error_kind: "",
             notice: String::new(),
             supports_undo_close: false,
             program_resume: None,
@@ -544,7 +550,7 @@ impl Actor {
             shared.frame=self.screen.clone();
             shared.key=format!("{}:{}",self.selected_session,self.selected_block);
             shared.json=json!({"phase":self.phase,"endpoint":self.server,
-                "terminalProgress":crate::progress::selected(&self.progress_reports,&self.selected_session),"identity":self.identity,"error":self.error,"notice":self.notice,"clipboard":self.clipboard,"sessions":self.sessions,
+                "terminalProgress":crate::progress::selected(&self.progress_reports,&self.selected_session),"identity":self.identity,"error":self.error,"errorSource":self.error_source,"errorKind":self.error_kind,"notice":self.notice,"clipboard":self.clipboard,"sessions":self.sessions,
                 "mirrorWaiting":self.mirror_waiting,"windows":self.windows,"selectedSession":self.selected_session,"staleSession":self.stale_session,
                 "awaitingPaneSelection":self.awaiting_pane_selection,
                 "serverVersion":self.server_version, "supportsProgramResume":supports_program_resume, "programResume":resume.map(|watch|&watch.status),
@@ -587,7 +593,7 @@ impl Actor {
         loop {
             // RPC replies can carry earlier events; consume those before reading the socket again.
             if let Some(event)=self.control.as_mut().and_then(|c|c.events.pop_front()) {
-                if let Err(error)=self.event(event).await {self.recover(error);}
+                if let Err(error)=self.event(event).await {self.recover("event",error);}
                 continue;
             }
             if !self.input_acks.iter().any(|ack|ack.paste) && self.commands.ready(self.input_acks.len(),self.input_limit) {
@@ -618,7 +624,7 @@ impl Actor {
                         if self.visible {self.dirty=true;render_at=tokio::time::Instant::now();}
                         else {
                             self.commands.clear();
-                            if let Err(error)=self.release_session_panes().await {self.recover(error);}self.publish();
+                            if let Err(error)=self.release_session_panes().await {self.recover("release",error);}self.publish();
                         }
                         continue;
                     }
@@ -643,7 +649,7 @@ impl Actor {
                                 self.notice="Input rejected; queued input was not resent".into();
                                 let _=self.commands.push(json!({"type":"refresh"}),&self.input_target());self.publish();
                             }
-                        } else if ack.target.connection==self.connection_epoch {self.recover(error);self.notice="Request outcome is uncertain; input was not resent".into();self.publish();}
+                        } else if ack.target.connection==self.connection_epoch {self.recover("input_ack",error);self.notice="Request outcome is uncertain; input was not resent".into();self.publish();}
                     }
                 },
                 result=async {match &mut self.server_version_reply {
@@ -671,12 +677,12 @@ impl Actor {
                 },
                 result=async {match &mut self.connect_task {Some(task)=>task.await,None=>pending().await}}=>{
                     self.connect_task=None;
-                    match result {Ok(control)=>if let Err(error)=self.connected(control).await {self.recover(error);},Err(error)=>self.recover(error)}
+                    match result {Ok(control)=>if let Err(error)=self.connected(control).await {self.recover("attach",error);},Err(error)=>self.recover("connect",error)}
                 },
                 message=async {match &mut self.control{Some(c)=>c.next_message().await,None=>pending().await}}=>{
                     match message {
-                        Ok(message)=>if message["type"]=="event" && let Err(e)=self.event(message).await {self.recover(e);},
-                        Err(e)=>self.recover(e),
+                        Ok(message)=>if message["type"]=="event" && let Err(e)=self.event(message).await {self.recover("event",e);},
+                        Err(e)=>self.recover("control_read",e),
                     }
                 },
                 chunk=async {match &mut self.data{Some(d)=>d.read().await,None=>pending().await}}=>{
@@ -684,14 +690,14 @@ impl Actor {
                         Ok(chunk)=>{
                             let result=self.replica.as_mut().context("terminal replica missing").and_then(|r|r.feed(&chunk));
                             if let Err(e)=result {
-                                self.error=format!("Terminal state could not be decoded: {e}");
+                                self.error=format!("Terminal state could not be decoded: {e}");self.error_source="data_decode";self.error_kind="decode";
                                 self.data=None;self.replica=None;self.data_resume=None;self.phase="error".into();self.controlled=false;self.publish();
                             } else {
                                 self.dirty=true;
                                 self.update_apcs();
                             }
                         }
-                        Err(e)=>self.recover(e),
+                        Err(e)=>self.recover("data_read",e),
                     }
                 },
                 event = self.mirror.next(), if self.visible && active && self.control.is_some() => {
@@ -830,7 +836,7 @@ impl Actor {
                         if let Some(d)=&mut self.data{d.ping().await?;}
                         Ok::<(),anyhow::Error>(())
                     }.await;
-                    if let Err(e)=result{self.recover(e);}
+                    if let Err(e)=result{self.recover("heartbeat",e);}
                 },
             }
         }
@@ -900,10 +906,11 @@ impl Actor {
         }
         self.controlled = false;
     }
-    fn recover(&mut self, error: anyhow::Error) {
+    fn recover(&mut self, source: &'static str, error: anyhow::Error) {
         let input_pending=!self.input_acks.is_empty();
         self.lose_connections();
         if input_pending {self.notice="Request outcome is uncertain; input was not resent".into();}
+        self.error_source=source;self.error_kind=error_kind(&error);
         self.error = error.to_string();
         if self.endpoint.is_some() && !self.paused {
             self.phase = "reconnecting".into();
@@ -984,7 +991,7 @@ impl Actor {
         self.phase = "connected".into();self.connection_epoch=self.connection_epoch.wrapping_add(1);
         self.awaiting_pane_selection = false;
         self.activity_full=true;self.activity_refresh=tokio::time::Instant::now();
-        self.error.clear();
+        self.error.clear();self.error_source="";self.error_kind="";
         self.backoff = 1;
         if !self.selected_session.is_empty() {
             let session = self.selected_session.clone();
@@ -1310,7 +1317,7 @@ impl Actor {
         self.creating=false;
         let message=error.to_string();
         if message.contains("timed out") || message.contains("WebSocket") {
-            self.recover(error);
+            self.recover("command",error);
             if input {self.notice="Request outcome is uncertain; input was not resent".into();self.publish();}
         } else if !superseded {self.error=message;self.publish();}
     }
@@ -1510,6 +1517,7 @@ impl Actor {
                 if network && self.phase=="connected" {return Ok(());}
                 self.lose_connections();self.backoff=1;self.phase="reconnecting".into();
                 self.retry=self.network_online.then(tokio::time::Instant::now);self.error.clear();
+                self.error_source=if network {"network"} else {"retry"};self.error_kind="none";
                 self.notice=if self.network_online {"Reconnecting; input is paused"} else {"Waiting for network; input is paused"}.into();
                 self.publish();
             }
@@ -2032,7 +2040,7 @@ impl Actor {
                 if let Err(e) = result {
                     // A lost reply does not prove the server did not type the text.
                     // Reconnect, but never automatically replay input or paste.
-                    self.recover(e);
+                    self.recover("input",e);
                     self.notice = "Request outcome is uncertain; input was not resent".into();
                     self.publish();
                 }
@@ -2393,6 +2401,30 @@ fn program_candidates(process: &Value, status: &Value, terminal: &Value) -> Valu
     }
     json!(names)
 }
+/// A fixed code for the failure behind a connection loss (no message text).
+fn error_kind(error: &anyhow::Error) -> &'static str {
+    for cause in error.chain() {
+        if let Some(rpc)=cause.downcast_ref::<rex_core::control::RpcError>() {
+            return if matches!(rpc.code.as_str(),"not_found"|"session_not_found") {"rpc_not_found"} else {"rpc"};
+        }
+        if let Some(io)=cause.downcast_ref::<std::io::Error>() {
+            use std::io::ErrorKind::*;
+            return match io.kind() {
+                TimedOut=>"io_timeout",
+                ConnectionReset|ConnectionAborted|BrokenPipe=>"io_reset",
+                UnexpectedEof=>"io_eof",
+                ConnectionRefused=>"io_refused",
+                _=>"io_other",
+            };
+        }
+        if cause.downcast_ref::<tokio::time::error::Elapsed>().is_some() {return "timeout";}
+    }
+    let message=error.to_string().to_lowercase();
+    if message.contains("timed out") || message.contains("timeout") {"timeout"}
+    else if message.contains("websocket") {"websocket"}
+    else if message.contains("closed") || message.contains("eof") {"closed"}
+    else {"other"}
+}
 fn missing_terminal(error: &anyhow::Error) -> bool {
     error.downcast_ref::<rex_core::control::RpcError>().is_some_and(|e|matches!(e.code.as_str(),"not_found"|"session_not_found"))
 }
@@ -2677,6 +2709,15 @@ mod split_tests {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn error_kind_is_a_fixed_code() {
+        let io=anyhow::Error::new(std::io::Error::new(std::io::ErrorKind::ConnectionReset,"secret-host.example")).context("read");
+        assert_eq!(super::error_kind(&io),"io_reset");
+        let rpc=anyhow::Error::new(rex_core::control::RpcError{method:"session.attach".into(),code:"session_not_found".into(),message:"x".into(),status:serde_json::json!(null)});
+        assert_eq!(super::error_kind(&rpc),"rpc_not_found");
+        assert_eq!(super::error_kind(&anyhow::anyhow!("operation timed out")),"timeout");
+        assert_eq!(super::error_kind(&anyhow::anyhow!("something on secret-host.example")),"other");
+    }
     fn navigation_actor()->Actor {
         let shared=Arc::new(Mutex::new(Shared {revision:0,json:String::new(),activity:Arc::default(),pending_previews:BTreeMap::new(),frame:None,key:String::new(),wire:crate::updates::WireBase::default()}));
         Actor::new(shared,Arc::new(crate::updates::Updates::default()))
@@ -4196,7 +4237,7 @@ while True:
             assert_eq!(actor.phase,"connected");assert!(actor.controlled);assert_eq!(actor.connection_epoch,7);assert!(actor.retry.is_none());
         }
         runtime.block_on(actor.command(json!({"type":"network","online":false}))).unwrap();
-        actor.recover(anyhow::anyhow!("actual socket failure"));
+        actor.recover("data_read",anyhow::anyhow!("actual socket failure"));
         assert_eq!(actor.phase,"reconnecting");assert!(!actor.controlled);assert!(actor.retry.is_none());
         runtime.block_on(actor.command(json!({"type":"network","online":true}))).unwrap();
         assert!(actor.retry.is_some());assert_eq!(actor.selected_block,"b");

@@ -61,6 +61,8 @@ data class AppState(
     val revision: Long = 0, val phase: String = "disconnected", val endpoint: String = "",
     internal val clipboardWrite: TerminalClipboardWrite?=null,
     val identity: String = "", val serverVersion: String = "", val error: String = "", val notice: String = "",
+    /** Fixed codes from core for the last connection loss (metrics only). */
+    val errorSource: String = "", val errorKind: String = "",
     val supportsProgramResume: Boolean=false,val programResume: ProgramResumeStatus?=null,
     val supportsUndoClose: Boolean=false,val undoClose: UndoTerminalClose?=null,
     val sessions: List<SessionItem> = emptyList(), val windows: List<WindowItem> = emptyList(),
@@ -97,6 +99,7 @@ data class AppState(
                 revision = root.optLong("revision"), navigationId = root.optLong("navigationId"),tabMoveId=root.optLong("tabMoveId"),paneMoveId=root.optLong("paneMoveId"),connectionEpoch=root.optLong("connectionEpoch"),otherOwner=root.optBoolean("otherOwner"),attentionCount=root.optInt("attentionCount").coerceIn(0,1024), phase = root.optString("phase", "disconnected"),
                 clipboardWrite=root.optJSONObject("clipboard")?.let {TerminalClipboardWrite(it.optLong("serial"),it.optString("text"),it.optString("block"),it.optLong("connection"),it.optLong("navigation"),it.optBoolean("local"))},
                 endpoint = root.optString("endpoint"), identity = root.optString("identity"),
+                errorSource = root.optString("errorSource"), errorKind = root.optString("errorKind"),
                 serverVersion=root.optString("serverVersion"),
                 error = root.optString("error"), notice = root.optString("notice"),
                 supportsProgramResume=root.optBoolean("supportsProgramResume"),

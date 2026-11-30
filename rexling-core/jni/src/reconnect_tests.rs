@@ -112,7 +112,7 @@ async fn reconnect(
             actor.event(json!({"payload":payload})).await.unwrap();
         }
     } else {
-        actor.recover(result.unwrap_err());
+        actor.recover("connect",result.unwrap_err());
     }
     // The peer only exits when it sees the close frame, so end the handshake cleanly.
     if let Some(control) = actor.control.as_mut() {

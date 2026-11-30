@@ -41,7 +41,7 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
     /** The app came back to the foreground; a paused connection starts reconnecting now. */
     fun resumed() {if(phase=="paused" && attemptSince==0L) open(ConnectType.RECONNECT)}
 
-    fun phase(next: String, error: String) {
+    fun phase(next: String, error: String, source: String="", kind: String="") {
         if(next==phase) return
         val previous=phase;phase=next
         when {
@@ -53,11 +53,14 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
             }
             previous=="connected" -> {
                 val type=ErrorType.classify(error)
-                val cause=cause(next, error, type)
-                val lifetime=if(connectedAt>0) (now()-connectedAt)/1000 else 0
+                val from=DisconnectSource.of(source)
+                val cause=cause(next, error, type, from)
+                val lifetimeMs=if(connectedAt>0) now()-connectedAt else 0
+                val lifetime=lifetimeMs/1000
                 Catalog.connectionClose.emit(Attrs.of {
                     put(Keys.DISCONNECT_CAUSE, cause);put(Keys.ERROR_TYPE, type);put(Keys.ROUTE, route);put(Keys.WINDOW_STATE, Metrics.windowState)
-                }+Metrics.deviceFlags(), "lifetime" to lifetime)
+                    put(Keys.DISCONNECT_SOURCE, from);put(Keys.DISCONNECT_TO, ConnectFrom.of(next));put(Keys.FAILURE_KIND, FailureKind.of(kind))
+                }+Metrics.deviceFlags(), "lifetime" to lifetime, "lifetime_ms" to lifetimeMs)
                 Catalog.connectionLifetime.record(lifetime, Attrs.of {put(Keys.ROUTE, route);put(Keys.DISCONNECT_CAUSE, cause)})
                 Catalog.connectionCloses.add()
                 Metrics.connectedChanged(-1)
@@ -65,7 +68,7 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
                 // Paused or user-closed links are not "trying to reconnect"; anything else is.
                 if(cause==DisconnectCause.USER || cause==DisconnectCause.APP_PAUSED) attemptSince=0L else open(ConnectType.RECONNECT)
             }
-            next=="error" || next=="failed" -> if(attemptSince!=0L) attempt(ConnectOutcome.ERROR, ErrorType.classify(error), ConnectFrom.of(previous))
+            next=="error" || next=="failed" -> if(attemptSince!=0L) attempt(ConnectOutcome.ERROR, ErrorType.classify(error), ConnectFrom.of(previous), source, kind)
         }
     }
 
@@ -76,10 +79,11 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
         attempt(ConnectOutcome.PENDING, ErrorType.NONE, ConnectFrom.of(phase))
     }
 
-    private fun attempt(outcome: ConnectOutcome, error: ErrorType, from: ConnectFrom) {
+    private fun attempt(outcome: ConnectOutcome, error: ErrorType, from: ConnectFrom, source: String="", kind: String="") {
         val attrs=Attrs.of {
             put(Keys.CONNECT_TYPE, attemptType);put(Keys.ROUTE, route);put(Keys.CONNECT_OUTCOME, outcome)
             put(Keys.CONNECT_FROM, from);put(Keys.ERROR_TYPE, error)
+            if(outcome==ConnectOutcome.ERROR) {put(Keys.DISCONNECT_SOURCE, DisconnectSource.of(source));put(Keys.FAILURE_KIND, FailureKind.of(kind))}
         }
         Catalog.connectionAttempts.add()
         if(attemptSince==0L) {
@@ -94,11 +98,13 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
         })
     }
 
-    private fun cause(next: String, error: String, type: ErrorType): DisconnectCause {
+    private fun cause(next: String, error: String, type: ErrorType, source: DisconnectSource): DisconnectCause {
         val m=error.lowercase()
         return when {
             recent(userDisconnectAt) -> DisconnectCause.USER
             next=="paused" -> DisconnectCause.APP_PAUSED
+            source==DisconnectSource.RETRY -> DisconnectCause.APP_RETRY
+            source==DisconnectSource.NETWORK -> DisconnectCause.NETWORK_CHANGED
             recent(networkLostAt) -> DisconnectCause.NETWORK_LOST
             recent(networkChangedAt) -> DisconnectCause.NETWORK_CHANGED
             type==ErrorType.TAILSCALE -> DisconnectCause.TAILSCALE_DOWN

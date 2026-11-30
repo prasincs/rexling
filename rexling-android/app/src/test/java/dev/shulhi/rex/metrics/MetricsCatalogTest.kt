@@ -27,7 +27,8 @@ class MetricsCatalogTest {
             ConnectType.entries.toTypedArray(), ConnectOutcome.entries.toTypedArray(), ConnectFrom.entries.toTypedArray(),
             ErrorType.entries.toTypedArray(), DisconnectCause.entries.toTypedArray(), LaunchType.entries.toTypedArray(),
             LatencyPhase.entries.toTypedArray(), InputKind.entries.toTypedArray(), ExitReason.entries.toTypedArray(),
-            ExitImportance.entries.toTypedArray(), SessionEnd.entries.toTypedArray(), StartupSection.entries.toTypedArray())
+            ExitImportance.entries.toTypedArray(), SessionEnd.entries.toTypedArray(), StartupSection.entries.toTypedArray(),
+            DisconnectSource.entries.toTypedArray(), FailureKind.entries.toTypedArray(), FramePhase.entries.toTypedArray())
         for(values in enums) {
             values.forEach {assertTrue(it.wire, wirePattern.matches(it.wire))}
             assertEquals(values.size, values.map {it.wire}.toSet().size)
@@ -81,6 +82,11 @@ class MetricsCatalogTest {
         assertEquals(ExitImportance.CACHED, ExitImportance.of(400))
         assertEquals(StartupSection.NETWORK_CONFIGURE, StartupSection.of("network: configure"))
         assertEquals(null, StartupSection.of("anything else"))
+        assertEquals(DisconnectSource.ATTACH, DisconnectSource.of("attach"))
+        assertEquals(DisconnectSource.NONE, DisconnectSource.of(""))
+        assertEquals(DisconnectSource.UNKNOWN, DisconnectSource.of("secret-host.example"))
+        assertEquals(FailureKind.IO_RESET, FailureKind.of("io_reset"))
+        assertEquals(FailureKind.UNKNOWN, FailureKind.of("Connection reset by peer"))
     }
 
     @Test fun localFieldsOnlyAcceptTheirPattern() {
