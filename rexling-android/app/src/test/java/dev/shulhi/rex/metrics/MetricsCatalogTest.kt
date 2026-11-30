@@ -84,6 +84,7 @@ class MetricsCatalogTest {
         assertEquals(null, StartupSection.of("anything else"))
         assertEquals(DisconnectSource.ATTACH, DisconnectSource.of("attach"))
         assertEquals(DisconnectSource.NONE, DisconnectSource.of(""))
+        assertEquals(DisconnectSource.RESUME, DisconnectSource.of("resume"))
         assertEquals(DisconnectSource.UNKNOWN, DisconnectSource.of("secret-host.example"))
         assertEquals(FailureKind.IO_RESET, FailureKind.of("io_reset"))
         assertEquals(FailureKind.UNKNOWN, FailureKind.of("Connection reset by peer"))

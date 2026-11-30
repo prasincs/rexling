@@ -20,7 +20,8 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
 
     init {Metrics.track(this)}
 
-    private fun now()=SystemClock.uptimeMillis()
+    // Includes deep sleep, so a link that spans a suspend reports its real age.
+    private fun now()=SystemClock.elapsedRealtime()
     private fun recent(at: Long)=at!=0L && now()-at<3_000
 
     private fun open(type: ConnectType) {attemptSince=now();attemptType=type;pendingReported=false}
@@ -102,7 +103,9 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
         val m=error.lowercase()
         return when {
             recent(userDisconnectAt) -> DisconnectCause.USER
-            next=="paused" -> DisconnectCause.APP_PAUSED
+            // RESUME: Kotlin saw connected → reconnecting because the paused state in between was
+            // overwritten by a newer one; the link was dropped by the pause.
+            next=="paused" || source==DisconnectSource.PAUSE || source==DisconnectSource.RESUME -> DisconnectCause.APP_PAUSED
             source==DisconnectSource.RETRY -> DisconnectCause.APP_RETRY
             source==DisconnectSource.NETWORK -> DisconnectCause.NETWORK_CHANGED
             recent(networkLostAt) -> DisconnectCause.NETWORK_LOST

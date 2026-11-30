@@ -74,7 +74,7 @@ enum class DisconnectCause(override val wire: String): Wire {
 enum class DisconnectSource(override val wire: String): Wire {
     CONNECT("connect"), ATTACH("attach"), EVENT("event"), CONTROL_READ("control_read"), DATA_READ("data_read"),
     DATA_DECODE("data_decode"), HEARTBEAT("heartbeat"), INPUT("input"), INPUT_ACK("input_ack"), RELEASE("release"),
-    COMMAND("command"), RETRY("retry"), NETWORK("network"), NONE("none"), UNKNOWN("unknown");
+    COMMAND("command"), RETRY("retry"), NETWORK("network"), PAUSE("pause"), RESUME("resume"), NONE("none"), UNKNOWN("unknown");
     companion object { fun of(code: String) = if(code.isEmpty()) NONE else entries.firstOrNull {it.wire==code} ?: UNKNOWN }
 }
 

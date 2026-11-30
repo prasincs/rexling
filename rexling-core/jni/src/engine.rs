@@ -2064,14 +2064,19 @@ impl Actor {
                 }
             }
             "pause" => {
-                // Always drop connections after this bounded explicit-release attempt.
-                let _=tokio::time::timeout(Duration::from_secs(2),self.release_session_panes()).await;
+                // Publish "paused" first: the release below can take up to 2 s, and a "connected"
+                // state read in that window would undo the app's paused state and look like a
+                // background connect.
                 self.paused = true;
                 self.retry = None;
-                self.lose_connections();
                 if self.endpoint.is_some() {
                     self.phase = "paused".into();
+                    self.error_source="pause";self.error_kind="none";
+                    self.publish();
                 }
+                // Always drop connections after this bounded explicit-release attempt.
+                let _=tokio::time::timeout(Duration::from_secs(2),self.release_session_panes()).await;
+                self.lose_connections();
                 self.publish();
             }
             "resume" => {
@@ -2079,6 +2084,7 @@ impl Actor {
                 if self.endpoint.is_some() && self.control.is_none() {
                     self.retry = self.network_online.then(tokio::time::Instant::now);
                     self.phase = "reconnecting".into();
+                    self.error_source="resume";self.error_kind="none";
                     self.publish();
                 }
             }
@@ -4271,6 +4277,17 @@ while True:
         assert!(actor.connect_task.is_none());assert!(actor.retry.is_none());assert_eq!(actor.selected_block,"b");assert!(!actor.controlled);
         runtime.block_on(actor.command(json!({"type":"network","online":true}))).unwrap();assert!(actor.retry.is_some());
         actor.connect_task=Some(Box::pin(pending()));runtime.block_on(actor.command(json!({"type":"retry"}))).unwrap();assert!(actor.connect_task.is_none());assert!(actor.retry.is_some());
+    }
+
+    #[test] fn pause_and_resume_publish_their_source() {
+        let shared=Arc::new(Mutex::new(Shared {revision:0,json:String::new(),activity:Arc::default(),pending_previews:BTreeMap::new(),frame:None,key:String::new(),wire:crate::updates::WireBase::default()}));
+        let mut actor=Actor::new(shared,Arc::new(crate::updates::Updates::default()));
+        actor.endpoint=Some(Endpoint::new("https://example.invalid",Duration::from_secs(10)).unwrap());actor.phase="connected".into();
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(actor.command(json!({"type":"pause"}))).unwrap();
+        assert_eq!(actor.phase,"paused");assert_eq!(actor.error_source,"pause");assert!(actor.paused);
+        runtime.block_on(actor.command(json!({"type":"resume"}))).unwrap();
+        assert_eq!(actor.phase,"reconnecting");assert_eq!(actor.error_source,"resume");assert!(!actor.paused);
     }
 
     #[test] fn reordering_windows_preserves_program_metadata() {
