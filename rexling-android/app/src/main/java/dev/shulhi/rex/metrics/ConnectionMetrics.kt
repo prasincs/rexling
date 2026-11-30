@@ -17,6 +17,13 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
     private var userDisconnectAt=0L
     private var networkLostAt=0L
     private var networkChangedAt=0L
+    // Dial failures inside the open attempt (core's dialFailures), and the last one's source and kind.
+    private var failures=0
+    private var dialSeen=0
+    private var dialBase=0
+    private var lastSource=""
+    private var lastKind=""
+    private var networkOnline=true
 
     init {Metrics.track(this)}
 
@@ -24,7 +31,7 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
     private fun now()=SystemClock.elapsedRealtime()
     private fun recent(at: Long)=at!=0L && now()-at<3_000
 
-    private fun open(type: ConnectType) {attemptSince=now();attemptType=type;pendingReported=false}
+    private fun open(type: ConnectType) {attemptSince=now();attemptType=type;pendingReported=false;failures=0;dialBase=dialSeen;lastSource="";lastKind=""}
 
     fun connectRequested() {route=routeOf();open(ConnectType.CONNECT)}
 
@@ -42,8 +49,15 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
     /** The app came back to the foreground; a paused connection starts reconnecting now. */
     fun resumed() {if(phase=="paused" && attemptSince==0L) open(ConnectType.RECONNECT)}
 
-    fun phase(next: String, error: String, source: String="", kind: String="") {
-        if(next==phase) return
+    fun phase(next: String, error: String, source: String="", kind: String="", dialFailures: Int=0, online: Boolean=true) {
+        networkOnline=online
+        // The core counts failures since its last connect, including the drop that opened this attempt.
+        if(dialFailures<dialSeen) dialBase=0
+        val previousSeen=dialSeen;dialSeen=dialFailures
+        if(next==phase) {
+            if(attemptSince!=0L && dialFailures>previousSeen) {failures=dialFailures-dialBase;if(source.isNotEmpty()) {lastSource=source;lastKind=kind}}
+            return
+        }
         val previous=phase;phase=next
         when {
             next=="connected" -> {
@@ -85,6 +99,8 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
             put(Keys.CONNECT_TYPE, attemptType);put(Keys.ROUTE, route);put(Keys.CONNECT_OUTCOME, outcome)
             put(Keys.CONNECT_FROM, from);put(Keys.ERROR_TYPE, error)
             if(outcome==ConnectOutcome.ERROR) {put(Keys.DISCONNECT_SOURCE, DisconnectSource.of(source));put(Keys.FAILURE_KIND, FailureKind.of(kind))}
+            else if(lastSource.isNotEmpty()) {put(Keys.DISCONNECT_SOURCE, DisconnectSource.of(lastSource));put(Keys.FAILURE_KIND, FailureKind.of(lastKind))}
+            put(Keys.NETWORK_ONLINE, networkOnline)
         }
         Catalog.connectionAttempts.add()
         if(attemptSince==0L) {
@@ -93,7 +109,7 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
             return
         }
         val duration=now()-attemptSince
-        Catalog.connectionAttempt.emit(attrs+Metrics.deviceFlags(), "duration" to duration)
+        Catalog.connectionAttempt.emit(attrs+Metrics.deviceFlags(), "duration" to duration, "failures" to failures.toLong())
         Catalog.connectionAttemptDuration.record(duration, Attrs.of {
             put(Keys.CONNECT_TYPE, attemptType);put(Keys.ROUTE, route);put(Keys.CONNECT_OUTCOME, outcome)
         })

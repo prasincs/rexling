@@ -83,6 +83,8 @@ object Keys {
     val SESSION_INDEX=IntKey("rex.session.index", 0..100_000)
     val SESSION_PARTIAL=BoolKey("rex.session.partial")
     val TAILSCALE_BUILT_IN=BoolKey("rex.tailscale.built_in")
+    /** The core's view of the network when an attempt was recorded; a pending attempt with false is waiting for a network callback. */
+    val NETWORK_ONLINE=BoolKey("rex.network.online")
     val INTERACTIVE=BoolKey("rex.device.interactive")
     val DOZE=BoolKey("rex.device.doze")
     val POWER_SAVE=BoolKey("rex.device.power_save")
@@ -103,7 +105,7 @@ object Catalog {
         launchMilestones.toSet()+setOf("stalls","stall_total","stall_max")+StartupSection.entries.map {"section.${it.wire}"}, MetricUnit.MS)
     val processExit=EventDef("rex.process.exit", setOf(Keys.EXIT_REASON, Keys.EXIT_IMPORTANCE), setOf("age"), MetricUnit.S)
     val connectionAttempt=EventDef("rex.connection.attempt", Keys.DEVICE_FLAGS+setOf(Keys.CONNECT_TYPE, Keys.ROUTE, Keys.CONNECT_OUTCOME,
-        Keys.CONNECT_FROM, Keys.ERROR_TYPE, Keys.DISCONNECT_SOURCE, Keys.FAILURE_KIND), setOf("duration"), MetricUnit.MS)
+        Keys.CONNECT_FROM, Keys.ERROR_TYPE, Keys.DISCONNECT_SOURCE, Keys.FAILURE_KIND, Keys.NETWORK_ONLINE), setOf("duration", "failures"), MetricUnit.MS)
     val connectionClose=EventDef("rex.connection.close", Keys.DEVICE_FLAGS+setOf(Keys.DISCONNECT_CAUSE, Keys.ERROR_TYPE, Keys.ROUTE,
         Keys.WINDOW_STATE, Keys.DISCONNECT_SOURCE, Keys.DISCONNECT_TO, Keys.FAILURE_KIND), setOf("lifetime", "lifetime_ms"), MetricUnit.S)
 

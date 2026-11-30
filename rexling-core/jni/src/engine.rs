@@ -417,6 +417,8 @@ struct Actor {
     /// the app's on-device metrics, so the message itself never has to be classified there.
     error_source: &'static str,
     error_kind: &'static str,
+    // Failed dials since the last successful connect (metrics: failures inside one reconnect).
+    dial_failures: u32,
     notice: String,
     supports_undo_close: bool,
     program_resume: Option<ProgramResumeWatch>,
@@ -500,6 +502,7 @@ impl Actor {
             error: String::new(),
             error_source: "",
             error_kind: "",
+            dial_failures: 0,
             notice: String::new(),
             supports_undo_close: false,
             program_resume: None,
@@ -568,7 +571,7 @@ impl Actor {
             shared.frame=self.screen.clone();
             shared.key=format!("{}:{}",self.selected_session,self.selected_block);
             shared.json=json!({"phase":self.phase,"endpoint":self.server,
-                "terminalProgress":crate::progress::selected(&self.progress_reports,&self.selected_session),"identity":self.identity,"error":self.error,"errorSource":self.error_source,"errorKind":self.error_kind,"notice":self.notice,"clipboard":self.clipboard,"sessions":self.sessions,
+                "terminalProgress":crate::progress::selected(&self.progress_reports,&self.selected_session),"identity":self.identity,"error":self.error,"errorSource":self.error_source,"errorKind":self.error_kind,"dialFailures":self.dial_failures,"networkOnline":self.network_online,"notice":self.notice,"clipboard":self.clipboard,"sessions":self.sessions,
                 "mirrorWaiting":self.mirror_waiting,"windows":self.windows,"selectedSession":self.selected_session,"staleSession":self.stale_session,
                 "awaitingPaneSelection":self.awaiting_pane_selection,
                 "serverVersion":self.server_version, "supportsProgramResume":supports_program_resume, "programResume":resume.map(|watch|&watch.status),
@@ -928,7 +931,7 @@ impl Actor {
         let input_pending=!self.input_acks.is_empty();
         self.lose_connections();
         if input_pending {self.notice="Request outcome is uncertain; input was not resent".into();}
-        self.error_source=source;self.error_kind=error_kind(&error);
+        self.error_source=source;self.error_kind=error_kind(&error);self.dial_failures=self.dial_failures.saturating_add(1);
         self.error = error.to_string();
         if self.endpoint.is_some() && !self.paused {
             self.phase = "reconnecting".into();
@@ -1009,7 +1012,7 @@ impl Actor {
         self.phase = "connected".into();self.connection_epoch=self.connection_epoch.wrapping_add(1);
         self.awaiting_pane_selection = false;
         self.activity_full=true;self.activity_refresh=tokio::time::Instant::now();
-        self.error.clear();self.error_source="";self.error_kind="";
+        self.error.clear();self.error_source="";self.error_kind="";self.dial_failures=0;
         self.backoff = 1;
         if !self.selected_session.is_empty() {
             let session = self.selected_session.clone();
