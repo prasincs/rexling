@@ -333,12 +333,17 @@ internal class RexConnection(application: Application, private val scope: Corout
         val value=if(policyOutput===raw.activity && inferredBlocks.isEmpty()) raw else raw.copy(activity=policyOutput,
             workingBlocks=if(inferredBlocks.isEmpty()) raw.workingBlocks else raw.workingBlocks-inferredBlocks)
         mutableState.value=value
-        connectionMetrics.phase(value.phase,value.error,value.errorSource,value.errorKind)
+        metricsPhase(value)
         if(value.connected) StartupTrace.milestone("first server connected")
         else if(value.phase=="error") StartupTrace.milestone("server connection error")
         mutableChrome.value=presentation.chrome(value).copy(revision=0,screen=null,previewFrames=emptyMap())
     }
-    private fun setState(next: AppState) {mutableState.value=next;connectionMetrics.phase(next.phase,next.error,next.errorSource,next.errorKind);mutableChrome.value=presentation.chrome(next).copy(revision=0,screen=null,previewFrames=emptyMap())}
+    /** After pause() a core state published before it handled "pause" can still say connected; that is not a connect. */
+    private fun metricsPhase(value: AppState) {
+        if(!foreground && value.phase=="connected") return
+        connectionMetrics.phase(value.phase,value.error,value.errorSource,value.errorKind)
+    }
+    private fun setState(next: AppState) {mutableState.value=next;metricsPhase(next);mutableChrome.value=presentation.chrome(next).copy(revision=0,screen=null,previewFrames=emptyMap())}
     private fun command(type: String, vararg args: Pair<String, Any>): Boolean {
         if (handle == 0L) return false
         val request = JSONObject().put("type", type)
@@ -608,7 +613,7 @@ internal class RexConnection(application: Application, private val scope: Corout
         cancelDisplay();cancelKeyRepeats()
         navigationRequest = NavigationRequest()
         foreground = false; resizeJob?.cancel(); controlModifier = false; altModifier = false;shiftState=ShiftKeyState();keyboardRequest=""
-        setState(state.value.copy(controlled = false, phase = if (state.value.connected) "paused" else state.value.phase))
+        setState(if(state.value.connected) state.value.copy(controlled=false,phase="paused",errorSource="pause",errorKind="none") else state.value.copy(controlled=false))
         command("pause")
     }
     fun resume() { connectionMetrics.resumed();policyInput=null;if(!foreground) {activation.resume();restoreWorkspace=true};foreground = true; command("resume") }
