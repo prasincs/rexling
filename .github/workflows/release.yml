@@ -1,0 +1,121 @@
+# Public release of this fork: builds the same container pipeline as selfhost/rebuild.sh (unit
+# tests, lint, JNI tests, release build, verify_apk), signs with the CI-only key from Actions
+# secrets (selfhost/scripts/init-ci-keystore.sh) through BuildKit secret mounts, attests the APK's
+# build provenance and publishes a GitHub Release.
+#
+#   git tag -s fork-2026.11.30 -m "Rexling fork 2026.11.30" && git push origin fork-2026.11.30
+#
+# The keystore never enters an image layer or the build cache: it is written to a 0600 file under
+# $RUNNER_TEMP for the build step only and deleted when the step ends.
+name: Release
+
+on:
+  push:
+    tags: ["fork-*"]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: write      # create the release
+      id-token: write      # build provenance attestation
+      attestations: write
+    env:
+      APP_ID: io.imja.rexling
+      ABIS: arm64-v8a,x86_64
+    steps:
+      - name: Free disk space for the Android SDK/NDK and toolchains
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Check the signing configuration
+        env:
+          CERT: ${{ vars.REXLING_CI_CERT_SHA256 }}
+          HAS_KEY: ${{ secrets.REXLING_CI_KEYSTORE_B64 != '' && secrets.REXLING_CI_SIGNING_ENV != '' }}
+        run: |
+          [ "$HAS_KEY" = true ] || { echo "::error::Run selfhost/scripts/init-ci-keystore.sh first (signing secrets missing)"; exit 1; }
+          echo "$CERT" | grep -Eq '^[0-9a-f]{64}$' || { echo "::error::REXLING_CI_CERT_SHA256 is not set"; exit 1; }
+          [ ! -f .github/release-signing-cert.pem ] || {
+            committed=$(openssl x509 -in .github/release-signing-cert.pem -noout -fingerprint -sha256 | sed 's/.*=//' | tr -d ':' | tr 'A-F' 'a-f')
+            [ "$committed" = "$CERT" ] || { echo "::error::.github/release-signing-cert.pem does not match REXLING_CI_CERT_SHA256"; exit 1; }
+          }
+
+      - name: Build, test, verify and sign
+        env:
+          KEYSTORE_B64: ${{ secrets.REXLING_CI_KEYSTORE_B64 }}
+          SIGNING_ENV: ${{ secrets.REXLING_CI_SIGNING_ENV }}
+          CERT: ${{ vars.REXLING_CI_CERT_SHA256 }}
+        run: |
+          set -eu
+          secrets=$(mktemp -d "$RUNNER_TEMP/signing.XXXXXX")
+          trap 'rm -rf "$secrets"' EXIT
+          ( umask 077
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$secrets/keystore.jks"
+            printf '%s\n' "$SIGNING_ENV" > "$secrets/signing.env" )
+          unset KEYSTORE_B64 SIGNING_ENV
+          docker buildx build --progress plain -f selfhost/Dockerfile \
+            --build-arg APP_ID="$APP_ID" --build-arg ABIS="$ABIS" \
+            --build-arg SIGNING_CERT_SHA256="$CERT" --build-arg REQUIRE_RELEASE_KEY=1 \
+            --secret id=rexling_keystore,src="$secrets/keystore.jks" \
+            --secret id=rexling_signing_env,src="$secrets/signing.env" \
+            --target dist --output type=local,dest=out/dist .
+          ls -l out/dist
+
+      - id: apk
+        name: Locate the APK
+        run: |
+          set -- out/dist/Rexling-*-release.apk
+          [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "::error::expected one APK, got: $*"; exit 1; }
+          echo "path=$1" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "$1")" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "$1" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.apk.outputs.path }}
+
+      - name: Write release notes
+        env:
+          APK: ${{ steps.apk.outputs.name }}
+          SHA256: ${{ steps.apk.outputs.sha256 }}
+          CERT: ${{ vars.REXLING_CI_CERT_SHA256 }}
+        run: |
+          set -eu
+          git fetch --quiet --no-tags https://github.com/shulhi/rexling.git main
+          base=$(git merge-base HEAD FETCH_HEAD)
+          {
+            cat FORK.md
+            printf '\n## Install and verify\n\n'
+            printf -- '- App id `%s` (installs beside upstream Rexling; not an update to it).\n' "$APP_ID"
+            printf -- '- APK SHA-256: `%s`\n' "$SHA256"
+            printf -- '- Signing certificate SHA-256: `%s` (also in `.github/release-signing-cert.pem`)\n' "$CERT"
+            printf -- '- Build provenance: `gh attestation verify %s -R %s`\n' "$APK" "$GITHUB_REPOSITORY"
+            printf '\n## Commits since upstream %s\n\n' "$(git log -1 --format=%h "$base")"
+            git log --no-merges --format='- %s (%h)' "$base..HEAD"
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          APK: ${{ steps.apk.outputs.path }}
+        run: |
+          gh release create "$TAG" --verify-tag --title "Rexling fork $TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "$APK" "$APK.sha256" out/dist/latest.json
