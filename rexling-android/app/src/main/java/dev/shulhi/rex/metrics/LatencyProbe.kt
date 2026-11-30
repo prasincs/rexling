@@ -114,6 +114,7 @@ internal object LatencyProbe {
     fun frameCommitted(commit: Long) {
         val pending=commitSlot.get() ?: return
         if(commit<pending.drawEnd || !commitSlot.compareAndSet(pending, null)) return
+        Catalog.outputLatency.record(ms(commit-pending.drawEnd), outputAttrs[LatencyPhase.PRESENT.ordinal][pending.route.ordinal])
         Catalog.outputLatency.record(ms(commit-pending.received), outputAttrs[LatencyPhase.TOTAL.ordinal][pending.route.ordinal])
         val screen=Metrics.screen.ordinal
         val inputs=pending.inputs

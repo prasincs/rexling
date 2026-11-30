@@ -564,4 +564,5 @@ Round 13 (after the first Chromebook data):
   every component). A frame >= 900 ms whose dominant phase is sync, swap, gpu, unknown_delay or unattributed now also counts as
   throttled.
 - `rex.frame.wait` is sampled only when output was queued for display, so its count is far below `rex.frame.count` by design.
-
+- `rex.output.latency` gained phase `present` (draw end to frame commit), so decode + queue + draw + present add up to total; on
+  ChromeOS the throttle shows up there.

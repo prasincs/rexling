@@ -94,7 +94,8 @@ enum class FramePhase(override val wire: String): Wire {
 
 enum class LaunchType(override val wire: String): Wire { FIRST_AFTER_UPDATE("first_after_update"), COLD("cold") }
 
-enum class LatencyPhase(override val wire: String): Wire { DECODE("decode"), QUEUE("queue"), DRAW("draw"), TOTAL("total") }
+/** decode + queue + draw + present ≈ total; present is draw end to the frame finishing (sync, swap, compositor). */
+enum class LatencyPhase(override val wire: String): Wire { DECODE("decode"), QUEUE("queue"), DRAW("draw"), PRESENT("present"), TOTAL("total") }
 
 enum class InputKind(override val wire: String): Wire { KEY("key"), PASTE("paste") }
 

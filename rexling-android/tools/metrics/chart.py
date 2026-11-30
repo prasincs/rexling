@@ -268,7 +268,7 @@ def main():
         fig, ax = plt.subplots(figsize=(8, 4))
         groups = sorted({(b, f) for b, f, _ in out_h}, key=lambda g: (builds.index(g[0]), g[1]))
         bottom = [0.0] * len(groups)
-        for phase in ["decode", "queue", "draw"]:
+        for phase in ["decode", "queue", "draw", "present"]:
             vals = [(out_h[(b, f, phase)].sum / out_h[(b, f, phase)].n) if (b, f, phase) in out_h else 0 for b, f in groups]
             ax.bar([f"{b}\n{f}" for b, f in groups], vals, bottom=bottom, label=phase)
             bottom = [x + y for x, y in zip(bottom, vals)]
