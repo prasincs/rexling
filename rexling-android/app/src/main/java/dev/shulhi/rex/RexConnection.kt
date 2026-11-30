@@ -188,12 +188,13 @@ internal class RexConnection(application: Application, private val scope: Corout
     fun keyTarget(): String = "$keyEpoch:$navigationSerial:${state.value.selectedSession}:${state.value.selectedBlock}"
     fun keyForTarget(name: String,target: String) {if(target==keyTarget()) key(name)}
     internal fun neovimShortcut(item: NeovimShortcut,target: String): Boolean {
+        val started=System.nanoTime()
         val current=state.value
         val input=NeovimShortcuts.input(current,item,target,keyTarget(),visible && foreground,navigationRequest.pending) ?: return false
         resetModifiers()
         if(!command("input","text" to input,"session" to current.selectedSession,"block" to current.selectedBlock,
                 "navigationId" to current.navigationId,"connectionEpoch" to current.connectionEpoch)) return false
-        LatencyProbe.input(InputKind.KEY)
+        LatencyProbe.input(InputKind.KEY,started)
         keyboardRequest=""
         return true
     }
@@ -634,12 +635,13 @@ internal class RexConnection(application: Application, private val scope: Corout
         try {view.flushComposingText()} finally {controlModifier=control;altModifier=alt;shiftState=shift}
     }
     fun type(text: String) {
+        val started=System.nanoTime()
         if (!visible || !state.value.controlled || state.value.creating || navigationRequest.pending || text.isEmpty()) return
         boundView?.get()?.keyboardPan?.followCursor()
         flushImeComposition()
         val input = TerminalInput.modified(text, controlModifier, altModifier, shiftModifier)
         controlModifier = false; altModifier = false;shiftState=shiftState.consume();keyboardRequest=""
-        if(command("input", "text" to input,"session" to state.value.selectedSession,"block" to state.value.selectedBlock,"navigationId" to state.value.navigationId,"connectionEpoch" to state.value.connectionEpoch)) LatencyProbe.input(InputKind.KEY)
+        if(command("input", "text" to input,"session" to state.value.selectedSession,"block" to state.value.selectedBlock,"navigationId" to state.value.navigationId,"connectionEpoch" to state.value.connectionEpoch)) LatencyProbe.input(InputKind.KEY,started)
     }
     fun scrollPrompt(direction: Int) {
         val current=state.value
@@ -656,7 +658,7 @@ internal class RexConnection(application: Application, private val scope: Corout
             "lines" to lines,"bottom" to bottom)
     }
     fun key(name: String) = type(TerminalInput.key(name))
-    fun paste(text: String) { if (visible && state.value.controlled && !navigationRequest.pending) {flushImeComposition();if(command("paste", "text" to text,"session" to state.value.selectedSession,"block" to state.value.selectedBlock,"navigationId" to state.value.navigationId,"connectionEpoch" to state.value.connectionEpoch)) LatencyProbe.input(InputKind.PASTE)} }
+    fun paste(text: String) { val started=System.nanoTime();if (visible && state.value.controlled && !navigationRequest.pending) {flushImeComposition();if(command("paste", "text" to text,"session" to state.value.selectedSession,"block" to state.value.selectedBlock,"navigationId" to state.value.navigationId,"connectionEpoch" to state.value.connectionEpoch)) LatencyProbe.input(InputKind.PASTE,started)} }
     fun resize(columns: Int, rows: Int) {
         val size = columns.coerceIn(1, 512) to rows.coerceIn(1, 256)
         lastSize = size

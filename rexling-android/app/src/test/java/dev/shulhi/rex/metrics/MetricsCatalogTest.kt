@@ -28,7 +28,7 @@ class MetricsCatalogTest {
             ErrorType.entries.toTypedArray(), DisconnectCause.entries.toTypedArray(), LaunchType.entries.toTypedArray(),
             LatencyPhase.entries.toTypedArray(), InputKind.entries.toTypedArray(), ExitReason.entries.toTypedArray(),
             ExitImportance.entries.toTypedArray(), SessionEnd.entries.toTypedArray(), StartupSection.entries.toTypedArray(),
-            DisconnectSource.entries.toTypedArray(), FailureKind.entries.toTypedArray(), FramePhase.entries.toTypedArray())
+            DisconnectSource.entries.toTypedArray(), FailureKind.entries.toTypedArray(), FramePhase.entries.toTypedArray(), ScrollKind.entries.toTypedArray())
         for(values in enums) {
             values.forEach {assertTrue(it.wire, wirePattern.matches(it.wire))}
             assertEquals(values.size, values.map {it.wire}.toSet().size)

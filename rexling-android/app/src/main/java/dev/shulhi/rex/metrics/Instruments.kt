@@ -77,6 +77,7 @@ object Keys {
     val LATENCY_PHASE=EnumKey<LatencyPhase>("rex.latency.phase")
     val INPUT_KIND=EnumKey<InputKind>("rex.input.kind")
     val INPUT_QUIET=BoolKey("rex.input.quiet")
+    val SCROLL_KIND=EnumKey<ScrollKind>("rex.scroll.kind")
     val EXIT_REASON=EnumKey<ExitReason>("rex.exit.reason")
     val EXIT_IMPORTANCE=EnumKey<ExitImportance>("rex.exit.importance")
     val SESSION_END=EnumKey<SessionEnd>("rex.session.end")
@@ -122,6 +123,14 @@ object Catalog {
     /** Frames over 250 ms, by the FrameMetrics component that took most of the time. */
     val frameLongDuration=Histogram("rex.frame.long.duration", MetricUnit.MS, Layout.MS_FINE, setOf(Keys.SCREEN, Keys.FRAME_PHASE))
     val mainStallDuration=Histogram("rex.main.stall.duration", MetricUnit.MS, Layout.MS_FINE, setOf(Keys.WINDOW_STATE))
+    /** Key handler to the native layer accepting the input (the "send" stage before the echo). */
+    val inputSendDuration=Histogram("rex.input.send.duration", MetricUnit.MS, Layout.MS_FINE, setOf(Keys.INPUT_KIND))
+    /** A scroll touch move to the frame that drew it. */
+    val scrollTouchLatency=Histogram("rex.scroll.touch.latency", MetricUnit.MS, Layout.MS_FINE, setOf(Keys.SCROLL_KIND))
+    /** A whole-line scrollback request to a drawn frame at that offset (native catch-up). */
+    val scrollCatchUpDuration=Histogram("rex.scroll.catchup.duration", MetricUnit.MS, Layout.MS_FINE, setOf(Keys.SCROLL_KIND))
+    /** Intervals between frames drawn while a fling animates. */
+    val scrollFlingFrameInterval=Histogram("rex.scroll.fling.interval", MetricUnit.MS, Layout.MS_FINE, emptySet())
 
     // Counters (session.c)
     val inputKeys=counter("rex.input.keys")
@@ -136,8 +145,14 @@ object Catalog {
     val connectionAttempts=counter("rex.connection.attempts")
     val connectionCloses=counter("rex.connection.closes")
     val mainStalls=counter("rex.main.stalls")
+    val scrollGestures=counter("rex.scroll.gestures")
+    val scrollLines=counter("rex.scroll.lines")
+    val scrollCatchUpUnresolved=counter("rex.scroll.catchup.unresolved")
+    val scrollFlingJanky=counter("rex.scroll.fling.janky", MetricUnit.FRAME)
+    val scrollClamped=counter("rex.scroll.clamped", MetricUnit.FRAME)
     val metricsDropped=counter("rex.metrics.dropped")
 
     val events=listOf(appLaunch, processExit, connectionAttempt, connectionClose)
-    val histograms=listOf(connectionAttemptDuration, connectionLifetime, inputEchoLatency, outputLatency, frameDuration, frameWait, frameLongDuration, mainStallDuration)
+    val histograms=listOf(connectionAttemptDuration, connectionLifetime, inputEchoLatency, outputLatency, frameDuration, frameWait, frameLongDuration, mainStallDuration,
+        inputSendDuration, scrollTouchLatency, scrollCatchUpDuration, scrollFlingFrameInterval)
 }

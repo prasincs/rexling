@@ -566,3 +566,18 @@ Round 13 (after the first Chromebook data):
 - `rex.frame.wait` is sampled only when output was queued for display, so its count is far below `rex.frame.count` by design.
 - `rex.output.latency` gained phase `present` (draw end to frame commit), so decode + queue + draw + present add up to total; on
   ChromeOS the throttle shows up there.
+
+## Round 17: scroll metrics, send stage, keystroke slices
+
+Adapted from mikeyobrien's unmerged shulhi/rexling#5 (Apache-2.0); results go to the catalog, not logcat.
+
+- `rex.input.send.duration` {rex.input.kind}: key handler to the native layer accepting the input.
+  `rex.input.echo.latency` now starts at the key handler, so it includes this stage.
+- Scrollback gestures (`metrics/ScrollMetrics.kt`, `ScrollSink`), by `rex.scroll.kind` (drag, fling):
+  `rex.scroll.touch.latency` (touch move to the frame that drew it), `rex.scroll.catchup.duration`
+  (whole-line request to a drawn frame at that offset) and `rex.scroll.fling.interval` (frame
+  intervals while a fling animates). Counters: `rex.scroll.gestures`, `rex.scroll.lines`,
+  `rex.scroll.catchup.unresolved`, `rex.scroll.fling.janky` (>1.5 refresh intervals), `rex.scroll.clamped`.
+  Application scroll (wheel events to vim or less) is not measured.
+- Perfetto async slices `Rexling.keystroke` (key handler to the frame commit that shows the response,
+  only while tracing) and `Rexling.scroll` (per gesture), API 29+.

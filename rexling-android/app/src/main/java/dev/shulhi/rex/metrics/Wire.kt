@@ -99,6 +99,9 @@ enum class LatencyPhase(override val wire: String): Wire { DECODE("decode"), QUE
 
 enum class InputKind(override val wire: String): Wire { KEY("key"), PASTE("paste") }
 
+/** A local scrollback gesture: a drag, or a drag released fast enough to fling. */
+enum class ScrollKind(override val wire: String): Wire { DRAG("drag"), FLING("fling") }
+
 enum class ExitReason(override val wire: String): Wire {
     EXIT_SELF("exit_self"), SIGNALED("signaled"), LOW_MEMORY("low_memory"), CRASH("crash"), CRASH_NATIVE("crash_native"),
     ANR("anr"), INITIALIZATION_FAILURE("initialization_failure"), PERMISSION_CHANGE("permission_change"),
