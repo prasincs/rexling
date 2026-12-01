@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 	"tailscale.com/net/netmon"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 )
 
@@ -212,6 +214,7 @@ func tailServer() (*tsnet.Server, error) {
 		return nil, err
 	}
 	androidLog("RexTailscale", fmt.Sprintf("tsnet Start returned after %d ms", time.Since(began).Milliseconds()))
+	forgetWarmPeers()
 	tail.server = server
 	return server, nil
 }
@@ -228,6 +231,7 @@ func dialNetwork(ctx context.Context, builtIn bool, address string) (net.Conn, e
 		if err != nil {
 			return nil, err
 		}
+		warmPeer(ctx, server, address)
 		return server.Dial(ctx, "tcp", address)
 	}
 	return (&net.Dialer{KeepAlive: 20 * time.Second}).DialContext(ctx, "tcp", address)
@@ -498,6 +502,74 @@ func dialProbe(ctx context.Context, endpoint string, options probeOptions) (net.
 	return nil, err
 }
 
+// warmed holds the peers that answered a disco ping since the node started or the app woke.
+var warmed = struct {
+	sync.Mutex
+	peers map[netip.Addr]bool
+}{peers: map[netip.Addr]bool{}}
+
+// warmPeer disco-pings a peer before the first dial to it. On a cold start (or after sleep) the
+// first WireGuard handshake can go out through a DERP region that is still connecting and be
+// lost; WireGuard then waits 5 s before retrying. The ping connects the peer's DERP region and
+// starts path discovery first, so the dial's handshake has a route. Bounded; failures are ignored
+// and the dial proceeds as before.
+func warmPeer(ctx context.Context, server *tsnet.Server, address string) {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return
+	}
+	local, err := server.LocalClient()
+	if err != nil {
+		return
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		lookup, cancel := context.WithTimeout(ctx, time.Second)
+		status, err := local.Status(lookup)
+		cancel()
+		if err != nil || status == nil {
+			return
+		}
+		name := strings.TrimSuffix(strings.ToLower(host), ".")
+		for _, peer := range status.Peer {
+			dns := strings.TrimSuffix(strings.ToLower(peer.DNSName), ".")
+			if (dns == name || strings.SplitN(dns, ".", 2)[0] == name) && len(peer.TailscaleIPs) > 0 {
+				ip = peer.TailscaleIPs[0]
+				break
+			}
+		}
+		if !ip.IsValid() {
+			return
+		}
+	}
+	warmed.Lock()
+	done := warmed.peers[ip]
+	warmed.Unlock()
+	if done {
+		return
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		ping, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		result, err := local.Ping(ping, ip, tailcfg.PingDisco)
+		cancel()
+		if err == nil && result != nil && result.Err == "" {
+			warmed.Lock()
+			warmed.peers[ip] = true
+			warmed.Unlock()
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+func forgetWarmPeers() {
+	warmed.Lock()
+	warmed.peers = map[netip.Addr]bool{}
+	warmed.Unlock()
+}
+
 // nudgeTailscale makes a running built-in node re-check the network (netmon event) and, with a
 // reason, re-discover its endpoints (magicsock ReSTUN). No-op when the node is not running.
 func nudgeTailscale(restun string) {
@@ -609,6 +681,7 @@ func rexnet_command(raw *C.char) *C.char {
 		case "wake":
 			// The app returned to the foreground, possibly after the device slept: DERP and
 			// peer paths may be stale. Re-check the network and re-STUN before the first dial.
+			forgetWarmPeers()
 			nudgeTailscale("rexling-wake")
 		case "status":
 			result = status()

@@ -213,7 +213,8 @@ internal class RexConnection(application: Application, private val scope: Corout
         if(seen.length()>2048) {val keys=seen.keys().asSequence().toList();keys.take(keys.size-2048).forEach {seen.remove(it)}}
         preferences.edit {putString("activity_seen:$savedEndpoint",seen.toString())};command("activity_seen","items" to seen)
     }
-    fun retryNow() {if(foreground && savedEndpoint.isNotBlank()) {cancelKeyRepeats();resizeJob?.cancel();activation.resume();command("retry")}}
+    /** [ifDown]: only if the core is not connected or connecting (this state may be stale, the core's is not). */
+    fun retryNow(ifDown: Boolean=false) {if(foreground && savedEndpoint.isNotBlank()) {cancelKeyRepeats();resizeJob?.cancel();activation.resume();command("retry","ifDown" to ifDown)}}
     fun networkChanged(change: NetworkChange) {
         connectionMetrics.networkChanged(change.available,change.reroute)
         if(foreground && (!change.available || change.reroute || !state.value.connected)) {cancelKeyRepeats();resizeJob?.cancel();command("network","online" to change.available,"force" to change.reroute)}

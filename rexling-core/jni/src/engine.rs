@@ -1556,6 +1556,9 @@ impl Actor {
                 // Actual I/O failure still goes through recover(); availability then
                 // controls when a replacement handshake can start.
                 if network && self.phase=="connected" {return Ok(());}
+                // Built-in Tailscale came up: the app's view of the phase may lag a connect that just
+                // finished or is under way. Don't throw that connection away.
+                if value["ifDown"]==true && (self.phase=="connected" || self.connect_task.is_some()) {return Ok(());}
                 self.lose_connections();self.backoff=1;self.phase="reconnecting".into();
                 self.retry=self.network_online.then(tokio::time::Instant::now);self.error.clear();
                 self.error_source=if network {"network"} else {"retry"};self.error_kind="none";
@@ -4300,6 +4303,7 @@ while True:
         assert!(actor.connect_task.is_none());assert!(actor.retry.is_none());assert_eq!(actor.selected_block,"b");assert!(!actor.controlled);
         runtime.block_on(actor.command(json!({"type":"network","online":true}))).unwrap();assert!(actor.retry.is_some());
         actor.connect_task=Some(Box::pin(pending()));runtime.block_on(actor.command(json!({"type":"retry"}))).unwrap();assert!(actor.connect_task.is_none());assert!(actor.retry.is_some());
+        actor.connect_task=Some(Box::pin(pending()));runtime.block_on(actor.command(json!({"type":"retry","ifDown":true}))).unwrap();assert!(actor.connect_task.is_some());
     }
 
     #[test] fn pause_and_resume_publish_their_source() {
