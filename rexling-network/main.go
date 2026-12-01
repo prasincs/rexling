@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -595,11 +596,16 @@ func rexnet_command(raw *C.char) *C.char {
 			err = configure(request.Config)
 		case "interfaces":
 			state.Lock()
+			changed := state.interfaces != nil && !reflect.DeepEqual(state.interfaces, request.Interfaces)
 			state.interfaces = request.Interfaces
 			state.Unlock()
 			// Android tells us about link changes; netmon cannot see them itself (no netlink).
-			// Like the Tailscale app, make it re-check now rather than on its next poll.
-			nudgeTailscale("")
+			// Like the Tailscale app, make it re-check now rather than on its next poll. Only on a
+			// real change: the callbacks repeat the same list at startup and on every resume, and
+			// a re-check while the node is starting delays its first dial.
+			if changed {
+				nudgeTailscale("")
+			}
 		case "wake":
 			// The app returned to the foreground, possibly after the device slept: DERP and
 			// peer paths may be stale. Re-check the network and re-STUN before the first dial.

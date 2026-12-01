@@ -18,6 +18,9 @@ import kotlinx.coroutines.delay
 internal val TerminalFontSizes=8f..20f
 internal const val TerminalFontSizeStep=.5f
 
+/** Returning to the app after at least this long re-checks the built-in Tailscale network. */
+private const val WAKE_AFTER_MS=30_000L
+
 class RexModel @JvmOverloads constructor(application: Application, preferenceName: String="rex") : AndroidViewModel(application) {
     internal var activityVisible by mutableStateOf(false)
         private set
@@ -495,7 +498,11 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
     }
     fun updateTerminalTheme(value: TerminalPalette) {palette=value;connections.values.forEach {it.updateTerminalTheme(value)}}
     fun changeAppearance(value: Appearance) {appearance=value;preferences.edit {putString("appearance",value.name)}}
-    fun pause() {foreground=false;updateActivity();networkJob?.cancel();networkMonitor.stop();connections.values.forEach {it.pause()}}
-    fun resume() {foreground=true;NetworkSettings.wake();networkMonitor.start();connections.values.forEach {it.resume()};tryOpenAlert();BackgroundAlerts.reconcile(getApplication())}
+    private var pausedAt=0L
+    fun pause() {pausedAt=android.os.SystemClock.elapsedRealtime();foreground=false;updateActivity();networkJob?.cancel();networkMonitor.stop();connections.values.forEach {it.pause()}}
+    fun resume() {
+        // Re-STUN only after a real absence (the device may have slept), never on a cold start or a quick switch.
+        if(pausedAt>0 && android.os.SystemClock.elapsedRealtime()-pausedAt>=WAKE_AFTER_MS) NetworkSettings.wake()
+        foreground=true;networkMonitor.start();connections.values.forEach {it.resume()};tryOpenAlert();BackgroundAlerts.reconcile(getApplication())}
     override fun onCleared() {images.close();preferences.unregisterOnSharedPreferenceChangeListener(alertsListener);networkJob?.cancel();networkMonitor.stop();observers.values.forEach {it.cancel()};connections.values.forEach {it.close()}}
 }
