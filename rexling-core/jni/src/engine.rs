@@ -817,6 +817,8 @@ impl Actor {
                     if let Ok(details)=result {self.apply_program_details(details);self.publish();}
                 },
                 _=async {if active {let deadline=if self.dirty && self.visible {render_at}else{maintenance_at};
+                    // Wake for a due reconnect instead of waiting up to a second for the next maintenance tick.
+                    let deadline=match self.retry {Some(at) if self.network_online && self.connect_task.is_none() && !self.paused=>deadline.min(at),_=>deadline};
                     tokio::time::sleep_until(animation_at.filter(|_|self.visible).map_or(deadline,|image|image.min(deadline))).await;}else{pending::<()>().await;}}=>{
                     let now=tokio::time::Instant::now();
                     render_at=now+Duration::from_millis(16);
