@@ -343,7 +343,7 @@ internal class RexConnection(application: Application, private val scope: Corout
     /** After pause() a core state published before it handled "pause" can still say connected; that is not a connect. */
     private fun metricsPhase(value: AppState) {
         if(!foreground && value.phase=="connected") return
-        connectionMetrics.phase(value.phase,value.error,value.errorSource,value.errorKind,value.dialFailures,value.networkOnline,value.lastConnect)
+        connectionMetrics.phase(value.phase,value.error,value.errorSource,value.errorKind,value.dialFailures,value.networkOnline,value.lastConnect,value.connectionEpoch)
     }
     private fun setState(next: AppState) {mutableState.value=next;metricsPhase(next);mutableChrome.value=presentation.chrome(next).copy(revision=0,screen=null,previewFrames=emptyMap())}
     private fun command(type: String, vararg args: Pair<String, Any>): Boolean {

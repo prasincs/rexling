@@ -50,7 +50,8 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
     /** The app came back to the foreground; a paused connection starts reconnecting now. */
     fun resumed() {resumedAt=now();if(phase=="paused" && attemptSince==0L) open(ConnectType.RECONNECT)}
 
-    fun phase(next: String, error: String, source: String="", kind: String="", dialFailures: Int=0, online: Boolean=true, lastConnect: Map<String, Long> = emptyMap()) {
+    private var connectedEpoch=0L
+    fun phase(next: String, error: String, source: String="", kind: String="", dialFailures: Int=0, online: Boolean=true, lastConnect: Map<String, Long> = emptyMap(), epoch: Long=0) {
         networkOnline=online
         // The core counts failures since its last connect, including the drop that opened this attempt.
         if(dialFailures<dialSeen) dialBase=0
@@ -64,7 +65,7 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
             next=="connected" -> {
                 route=routeOf()
                 attempt(ConnectOutcome.OK, ErrorType.NONE, ConnectFrom.of(previous), connect=lastConnect)
-                attemptSince=0L;connectedAt=now()
+                attemptSince=0L;connectedAt=now();connectedEpoch=epoch
                 Metrics.connectedChanged(1)
             }
             previous=="connected" -> {
@@ -76,7 +77,9 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
                 Catalog.connectionClose.emit(Attrs.of {
                     put(Keys.DISCONNECT_CAUSE, cause);put(Keys.ERROR_TYPE, type);put(Keys.ROUTE, route);put(Keys.WINDOW_STATE, Metrics.windowState)
                     put(Keys.DISCONNECT_SOURCE, from);put(Keys.DISCONNECT_TO, ConnectFrom.of(next));put(Keys.FAILURE_KIND, FailureKind.of(kind))
-                }+Metrics.deviceFlags(), "lifetime" to lifetime, "lifetime_ms" to lifetimeMs)
+                }+Metrics.deviceFlags(), "lifetime" to lifetime, "lifetime_ms" to lifetimeMs,
+                    // Connects the core made after this one that this state stream never showed (conflated).
+                    "hidden_connects" to (epoch-connectedEpoch).coerceAtLeast(0))
                 Catalog.connectionLifetime.record(lifetime, Attrs.of {put(Keys.ROUTE, route);put(Keys.DISCONNECT_CAUSE, cause)})
                 Catalog.connectionCloses.add()
                 Metrics.connectedChanged(-1)

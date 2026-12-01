@@ -109,7 +109,7 @@ object Catalog {
         Keys.CONNECT_FROM, Keys.ERROR_TYPE, Keys.DISCONNECT_SOURCE, Keys.FAILURE_KIND, Keys.NETWORK_ONLINE), setOf("duration", "failures", "since_resume",
         "connect_control", "connect_total", "connect_dial", "connect_upgrade", "connect_opens"), MetricUnit.MS)
     val connectionClose=EventDef("rex.connection.close", Keys.DEVICE_FLAGS+setOf(Keys.DISCONNECT_CAUSE, Keys.ERROR_TYPE, Keys.ROUTE,
-        Keys.WINDOW_STATE, Keys.DISCONNECT_SOURCE, Keys.DISCONNECT_TO, Keys.FAILURE_KIND), setOf("lifetime", "lifetime_ms"), MetricUnit.S)
+        Keys.WINDOW_STATE, Keys.DISCONNECT_SOURCE, Keys.DISCONNECT_TO, Keys.FAILURE_KIND), setOf("lifetime", "lifetime_ms", "hidden_connects"), MetricUnit.S)
 
     // Histograms
     val connectionAttemptDuration=Histogram("rex.connection.attempt.duration", MetricUnit.MS, Layout.MS_COARSE,

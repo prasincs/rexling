@@ -502,7 +502,7 @@ func dialProbe(ctx context.Context, endpoint string, options probeOptions) (net.
 	return nil, err
 }
 
-// warmed holds the peers that answered a disco ping since the node started or the app woke.
+// warmed holds the peers already pinged since the node started or the app woke.
 var warmed = struct {
 	sync.Mutex
 	peers map[netip.Addr]bool
@@ -522,14 +522,16 @@ func warmPeer(ctx context.Context, server *tsnet.Server, address string) {
 	if err != nil {
 		return
 	}
+	lookup, cancel := context.WithTimeout(ctx, time.Second)
+	status, err := local.Status(lookup)
+	cancel()
+	// Before Running there is no route to ping (and the dial fails anyway): don't use up the
+	// peer's one warm-up.
+	if err != nil || status == nil || status.BackendState != "Running" {
+		return
+	}
 	ip, err := netip.ParseAddr(host)
 	if err != nil {
-		lookup, cancel := context.WithTimeout(ctx, time.Second)
-		status, err := local.Status(lookup)
-		cancel()
-		if err != nil || status == nil {
-			return
-		}
 		name := strings.TrimSuffix(strings.ToLower(host), ".")
 		for _, peer := range status.Peer {
 			dns := strings.TrimSuffix(strings.ToLower(peer.DNSName), ".")
@@ -542,27 +544,41 @@ func warmPeer(ctx context.Context, server *tsnet.Server, address string) {
 			return
 		}
 	}
+	// Once per peer per start or wake, answered or not: later dials (redials, pane data) go
+	// straight through.
 	warmed.Lock()
 	done := warmed.peers[ip]
+	warmed.peers[ip] = true
 	warmed.Unlock()
 	if done {
 		return
 	}
-	for attempt := 0; attempt < 2; attempt++ {
-		ping, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		result, err := local.Ping(ping, ip, tailcfg.PingDisco)
-		cancel()
-		if err == nil && result != nil && result.Err == "" {
-			warmed.Lock()
-			warmed.peers[ip] = true
-			warmed.Unlock()
-			return
+	// Ping in the background and hold the dial only briefly: what helps is the peer's DERP
+	// region connecting or a direct path appearing (both within a few hundred ms), not the pong,
+	// which may never come (disco to a peer can go unanswered while WireGuard over DERP works).
+	answered := make(chan struct{})
+	go func() {
+		for attempt := 0; attempt < 2; attempt++ {
+			ping, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			result, err := local.Ping(ping, ip, tailcfg.PingDisco)
+			cancel()
+			if err == nil && result != nil && result.Err == "" {
+				close(answered)
+				return
+			}
 		}
-		if ctx.Err() != nil {
-			return
-		}
+	}()
+	hold := time.NewTimer(warmHold)
+	defer hold.Stop()
+	select {
+	case <-answered:
+	case <-hold.C:
+	case <-ctx.Done():
 	}
 }
+
+// warmHold bounds how long a first dial waits for its peer's disco ping.
+const warmHold = 500 * time.Millisecond
 
 func forgetWarmPeers() {
 	warmed.Lock()
