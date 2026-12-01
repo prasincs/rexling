@@ -50,7 +50,7 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
     /** The app came back to the foreground; a paused connection starts reconnecting now. */
     fun resumed() {resumedAt=now();if(phase=="paused" && attemptSince==0L) open(ConnectType.RECONNECT)}
 
-    fun phase(next: String, error: String, source: String="", kind: String="", dialFailures: Int=0, online: Boolean=true) {
+    fun phase(next: String, error: String, source: String="", kind: String="", dialFailures: Int=0, online: Boolean=true, lastConnect: Map<String, Long> = emptyMap()) {
         networkOnline=online
         // The core counts failures since its last connect, including the drop that opened this attempt.
         if(dialFailures<dialSeen) dialBase=0
@@ -63,7 +63,7 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
         when {
             next=="connected" -> {
                 route=routeOf()
-                attempt(ConnectOutcome.OK, ErrorType.NONE, ConnectFrom.of(previous))
+                attempt(ConnectOutcome.OK, ErrorType.NONE, ConnectFrom.of(previous), connect=lastConnect)
                 attemptSince=0L;connectedAt=now()
                 Metrics.connectedChanged(1)
             }
@@ -95,7 +95,8 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
         attempt(ConnectOutcome.PENDING, ErrorType.NONE, ConnectFrom.of(phase))
     }
 
-    private fun attempt(outcome: ConnectOutcome, error: ErrorType, from: ConnectFrom, source: String="", kind: String="") {
+    private fun attempt(outcome: ConnectOutcome, error: ErrorType, from: ConnectFrom, source: String="", kind: String="",
+                        connect: Map<String, Long> = emptyMap()) {
         val attrs=Attrs.of {
             put(Keys.CONNECT_TYPE, attemptType);put(Keys.ROUTE, route);put(Keys.CONNECT_OUTCOME, outcome)
             put(Keys.CONNECT_FROM, from);put(Keys.ERROR_TYPE, error)
@@ -113,11 +114,15 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
         // An attempt left pending in the background spans the sleep; since_resume is the time to connect after returning.
         val measures=mutableMapOf("duration" to duration, "failures" to failures.toLong())
         if(resumedAt>=attemptSince) measures["since_resume"]=now()-resumedAt
+        // Where the successful dial spent its time; duration minus connect_total is waiting before the dial.
+        for(key in CONNECT_KEYS) connect[key]?.let {measures["connect_$key"]=it}
         Catalog.connectionAttempt.emit(attrs+Metrics.deviceFlags(), measures)
         Catalog.connectionAttemptDuration.record(duration, Attrs.of {
             put(Keys.CONNECT_TYPE, attemptType);put(Keys.ROUTE, route);put(Keys.CONNECT_OUTCOME, outcome)
         })
     }
+
+    private companion object {val CONNECT_KEYS=listOf("control","total","dial","upgrade","opens")}
 
     private fun cause(next: String, error: String, type: ErrorType, source: DisconnectSource): DisconnectCause {
         val m=error.lowercase()

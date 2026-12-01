@@ -32,8 +32,36 @@ pub type Ws = Box<dyn Socket>;
 pub struct Endpoint {
     url: Url,
     pub timeout: Duration,
+    /// Where opening connections spent its time since the last [OpenTimes::reset]; shared by clones.
+    pub times: std::sync::Arc<OpenTimes>,
     #[cfg(target_os = "android")]
     probe_options: Option<String>,
+}
+
+/// Milliseconds spent dialing the transport (TCP, or the built-in Tailscale/SSH stream) and
+/// upgrading it (TLS and the WebSocket handshake), summed over the opens since [reset](Self::reset).
+#[derive(Default)]
+pub struct OpenTimes {
+    dial_ms: std::sync::atomic::AtomicU64,
+    upgrade_ms: std::sync::atomic::AtomicU64,
+    opens: std::sync::atomic::AtomicU64,
+}
+impl OpenTimes {
+    pub fn reset(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.dial_ms.store(0, Relaxed);self.upgrade_ms.store(0, Relaxed);self.opens.store(0, Relaxed);
+    }
+    /// (dial_ms, upgrade_ms, opens)
+    pub fn snapshot(&self) -> (u64, u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.dial_ms.load(Relaxed), self.upgrade_ms.load(Relaxed), self.opens.load(Relaxed))
+    }
+    fn add(&self, dial: Duration, upgrade: Duration) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.dial_ms.fetch_add(dial.as_millis() as u64, Relaxed);
+        self.upgrade_ms.fetch_add(upgrade.as_millis() as u64, Relaxed);
+        self.opens.fetch_add(1, Relaxed);
+    }
 }
 
 impl Endpoint {
@@ -65,7 +93,7 @@ impl Endpoint {
             );
         }
         ensure!(!timeout.is_zero(), "timeout must be positive");
-        Ok(Self { url, timeout,
+        Ok(Self { url, timeout, times: Default::default(),
             #[cfg(target_os = "android")]
             probe_options: None,
         })
@@ -105,6 +133,7 @@ impl Endpoint {
             .max_message_size(Some(MAX_MESSAGE))
             .max_frame_size(Some(MAX_MESSAGE));
         let operation = async {
+            let started = std::time::Instant::now();
             let (socket, response): (Ws, _) = if unix {
                 #[cfg(unix)]
                 {
@@ -126,7 +155,9 @@ impl Endpoint {
                 #[cfg(target_os = "android")]
                 if ssh || crate::network::enabled() || self.probe_options.is_some() {
                     let stream = crate::network::connect(self.url.to_string(), self.timeout, self.probe_options.clone()).await?;
+                    let dialed = std::time::Instant::now();
                     let (ws, response) = tokio_tungstenite::client_async_tls_with_config(request, stream, Some(config), None).await?;
+                    self.times.add(dialed - started, dialed.elapsed());
                     ensure!(response.headers().get("Sec-WebSocket-Protocol").and_then(|h|h.to_str().ok()) == Some(protocol), "server did not negotiate {protocol}");
                     return Ok(Box::new(ws) as Ws);
                 }
@@ -136,6 +167,8 @@ impl Endpoint {
                     .context(
                         "direct WebSocket connection (check Tailscale and the existing listener)",
                     )?;
+                // tungstenite dials and upgrades in one call: all of it counts as dial here.
+                self.times.add(started.elapsed(), Duration::ZERO);
                 (Box::new(ws), response)
             };
             ensure!(

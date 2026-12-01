@@ -64,6 +64,8 @@ data class AppState(
     /** Fixed codes from core for the last connection loss (metrics only). */
     val errorSource: String = "", val errorKind: String = "",
     val dialFailures: Int = 0, val networkOnline: Boolean = true,
+    /** The last successful connect's timing in ms: control, total, dial, upgrade, opens (metrics only). */
+    val lastConnect: Map<String, Long> = emptyMap(),
     val supportsProgramResume: Boolean=false,val programResume: ProgramResumeStatus?=null,
     val supportsUndoClose: Boolean=false,val undoClose: UndoTerminalClose?=null,
     val sessions: List<SessionItem> = emptyList(), val windows: List<WindowItem> = emptyList(),
@@ -100,7 +102,7 @@ data class AppState(
                 revision = root.optLong("revision"), navigationId = root.optLong("navigationId"),tabMoveId=root.optLong("tabMoveId"),paneMoveId=root.optLong("paneMoveId"),connectionEpoch=root.optLong("connectionEpoch"),otherOwner=root.optBoolean("otherOwner"),attentionCount=root.optInt("attentionCount").coerceIn(0,1024), phase = root.optString("phase", "disconnected"),
                 clipboardWrite=root.optJSONObject("clipboard")?.let {TerminalClipboardWrite(it.optLong("serial"),it.optString("text"),it.optString("block"),it.optLong("connection"),it.optLong("navigation"),it.optBoolean("local"))},
                 endpoint = root.optString("endpoint"), identity = root.optString("identity"),
-                errorSource = root.optString("errorSource"), errorKind = root.optString("errorKind"), dialFailures = root.optInt("dialFailures"), networkOnline = root.optBoolean("networkOnline", true),
+                errorSource = root.optString("errorSource"), errorKind = root.optString("errorKind"), dialFailures = root.optInt("dialFailures"), lastConnect = root.optJSONObject("lastConnect")?.let {o-> o.keys().asSequence().associateWith {o.optLong(it)}}.orEmpty(), networkOnline = root.optBoolean("networkOnline", true),
                 serverVersion=root.optString("serverVersion"),
                 error = root.optString("error"), notice = root.optString("notice"),
                 supportsProgramResume=root.optBoolean("supportsProgramResume"),

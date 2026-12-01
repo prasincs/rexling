@@ -419,6 +419,10 @@ struct Actor {
     error_kind: &'static str,
     // Failed dials since the last successful connect (metrics: failures inside one reconnect).
     dial_failures: u32,
+    // Timing of the connect in flight / the last successful one (metrics).
+    dial_started: Option<tokio::time::Instant>,
+    control_ms: u64,
+    last_connect: Value,
     notice: String,
     supports_undo_close: bool,
     program_resume: Option<ProgramResumeWatch>,
@@ -503,6 +507,9 @@ impl Actor {
             error_source: "",
             error_kind: "",
             dial_failures: 0,
+            dial_started: None,
+            control_ms: 0,
+            last_connect: Value::Null,
             notice: String::new(),
             supports_undo_close: false,
             program_resume: None,
@@ -571,7 +578,7 @@ impl Actor {
             shared.frame=self.screen.clone();
             shared.key=format!("{}:{}",self.selected_session,self.selected_block);
             shared.json=json!({"phase":self.phase,"endpoint":self.server,
-                "terminalProgress":crate::progress::selected(&self.progress_reports,&self.selected_session),"identity":self.identity,"error":self.error,"errorSource":self.error_source,"errorKind":self.error_kind,"dialFailures":self.dial_failures,"networkOnline":self.network_online,"notice":self.notice,"clipboard":self.clipboard,"sessions":self.sessions,
+                "terminalProgress":crate::progress::selected(&self.progress_reports,&self.selected_session),"identity":self.identity,"error":self.error,"errorSource":self.error_source,"errorKind":self.error_kind,"dialFailures":self.dial_failures,"lastConnect":self.last_connect,"networkOnline":self.network_online,"notice":self.notice,"clipboard":self.clipboard,"sessions":self.sessions,
                 "mirrorWaiting":self.mirror_waiting,"windows":self.windows,"selectedSession":self.selected_session,"staleSession":self.stale_session,
                 "awaitingPaneSelection":self.awaiting_pane_selection,
                 "serverVersion":self.server_version, "supportsProgramResume":supports_program_resume, "programResume":resume.map(|watch|&watch.status),
@@ -698,6 +705,7 @@ impl Actor {
                 },
                 result=async {match &mut self.connect_task {Some(task)=>task.await,None=>pending().await}}=>{
                     self.connect_task=None;
+                    self.control_ms=self.dial_started.map_or(0,|at|at.elapsed().as_millis() as u64);
                     match result {Ok(control)=>if let Err(error)=self.connected(control).await {self.recover("attach",error);},Err(error)=>self.recover("connect",error)}
                 },
                 message=async {match &mut self.control{Some(c)=>c.next_message().await,None=>pending().await}}=>{
@@ -814,6 +822,7 @@ impl Actor {
                         if let Some(endpoint)=self.endpoint.clone() {
                             let token=self.control_token.clone();
                             let monitoring=self.monitoring;
+                            endpoint.times.reset();self.dial_started=Some(now);
                             self.connect_task=Some(Box::pin(async move {
                                 if monitoring {Control::connect(endpoint,token.as_deref(),Trace::default()).await}
                                 else {Control::connect_workspace(endpoint,token.as_deref()).await}
@@ -1009,6 +1018,10 @@ impl Actor {
             self.server_version_reply = Some(Box::pin(reply.receive()));
         }
         self.control = Some(control);
+        // control: dial start to the control welcome; total: to here (attach and identity included).
+        let (dial,upgrade,opens)=endpoint.times.snapshot();
+        self.last_connect=json!({"control":self.control_ms,"total":self.dial_started.take().map_or(0,|at|at.elapsed().as_millis() as u64),
+            "dial":dial,"upgrade":upgrade,"opens":opens});
         self.phase = "connected".into();self.connection_epoch=self.connection_epoch.wrapping_add(1);
         self.awaiting_pane_selection = false;
         self.activity_full=true;self.activity_refresh=tokio::time::Instant::now();
