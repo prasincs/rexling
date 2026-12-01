@@ -24,6 +24,7 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
     private var lastSource=""
     private var lastKind=""
     private var networkOnline=true
+    private var resumedAt=0L
 
     init {Metrics.track(this)}
 
@@ -47,7 +48,7 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
     }
 
     /** The app came back to the foreground; a paused connection starts reconnecting now. */
-    fun resumed() {if(phase=="paused" && attemptSince==0L) open(ConnectType.RECONNECT)}
+    fun resumed() {resumedAt=now();if(phase=="paused" && attemptSince==0L) open(ConnectType.RECONNECT)}
 
     fun phase(next: String, error: String, source: String="", kind: String="", dialFailures: Int=0, online: Boolean=true) {
         networkOnline=online
@@ -109,7 +110,10 @@ internal class ConnectionMetrics(private val routeOf: ()->Route) {
             return
         }
         val duration=now()-attemptSince
-        Catalog.connectionAttempt.emit(attrs+Metrics.deviceFlags(), "duration" to duration, "failures" to failures.toLong())
+        // An attempt left pending in the background spans the sleep; since_resume is the time to connect after returning.
+        val measures=mutableMapOf("duration" to duration, "failures" to failures.toLong())
+        if(resumedAt>=attemptSince) measures["since_resume"]=now()-resumedAt
+        Catalog.connectionAttempt.emit(attrs+Metrics.deviceFlags(), measures)
         Catalog.connectionAttemptDuration.record(duration, Attrs.of {
             put(Keys.CONNECT_TYPE, attemptType);put(Keys.ROUTE, route);put(Keys.CONNECT_OUTCOME, outcome)
         })

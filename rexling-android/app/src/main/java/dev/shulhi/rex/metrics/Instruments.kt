@@ -106,7 +106,7 @@ object Catalog {
         launchMilestones.toSet()+setOf("stalls","stall_total","stall_max")+StartupSection.entries.map {"section.${it.wire}"}, MetricUnit.MS)
     val processExit=EventDef("rex.process.exit", setOf(Keys.EXIT_REASON, Keys.EXIT_IMPORTANCE), setOf("age"), MetricUnit.S)
     val connectionAttempt=EventDef("rex.connection.attempt", Keys.DEVICE_FLAGS+setOf(Keys.CONNECT_TYPE, Keys.ROUTE, Keys.CONNECT_OUTCOME,
-        Keys.CONNECT_FROM, Keys.ERROR_TYPE, Keys.DISCONNECT_SOURCE, Keys.FAILURE_KIND, Keys.NETWORK_ONLINE), setOf("duration", "failures"), MetricUnit.MS)
+        Keys.CONNECT_FROM, Keys.ERROR_TYPE, Keys.DISCONNECT_SOURCE, Keys.FAILURE_KIND, Keys.NETWORK_ONLINE), setOf("duration", "failures", "since_resume"), MetricUnit.MS)
     val connectionClose=EventDef("rex.connection.close", Keys.DEVICE_FLAGS+setOf(Keys.DISCONNECT_CAUSE, Keys.ERROR_TYPE, Keys.ROUTE,
         Keys.WINDOW_STATE, Keys.DISCONNECT_SOURCE, Keys.DISCONNECT_TO, Keys.FAILURE_KIND), setOf("lifetime", "lifetime_ms"), MetricUnit.S)
 
