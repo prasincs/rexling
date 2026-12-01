@@ -497,6 +497,29 @@ func dialProbe(ctx context.Context, endpoint string, options probeOptions) (net.
 	return nil, err
 }
 
+// nudgeTailscale makes a running built-in node re-check the network (netmon event) and, with a
+// reason, re-discover its endpoints (magicsock ReSTUN). No-op when the node is not running.
+func nudgeTailscale(restun string) {
+	tail.Lock()
+	server := tail.server
+	tail.Unlock()
+	if server == nil {
+		return
+	}
+	sys := server.Sys()
+	if sys == nil {
+		return
+	}
+	if monitor, ok := sys.NetMon.GetOK(); ok && monitor != nil {
+		monitor.InjectEvent()
+	}
+	if restun != "" {
+		if conn, ok := sys.MagicSock.GetOK(); ok && conn != nil {
+			conn.ReSTUN(restun)
+		}
+	}
+}
+
 func status() map[string]any {
 	state.Lock()
 	builtIn := state.config.tailscaleEnabled()
@@ -574,6 +597,13 @@ func rexnet_command(raw *C.char) *C.char {
 			state.Lock()
 			state.interfaces = request.Interfaces
 			state.Unlock()
+			// Android tells us about link changes; netmon cannot see them itself (no netlink).
+			// Like the Tailscale app, make it re-check now rather than on its next poll.
+			nudgeTailscale("")
+		case "wake":
+			// The app returned to the foreground, possibly after the device slept: DERP and
+			// peer paths may be stale. Re-check the network and re-STUN before the first dial.
+			nudgeTailscale("rexling-wake")
 		case "status":
 			result = status()
 		case "login":

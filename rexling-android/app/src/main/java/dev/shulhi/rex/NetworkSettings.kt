@@ -109,6 +109,8 @@ internal object NetworkSettings {
         val library=keyLibrary();sshKeys.value=library.list();sshKeyBindings.value=library.assigned()
     }
     private fun command(type: String,body: JSONObject=JSONObject()): JSONObject = JSONObject(NativeBridge.networkCommand(body.put("type",type).toString()))
+    /** The app is back in the foreground (maybe after sleep): have built-in Tailscale re-check the network and re-STUN. */
+    fun wake() {if(::context.isInitialized) scope.launch {runCatching {command("wake")}}}
     fun initialize(application: Context) {
         context=application.applicationContext as Application
         if(!preferences.getBoolean("per_server_routes",false)) {
