@@ -117,12 +117,12 @@ print(c.get("cpus",0), c.get("memoryInBytes",0)//1073741824)' 2>/dev/null || ech
   rm -rf "$OUT/dist"; mkdir -p "$OUT/dist"
   build --target dist --output type=local,dest="$OUT/dist"
   build --target host -t "$IMAGE"
-  commit=$(git -C "$CONTEXT" rev-parse --short=10 HEAD)
+  commit=$(git -C "$CONTEXT" rev-parse HEAD)
   rm -rf "$OUT/symbols/$commit"; mkdir -p "$OUT/symbols/$commit"
   build --target symbols --output type=local,dest="$OUT/symbols/$commit" >/dev/null 2>&1 \
     && echo "R8 mapping: $(find "$OUT/symbols/$commit" -name mapping.txt | head -1)" \
     || echo "note: could not export the R8 mapping" >&2
-  # Served copies (read-only bind mount at /symbols): <commit>/mapping.txt and by-id/<pg_map_id>.txt.
+  # Served copies (read-only bind mount at /symbols), keyed by the full commit SHA: <commit>/mapping.txt and by-id/<pg_map_id>.txt.
   SERVED="$OUT/symbols-served"; mkdir -p "$SERVED/by-id"
   for dir in "$OUT"/symbols/*/; do
     c=$(basename "$dir"); m=$(find "$dir" -name mapping.txt | head -1)

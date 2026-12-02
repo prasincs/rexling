@@ -54,7 +54,7 @@ def main():
     rows = [
         ("Version", f"{info['version_name']} (build {info['version_code']})"),
         ("Package", info["package"]),
-        ("Commit", info["commit"][:12]),
+        ("Commit", info["commit"]),
         ("Commit date", info["commit_date"]),
         ("Built", info["built_at"]),
         ("Target", " + ".join(info["abis"]) + " · Android 9 (API 28)+"),
@@ -68,8 +68,8 @@ def main():
             for _, line in zip(range(32), f):
                 if line.startswith("# pg_map_id:"):
                     map_id = line.split(":", 1)[1].strip()
-        path = f"symbols/{a.commit[:10]}/mapping.txt"
-        native = f"symbols/{a.commit[:10]}/native-debug-symbols.zip"
+        path = f"symbols/{a.commit}/mapping.txt"
+        native = f"symbols/{a.commit}/native-debug-symbols.zip"
         symbols = (f'<div class="card">\n<h2>R8 mapping (symbols)</h2>\n<code>{e(map_id)}</code>\n'
                    f'<p class="note">pg_map_id. Mapping: <a href="{e(path)}">{e(path)}</a>; earlier builds: '
                    f'<code style="display:inline;padding:2px 4px">symbols/&lt;commit&gt;/mapping.txt</code> or '
