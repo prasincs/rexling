@@ -122,6 +122,16 @@ print(c.get("cpus",0), c.get("memoryInBytes",0)//1073741824)' 2>/dev/null || ech
   build --target symbols --output type=local,dest="$OUT/symbols/$commit" >/dev/null 2>&1 \
     && echo "R8 mapping: $(find "$OUT/symbols/$commit" -name mapping.txt | head -1)" \
     || echo "note: could not export the R8 mapping" >&2
+  # Served copies (read-only bind mount at /symbols): <commit>/mapping.txt and by-id/<pg_map_id>.txt.
+  SERVED="$OUT/symbols-served"; mkdir -p "$SERVED/by-id"
+  for dir in "$OUT"/symbols/*/; do
+    c=$(basename "$dir"); m=$(find "$dir" -name mapping.txt | head -1)
+    [ -n "$m" ] && [ ! -f "$SERVED/$c/mapping.txt" ] || continue
+    mkdir -p "$SERVED/$c"; cp "$m" "$SERVED/$c/mapping.txt"
+    id=$(sed -n '1,32s/^# pg_map_id: *\([0-9a-f]\{64\}\)$/\1/p' "$m" | head -1)
+    [ -z "$id" ] || ln -f "$SERVED/$c/mapping.txt" "$SERVED/by-id/$id.txt"
+  done
+  chmod -R a+rX "$SERVED"
   if [ "$CONTEXT" = "$ROOT" ] && [ "$(tree_state)" != "$before" ]; then
     echo "warning: the checkout changed during the build; the served APK may not match $(git rev-parse --short HEAD)" >&2
   fi
@@ -129,6 +139,7 @@ print(c.get("cpus",0), c.get("memoryInBytes",0)//1073741824)' 2>/dev/null || ech
   container stop "$NAME" >/dev/null 2>&1 || true
   container delete "$NAME" >/dev/null 2>&1 || true
   container run -d --name "$NAME" --read-only --tmpfs /tmp --cap-drop ALL --user 101:101 \
+    --mount type=bind,source="$OUT/symbols-served",target=/usr/share/nginx/html/symbols,readonly \
     -p "$BIND_ADDR:$HOST_PORT:8080" "$IMAGE" >/dev/null
 fi
 

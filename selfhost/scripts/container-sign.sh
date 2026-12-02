@@ -66,5 +66,6 @@ python3 /src/selfhost/scripts/make_index.py \
   --commit "$(git -C /src rev-parse HEAD)" \
   --commit-date "$(git -C /src log -1 --format=%cI)" \
   --package "$APP_ID" --signing "$signing" --cert-sha256 "$cert_sha256" \
-  --verify-json /run/signing/verify.json --abis "$ABIS"
+  --verify-json /run/signing/verify.json --abis "$ABIS" \
+  $( [ -f /out/symbols/mapping.txt ] && echo --mapping /out/symbols/mapping.txt )
 ls -l /out/dist

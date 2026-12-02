@@ -19,6 +19,7 @@ def main():
     p.add_argument("--cert-sha256", required=True)
     p.add_argument("--verify-json", required=True)
     p.add_argument("--abis", default="arm64-v8a")
+    p.add_argument("--mapping", help="R8 mapping.txt of this build (linked from the page)")
     a = p.parse_args()
 
     verify = json.loads(Path(a.verify_json).read_text())
@@ -60,6 +61,18 @@ def main():
         ("Size", mib),
     ]
     table = "\n".join(f"<tr><th>{e(k)}</th><td>{e(v)}</td></tr>" for k, v in rows)
+    symbols = ""
+    if a.mapping:
+        map_id = ""
+        with open(a.mapping, encoding="utf-8") as f:
+            for _, line in zip(range(32), f):
+                if line.startswith("# pg_map_id:"):
+                    map_id = line.split(":", 1)[1].strip()
+        path = f"symbols/{a.commit[:10]}/mapping.txt"
+        symbols = (f'<div class="card">\n<h2>R8 mapping (symbols)</h2>\n<code>{e(map_id)}</code>\n'
+                   f'<p class="note">pg_map_id. Mapping: <a href="{e(path)}">{e(path)}</a>; earlier builds: '
+                   f'<code style="display:inline;padding:2px 4px">symbols/&lt;commit&gt;/mapping.txt</code> or '
+                   f'<code style="display:inline;padding:2px 4px">symbols/by-id/&lt;pg_map_id&gt;.txt</code></p>\n</div>\n')
     page = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -109,7 +122,7 @@ a {{ color:var(--accent); }}
 <code>{e(info['signing_cert_sha256'])}</code>
 <p class="note">Every update must carry this certificate for Android to upgrade in place.</p>
 </div>
-</main>
+{symbols}</main>
 </body>
 </html>
 """
