@@ -54,8 +54,11 @@ git -C /src rev-parse HEAD > /out/symbols/commit.txt
 # Unstripped native libraries (the APK carries stripped copies), in the per-ABI layout of
 # native-debug-symbols.zip (Play Console, ndk-stack -sym, simpleperf --symfs), plus their ELF
 # build IDs so a library can be fetched by the ID a trace records.
-merged=$(find app/build/intermediates/merged_native_libs/release -type d -path '*/lib' | head -1)
-readelf=$(find "${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk}" -name llvm-readelf -type f 2>/dev/null | head -1)
+lib=$(find app/build/intermediates/merged_native_libs -path '*release*' -name librex_android.so 2>/dev/null | head -1)
+merged=${lib:+$(dirname "$(dirname "$lib")")}
+readelf=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf  # a symlink to llvm-readobj
+[ -x "$readelf" ] || readelf=
+echo "native symbols: libraries ${merged:-not found}, readelf ${readelf:-not found}"
 if [ -n "$merged" ] && [ -n "$readelf" ]; then
   mkdir -p /out/symbols/native
   (cd "$merged" && find . -name '*.so' | sort | while read -r so; do
