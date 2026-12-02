@@ -50,3 +50,32 @@ echo "built $1"
 mkdir -p /out/symbols
 cp app/build/outputs/mapping/release/mapping.txt /out/symbols/mapping.txt
 git -C /src rev-parse HEAD > /out/symbols/commit.txt
+
+# Unstripped native libraries (the APK carries stripped copies), in the per-ABI layout of
+# native-debug-symbols.zip (Play Console, ndk-stack -sym, simpleperf --symfs), plus their ELF
+# build IDs so a library can be fetched by the ID a trace records.
+merged=$(find app/build/intermediates/merged_native_libs/release -type d -path '*/lib' | head -1)
+readelf=$(find "${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk}" -name llvm-readelf -type f 2>/dev/null | head -1)
+if [ -n "$merged" ] && [ -n "$readelf" ]; then
+  mkdir -p /out/symbols/native
+  (cd "$merged" && find . -name '*.so' | sort | while read -r so; do
+    abi=$(dirname "${so#./}"); lib=$(basename "$so")
+    mkdir -p "/out/symbols/native/$abi"; cp "$so" "/out/symbols/native/$abi/$lib"
+    id=$("$readelf" -n "$so" | sed -n 's/^ *Build ID: *\([0-9a-f]*\)$/\1/p' | head -1)
+    [ -z "$id" ] || printf '%s %s %s\n' "$abi" "$lib" "$id" >> /out/symbols/native/build-ids.txt
+  done)
+  python3 - <<'PY'
+import os, zipfile
+root = "/out/symbols/native"
+names = sorted(os.path.relpath(os.path.join(d, f), root) for d, _, fs in os.walk(root) for f in fs if f.endswith(".so"))
+with zipfile.ZipFile("/out/symbols/native-debug-symbols.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    for name in names:  # fixed timestamps: the archive depends only on the libraries
+        info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)); info.compress_type = zipfile.ZIP_DEFLATED
+        info.external_attr = 0o644 << 16
+        with open(os.path.join(root, name), "rb") as f:
+            z.writestr(info, f.read())
+PY
+  cat /out/symbols/native/build-ids.txt 2>/dev/null || echo "note: no build IDs found"
+else
+  echo "note: unstripped native libraries not found; native symbols not kept" >&2
+fi

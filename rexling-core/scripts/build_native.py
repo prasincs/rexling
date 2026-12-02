@@ -127,7 +127,9 @@ def main():
         network_prefix.mkdir(parents=True, exist_ok=True)
         network_env = abi_env.copy()
         network_env.update({"GOOS": "android", "GOARCH": spec["goarch"], "CGO_ENABLED": "1", "CC": str(compiler), "CGO_LDFLAGS": "-Wl,-z,max-page-size=16384"})
-        run(["go", "build", "-mod=readonly", "-trimpath", "-buildmode=c-shared", "-ldflags=-s -w", "-o", network_prefix / "librex_network.so", "."],
+        # -w drops DWARF but keeps the symbol table for native symbolization (simpleperf, ndk-stack,
+        # Perfetto); the release build strips the copy that goes into the APK.
+        run(["go", "build", "-mod=readonly", "-trimpath", "-buildmode=c-shared", "-ldflags=-w", "-o", network_prefix / "librex_network.so", "."],
             cwd=ROOT.parent / "rexling-network", env=network_env)
         abi_env["REXLING_NETWORK_PREFIX"] = str(network_prefix)
 

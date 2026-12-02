@@ -167,7 +167,7 @@ FROM scratch AS repro-report
 COPY --from=repro /repro/report/ /
 
 ############################################################################################
-# R8 mapping for the build (`--target symbols --output type=local,...`); not part of any image.
+# R8 mapping and unstripped native libraries for the build (`--target symbols --output type=local,...`); not part of any image.
 FROM scratch AS symbols
 COPY --from=builder /out/symbols/ /
 

@@ -131,6 +131,17 @@ print(c.get("cpus",0), c.get("memoryInBytes",0)//1073741824)' 2>/dev/null || ech
     id=$(sed -n '1,32s/^# pg_map_id: *\([0-9a-f]\{64\}\)$/\1/p' "$m" | head -1)
     [ -z "$id" ] || ln -f "$SERVED/$c/mapping.txt" "$SERVED/by-id/$id.txt"
   done
+  # Native: <commit>/native-debug-symbols.zip and native/<build-id>/<lib>.so (unstripped).
+  for dir in "$OUT"/symbols/*/; do
+    c=$(basename "$dir"); z=$(find "$dir" -name native-debug-symbols.zip | head -1)
+    [ -n "$z" ] && [ ! -f "$SERVED/$c/native-debug-symbols.zip" ] || continue
+    mkdir -p "$SERVED/$c"; cp "$z" "$SERVED/$c/native-debug-symbols.zip"
+    ids=$(find "$dir" -path '*/native/build-ids.txt' | head -1); [ -n "$ids" ] || continue
+    while read -r abi lib id; do
+      case "$id$lib" in *[!0-9A-Za-z._+-]*) continue;; esac
+      mkdir -p "$SERVED/native/$id"; cp "$(dirname "$ids")/$abi/$lib" "$SERVED/native/$id/$lib"
+    done < "$ids"
+  done
   chmod -R a+rX "$SERVED"
   if [ "$CONTEXT" = "$ROOT" ] && [ "$(tree_state)" != "$before" ]; then
     echo "warning: the checkout changed during the build; the served APK may not match $(git rev-parse --short HEAD)" >&2

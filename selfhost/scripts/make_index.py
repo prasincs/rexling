@@ -69,10 +69,14 @@ def main():
                 if line.startswith("# pg_map_id:"):
                     map_id = line.split(":", 1)[1].strip()
         path = f"symbols/{a.commit[:10]}/mapping.txt"
+        native = f"symbols/{a.commit[:10]}/native-debug-symbols.zip"
         symbols = (f'<div class="card">\n<h2>R8 mapping (symbols)</h2>\n<code>{e(map_id)}</code>\n'
                    f'<p class="note">pg_map_id. Mapping: <a href="{e(path)}">{e(path)}</a>; earlier builds: '
                    f'<code style="display:inline;padding:2px 4px">symbols/&lt;commit&gt;/mapping.txt</code> or '
-                   f'<code style="display:inline;padding:2px 4px">symbols/by-id/&lt;pg_map_id&gt;.txt</code></p>\n</div>\n')
+                   f'<code style="display:inline;padding:2px 4px">symbols/by-id/&lt;pg_map_id&gt;.txt</code></p>\n'
+                   f'<p class="note">Native (unstripped .so per ABI; Play Console, ndk-stack, simpleperf, Perfetto): '
+                   f'<a href="{e(native)}">{e(native)}</a>, or by ELF build ID: '
+                   f'<code style="display:inline;padding:2px 4px">symbols/native/&lt;build-id&gt;/&lt;lib&gt;.so</code></p>\n</div>\n')
     page = f"""<!doctype html>
 <html lang="en">
 <head>
