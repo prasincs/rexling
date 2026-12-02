@@ -121,7 +121,8 @@ def main():
         abi_env[f"CXX_{lower}"] = str(compiler) + "++"
         abi_env[f"AR_{lower}"] = str(compiler_root / "bin/llvm-ar")
         abi_env[f"CARGO_TARGET_{upper}_LINKER"] = str(compiler)
-        abi_env[f"CARGO_TARGET_{upper}_RUSTFLAGS"] = "-C link-arg=-Wl,-z,max-page-size=16384 " + remap
+        # --build-id: an ELF build ID so symbolizers and /symbols/native/<id>/ can match this library.
+        abi_env[f"CARGO_TARGET_{upper}_RUSTFLAGS"] = "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--build-id=sha1 " + remap
 
         network_prefix = ROOT / f".build/network-{spec['suffix']}"
         network_prefix.mkdir(parents=True, exist_ok=True)
