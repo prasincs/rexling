@@ -35,7 +35,7 @@ Cover at least:
 7. selfhost/: whether the keystore or passwords can end up in an image layer, build cache or log;
    BuildKit secret handling in selfhost/Dockerfile and selfhost/scripts/container-sign.sh;
    init-keystore.sh file permissions and password handling; nginx headers and exposure in
-   selfhost/nginx/default.conf, selfhost/compose.yml and selfhost/rebuild.sh.
+   updatehost/server/nginx.conf, updatehost/publish.py, selfhost/compose.yml and selfhost/rebuild.sh.
 
 Output Markdown only. Start with a short summary table (severity, title, location). Then, for each
 finding: severity (critical/high/medium/low/info), confidence (confirmed/likely/speculative),

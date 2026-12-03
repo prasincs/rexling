@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Symbolize and deobfuscate a Perfetto trace with the symbols an updatehost channel serves.
+
+  symbolize.py --trace T.perfetto-trace (--server URL | --state DIR) [--commit SHA] [--out FILE]
+               [--traceconv PATH] [--publish-state DIR]
+
+Finds the release the trace was recorded on (from --commit, or from the installed APK's SHA-256 that
+capture.sh wrote to T.perfetto-trace.json, matched against releases.json), fetches that release's
+R8 mapping and unstripped native libraries by ELF build ID, and appends Perfetto's symbol and
+deobfuscation packets to the trace. The result opens in ui.perfetto.dev with native frames named
+and Java/Kotlin frames de-obfuscated.
+
+--publish-state also files the result under traces/<commit>/ of that channel (publish.py trace).
+
+Needs Perfetto's `traceconv` (--traceconv, $TRACECONV, or on PATH). Fetched symbols are cached in
+~/.cache/updatehost/symbols/; downloads are size-capped and file names are validated.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+BUILD_ID = re.compile(r"^[0-9a-f]{16,64}$")
+SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,200}$")
+MAX_BYTES = 512 << 20
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "updatehost" / "symbols"
+
+
+def die(msg):
+    print(f"symbolize.py: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+class Source:
+    """Read files from a channel, either a local state dir or a server URL."""
+
+    def __init__(self, server=None, state=None):
+        self.server = server.rstrip("/") + "/" if server else None
+        self.state = Path(state) if state else None
+
+    def get(self, rel, dst=None):
+        if self.state:
+            p = self.state / rel
+            if not p.is_file():
+                return None
+            if dst is None:
+                return p.read_bytes()
+            return p
+        url = urllib.parse.urljoin(self.server, rel)
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                if dst is None:
+                    return r.read(MAX_BYTES + 1)[:MAX_BYTES]
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dst.with_name(dst.name + ".part")
+                n = 0
+                with open(tmp, "wb") as f:
+                    while chunk := r.read(1 << 20):
+                        n += len(chunk)
+                        if n > MAX_BYTES:
+                            die(f"{rel} is larger than {MAX_BYTES} bytes")
+                        f.write(chunk)
+                os.replace(tmp, dst)
+                return dst
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
+
+
+def find_commit(src, trace, commit):
+    if commit:
+        if not HEX40.match(commit):
+            die("--commit must be the full 40-hex SHA")
+        return commit
+    side = Path(str(trace) + ".json")
+    if not side.exists():
+        die(f"no --commit and no {side.name} (written by capture.sh)")
+    sha = json.loads(side.read_text()).get("apk_sha256", "")
+    if not HEX64.match(sha):
+        die(f"{side.name} has no apk_sha256")
+    raw = src.get("releases.json")
+    if raw is None:
+        die("the channel has no releases.json")
+    for r in json.loads(raw)["releases"]:
+        if r.get("sha256") == sha:
+            return r["commit"]
+    die(f"the installed APK ({sha}) is not a release of this channel; pass --commit")
+
+
+def fetch_symbols(src, commit, work):
+    """Lay out <work>/bin/.build-id/xx/rest.debug (Perfetto's lookup) and return the mapping path."""
+    mapping = None
+    m = src.get(f"symbols/{commit}/mapping.txt", CACHE / commit / "mapping.txt")
+    if m:
+        mapping = Path(m)
+    listing = src.get(f"symbols/{commit}/build-ids.txt")
+    libs = 0
+    if listing:
+        for line in listing.decode().splitlines():
+            parts = line.split()
+            if len(parts) != 3:
+                continue
+            abi, lib, bid = parts
+            if not (SAFE.match(abi) and SAFE.match(lib) and BUILD_ID.match(bid)):
+                continue
+            cached = CACHE / "native" / bid / lib
+            path = cached if cached.is_file() else src.get(f"symbols/native/{bid}/{lib}", cached)
+            if not path:
+                print(f"note: no symbols for {abi}/{lib} ({bid})", file=sys.stderr)
+                continue
+            link = work / "bin" / ".build-id" / bid[:2] / f"{bid[2:]}.debug"
+            link.parent.mkdir(parents=True, exist_ok=True)
+            if not link.exists():
+                os.symlink(Path(path).resolve(), link)
+            libs += 1
+    return mapping, libs
+
+
+def traceconv_path(arg):
+    t = arg or os.environ.get("TRACECONV") or shutil.which("traceconv")
+    if not t or not Path(t).exists():
+        die("Perfetto's traceconv not found (--traceconv, $TRACECONV or PATH)")
+    return t
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--trace", required=True)
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--server", help="channel base URL, e.g. http://127.0.0.1:8088/")
+    g.add_argument("--state", help="channel state directory (publish.py --state)")
+    p.add_argument("--commit")
+    p.add_argument("--out")
+    p.add_argument("--traceconv")
+    p.add_argument("--package", help="app package for the R8 map (default: from the .json sidecar)")
+    p.add_argument("--publish-state", help="also file the result under traces/<commit>/ of this channel")
+    a = p.parse_args()
+
+    trace = Path(a.trace)
+    src = Source(a.server, a.state)
+    commit = find_commit(src, trace, a.commit)
+    tc = traceconv_path(a.traceconv)
+    side = Path(str(trace) + ".json")
+    package = a.package or (json.loads(side.read_text()).get("package") if side.exists() else None)
+    out = Path(a.out) if a.out else trace.with_name(trace.name.replace(".perfetto-trace", "") + "-symbolized.perfetto-trace")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        mapping, libs = fetch_symbols(src, commit, work)
+        print(f"release {commit}: {libs} native libraries, R8 map {'yes' if mapping else 'no'}")
+        parts = [trace.read_bytes()]
+        env = dict(os.environ, PERFETTO_BINARY_PATH=str(work / "bin"))
+        if libs:
+            r = subprocess.run([tc, "symbolize", str(trace)], env=env, capture_output=True)
+            if r.returncode != 0:
+                die(f"traceconv symbolize failed: {r.stderr.decode(errors='replace')[-2000:]}")
+            parts.append(r.stdout)
+        if mapping and package:
+            env["PERFETTO_PROGUARD_MAP"] = f"{package}={mapping}"
+            r = subprocess.run([tc, "deobfuscate", str(trace)], env=env, capture_output=True)
+            if r.returncode != 0:
+                die(f"traceconv deobfuscate failed: {r.stderr.decode(errors='replace')[-2000:]}")
+            parts.append(r.stdout)
+        elif mapping:
+            print("note: no package known; skipped deobfuscation (pass --package)", file=sys.stderr)
+        out.write_bytes(b"".join(parts))
+    print(f"{out} ({out.stat().st_size} bytes); open in https://ui.perfetto.dev")
+
+    if a.publish_state:
+        pub = Path(__file__).resolve().parent.parent / "publish.py"
+        subprocess.run([sys.executable, str(pub), "trace", "--state", a.publish_state,
+                        "--commit", commit, "--file", str(out)], check=True)
+
+
+if __name__ == "__main__":
+    main()

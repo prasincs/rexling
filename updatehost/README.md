@@ -1,0 +1,94 @@
+# updatehost
+
+A self-hosted update channel for one Android app: static files, a hardened read-only nginx, and a
+publisher that refuses any APK not signed with the channel's pinned certificate. It also serves the
+build's symbols (R8 mapping, unstripped native libraries by ELF build ID) and symbolized Perfetto
+profiles, so a trace recorded on a device can be named frame by frame without uploading anything
+from the app.
+
+Nothing here is specific to Rexling; `selfhost/rebuild.sh` is one caller.
+
+```
+updatehost/
+  publish.py          init | release | symbols | trace | index   (Python 3 stdlib)
+  server/             Containerfile + nginx.conf (serves the tree read-only, GET/HEAD only)
+  profile/
+    capture.sh        adb + on-device perfetto: record a trace, note the installed APK's SHA-256
+    config.pbtx       sched, frames, atrace, logcat, CPU call stacks of the app
+    symbolize.py      fetch that release's symbols by build ID, run traceconv, file the result
+```
+
+## Channel
+
+```sh
+python3 publish.py init    --state STATE --package com.example.app --cert-sha256 <64 hex> --title Example
+python3 publish.py release --state STATE --apk app-release.apk --release-json release.json [--symbols DIR]
+container run -d --read-only --tmpfs /tmp --cap-drop ALL --user 101:101 \
+  --mount type=bind,source="$PWD/STATE",target=/srv/updates,readonly \
+  -p 127.0.0.1:8088:8080 updatehost:latest      # image: container build -t updatehost:latest server/
+```
+
+`release.json` needs `package`, `version_code`, `version_name` and the full 40-hex `commit`; it may
+carry `sha256` (checked), `commit_date`, `built_at`, `abis`, `min_sdk`, `signing`.
+
+`release` checks, in order, and changes nothing if any fails:
+
+1. the package is the channel's;
+2. the APK's v3 (else v2) signature block names exactly one signer, whose certificate SHA-256 is the
+   pinned one (parsed from the APK itself, not taken from the metadata);
+3. the SHA-256 matches `release.json` when it gives one;
+4. `version_code` is not lower than the current release's (Android refuses downgrades).
+
+Changing the pin is deliberate: `init` refuses to overwrite a different one.
+
+### Served tree
+
+| Path | Contents | Cache |
+|---|---|---|
+| `latest.json` | the current release | no-cache |
+| `releases.json` | every release, newest first, plus the pinned certificate | no-cache |
+| `<apk>`, `<apk>.sha256` | current APK at the root | no-cache |
+| `releases/<commit>/<apk>`, `.sha256`, `release.json` | every release by full commit SHA | immutable |
+| `symbols/<commit>/mapping.txt` | R8 mapping | immutable |
+| `symbols/by-id/<pg_map_id>.txt` | the same mapping, by the id R8 writes into the APK | immutable |
+| `symbols/<commit>/native-debug-symbols.zip` | unstripped `.so` per ABI (Play Console layout) | immutable |
+| `symbols/<commit>/build-ids.txt` | `<abi> <lib> <elf-build-id>` | immutable |
+| `symbols/native/<build-id>/<lib>.so` | one unstripped library by ELF build ID | immutable |
+| `traces/<commit>/<name>.perfetto-trace` | symbolized traces of that release | no-cache |
+
+Everything else is 404, including `channel.json` and directory listings.
+
+### `latest.json` (schema 1)
+
+```json
+{ "schema": 1, "package": "com.example.app", "version_code": 179, "version_name": "2026.12.02",
+  "commit": "<40 hex>", "url": "releases/<commit>/<apk>", "apk": "<apk>",
+  "sha256": "<64 hex>", "bytes": 68020149, "signing_cert_sha256": "<64 hex>",
+  "abis": ["arm64-v8a"], "min_sdk": 28, "published_at": "…Z" }
+```
+
+A client updates when `commit` differs from its own and `version_code` is not lower, then before
+installing checks: the download's SHA-256 equals `sha256`; `signing_cert_sha256` equals the
+certificate of the running app; and the downloaded APK's signer
+(`PackageManager.getPackageArchiveInfo(..., GET_SIGNING_CERTIFICATES)`) is that same certificate.
+Android's installer enforces the last one too.
+
+## Profiles
+
+```sh
+# on the machine with adb (needs a profileable build for CPU call stacks)
+profile/capture.sh -p com.example.app -d 20 --launch -o startup.perfetto-trace
+# anywhere with Perfetto's traceconv and access to the channel
+profile/symbolize.py --trace startup.perfetto-trace --server http://127.0.0.1:8088/
+# on the channel host: file it under traces/<commit>/
+profile/symbolize.py --trace startup.perfetto-trace --state STATE --publish-state STATE
+```
+
+`capture.sh` writes `T.perfetto-trace.json` next to the trace: package, installed APK SHA-256,
+version, device model, Android release, profileable or not. No serials, hostnames or addresses.
+`symbolize.py` matches the APK SHA-256 against `releases.json` to find the commit, fetches its R8
+map and each native library by build ID into `~/.cache/updatehost/symbols/`, then appends
+`traceconv symbolize` and `traceconv deobfuscate` output to the trace.
+
+The server has no upload path. Traces reach the channel host by whatever you already use between
+your machines (for example `tailscale file cp`), and `--publish-state` files them there.

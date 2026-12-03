@@ -1,7 +1,9 @@
 # Self-hosted Rexling release pipeline
 
-Builds, tests, verifies and signs the arm64 release APK in a container, then serves it (plus its
-SHA-256) from a read-only, unprivileged nginx bound to loopback or your Tailscale address.
+Builds, tests, verifies and signs the arm64 release APK in a container, publishes it with its
+symbols into an [updatehost](../updatehost/README.md) channel (`selfhost/out/channel`, pinned to the
+release certificate), and serves that from a read-only, unprivileged nginx bound to loopback or your
+Tailscale address.
 
 ```sh
 ./selfhost/scripts/init-keystore.sh   # once: selfhost/keystore/ + selfhost/.env (0600)
@@ -42,9 +44,14 @@ under Rosetta). The hosting stage is the native architecture.
    `SIGNING_CERT_SHA256`, `verify_apk.py --require-release` runs again on the final APK, the
    `.sha256` is rewritten in shareRelease's format, and `index.html` + `latest.json` are generated.
    Signing happens after Gradle, so passwords never reach Gradle intermediates or caches.
-3. `host`: `nginx-unprivileged` (uid 101), only `index.html`, `latest.json`, the APK and `.sha256`.
-   APKs are served as `application/vnd.android.package-archive` with `Content-Disposition: attachment`;
-   `index.html` gets `Cache-Control: no-cache`, `nosniff` and a strict CSP.
+3. `symbols`: the R8 mapping and the unstripped native libraries (by ELF build ID) of the build.
+4. On the host, `updatehost/publish.py release` checks the APK's signing certificate against the pin
+   and the SHA-256 against the signer's metadata, then writes `latest.json`, `releases.json`,
+   `releases/<commit>/` and `symbols/`. The server (`updatehost/server`, `nginx-unprivileged`,
+   uid 101, read-only root) mounts that tree read-only; see updatehost's README for every path.
+
+Profiling: build with `PROFILEABLE=1`, record with `updatehost/profile/capture.sh`, and name the
+frames with `updatehost/profile/symbolize.py` against this server.
 
 `SOURCE_DATE_EPOCH` defaults to the commit timestamp, so the version name is the commit's UTC date.
 

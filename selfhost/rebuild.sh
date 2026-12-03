@@ -15,7 +15,8 @@ SELFHOST=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(dirname "$SELFHOST")
 ENV_FILE="$SELFHOST/.env"
 OUT="$SELFHOST/out"
-IMAGE=rexling-selfhost:latest
+IMAGE=updatehost:latest
+STATE="$OUT/channel"   # the updatehost tree the server mounts read-only (updatehost/publish.py)
 NAME=rexling-selfhost
 BUILDER_CPUS=${BUILDER_CPUS:-12}
 BUILDER_MEMORY_GIB=${BUILDER_MEMORY_GIB:-16}
@@ -56,12 +57,45 @@ if [ -z "$RUNTIME" ]; then
   fi
 fi
 
+# Publish the build into the updatehost channel ($STATE): pins the release certificate on first use,
+# adds symbols of every build in out/symbols/, then the new release (refused unless its signing
+# certificate matches the pin).
+publish_channel() {
+  pub="python3 $ROOT/updatehost/publish.py"
+  # Apple container exports into out.tar/<platform>/; Docker writes the files directly.
+  dist=$(dirname "$(find "$OUT/dist" -name latest.json | head -1)")
+  pin=${SIGNING_CERT_SHA256:-$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["signing_cert_sha256"])' "$dist/latest.json")}
+  $pub init --state "$STATE" --package "$APP_ID" --cert-sha256 "$pin" --title Rexling >/dev/null
+  for dir in "$OUT"/symbols/*/; do
+    c=$(basename "$dir"); case "$c" in *[!0-9a-f]*) continue;; esac; [ ${#c} -eq 40 ] || continue
+    $pub symbols --state "$STATE" --commit "$c" --symbols "$dir" >/dev/null
+  done
+  apk=$(cd "$dist" && ls *.apk | head -1)
+  $pub release --state "$STATE" --apk "$dist/$apk" --release-json "$dist/latest.json" \
+    --symbols "$OUT/symbols/$(git -C "${CONTEXT:-$ROOT}" rev-parse HEAD)"
+  chmod -R a+rX "$STATE"
+}
+
 # 3-4. Build and restart
 if [ "$RUNTIME" = compose ]; then
   compose="docker compose"; docker compose version >/dev/null 2>&1 || compose="podman compose"
-  log "building with $compose (BuildKit)"
-  DOCKER_BUILDKIT=1 $compose -f "$SELFHOST/compose.yml" build --pull
-  $compose -f "$SELFHOST/compose.yml" up -d --force-recreate rexling
+  docker=docker; docker version >/dev/null 2>&1 || docker=podman
+  log "building with $docker (BuildKit)"
+  build() {
+    DOCKER_BUILDKIT=1 $docker build --pull -f "$ROOT/selfhost/Dockerfile" \
+      --build-arg APP_ID="$APP_ID" --build-arg PROFILEABLE="${PROFILEABLE:-0}" \
+      --build-arg SIGNING_CERT_SHA256="$SIGNING_CERT_SHA256" --build-arg REQUIRE_RELEASE_KEY=1 \
+      --secret id=rexling_keystore,src="$SELFHOST/keystore/rexling-release.jks" \
+      --secret id=rexling_signing_env,src="$ENV_FILE" "$@" "$ROOT"
+  }
+  rm -rf "$OUT/dist"; mkdir -p "$OUT/dist"
+  build --target dist --output type=local,dest="$OUT/dist"
+  commit=$(git rev-parse HEAD)
+  rm -rf "$OUT/symbols/$commit"; mkdir -p "$OUT/symbols/$commit"
+  build --target symbols --output type=local,dest="$OUT/symbols/$commit" >/dev/null 2>&1 \
+    || echo "note: could not export the symbols" >&2
+  publish_channel
+  $compose -f "$SELFHOST/compose.yml" up -d --build --force-recreate updates
 else
   container system status >/dev/null 2>&1 || container system start
   # The default builder VM (2 CPUs / 2 GiB) cannot run Gradle + R8 + Rust under Rosetta.
@@ -116,33 +150,13 @@ print(c.get("cpus",0), c.get("memoryInBytes",0)//1073741824)' 2>/dev/null || ech
   log "building (first run downloads the SDK/NDK and toolchains; later runs reuse caches)"
   rm -rf "$OUT/dist"; mkdir -p "$OUT/dist"
   build --target dist --output type=local,dest="$OUT/dist"
-  build --target host -t "$IMAGE"
   commit=$(git -C "$CONTEXT" rev-parse HEAD)
   rm -rf "$OUT/symbols/$commit"; mkdir -p "$OUT/symbols/$commit"
   build --target symbols --output type=local,dest="$OUT/symbols/$commit" >/dev/null 2>&1 \
     && echo "R8 mapping: $(find "$OUT/symbols/$commit" -name mapping.txt | head -1)" \
-    || echo "note: could not export the R8 mapping" >&2
-  # Served copies (read-only bind mount at /symbols), keyed by the full commit SHA: <commit>/mapping.txt and by-id/<pg_map_id>.txt.
-  SERVED="$OUT/symbols-served"; mkdir -p "$SERVED/by-id"
-  for dir in "$OUT"/symbols/*/; do
-    c=$(basename "$dir"); m=$(find "$dir" -name mapping.txt | head -1)
-    [ -n "$m" ] && [ ! -f "$SERVED/$c/mapping.txt" ] || continue
-    mkdir -p "$SERVED/$c"; cp "$m" "$SERVED/$c/mapping.txt"
-    id=$(sed -n '1,32s/^# pg_map_id: *\([0-9a-f]\{64\}\)$/\1/p' "$m" | head -1)
-    [ -z "$id" ] || ln -f "$SERVED/$c/mapping.txt" "$SERVED/by-id/$id.txt"
-  done
-  # Native: <commit>/native-debug-symbols.zip and native/<build-id>/<lib>.so (unstripped).
-  for dir in "$OUT"/symbols/*/; do
-    c=$(basename "$dir"); z=$(find "$dir" -name native-debug-symbols.zip | head -1)
-    [ -n "$z" ] && [ ! -f "$SERVED/$c/native-debug-symbols.zip" ] || continue
-    mkdir -p "$SERVED/$c"; cp "$z" "$SERVED/$c/native-debug-symbols.zip"
-    ids=$(find "$dir" -path '*/native/build-ids.txt' | head -1); [ -n "$ids" ] || continue
-    while read -r abi lib id; do
-      case "$id$lib" in *[!0-9A-Za-z._+-]*) continue;; esac
-      mkdir -p "$SERVED/native/$id"; cp "$(dirname "$ids")/$abi/$lib" "$SERVED/native/$id/$lib"
-    done < "$ids"
-  done
-  chmod -R a+rX "$SERVED"
+    || echo "note: could not export the symbols" >&2
+  publish_channel
+  container build --progress plain -t "$IMAGE" -f "$ROOT/updatehost/server/Containerfile" "$ROOT/updatehost/server" >/dev/null
   if [ "$CONTEXT" = "$ROOT" ] && [ "$(tree_state)" != "$before" ]; then
     echo "warning: the checkout changed during the build; the served APK may not match $(git rev-parse --short HEAD)" >&2
   fi
@@ -150,7 +164,7 @@ print(c.get("cpus",0), c.get("memoryInBytes",0)//1073741824)' 2>/dev/null || ech
   container stop "$NAME" >/dev/null 2>&1 || true
   container delete "$NAME" >/dev/null 2>&1 || true
   container run -d --name "$NAME" --read-only --tmpfs /tmp --cap-drop ALL --user 101:101 \
-    --mount type=bind,source="$OUT/symbols-served",target=/usr/share/nginx/html/symbols,readonly \
+    --mount type=bind,source="$STATE",target=/srv/updates,readonly \
     -p "$BIND_ADDR:$HOST_PORT:8080" "$IMAGE" >/dev/null
 fi
 

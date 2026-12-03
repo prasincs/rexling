@@ -6,14 +6,16 @@
 #   builder    unit tests, lint, JNI smoke test, release build, verify_apk.py, shareRelease
 #   signer     re-signs the APK with the release keystore from BuildKit secrets, verifies, writes the page
 #   dist       just the served files (for `--output type=local`)
-#   host       unprivileged nginx serving only those files
+#   symbols    R8 mapping and unstripped native libraries (for `--output type=local`)
+#
+# The server is updatehost/server (no content of its own); rebuild.sh publishes dist + symbols into
+# its tree with updatehost/publish.py.
 #
 # Every version below comes from BUILDING.md, rexling-android/app/build.gradle.kts,
 # rexling-core/Cargo.toml (rust-version), rexling-network/go.mod and the Gradle wrapper.
 # Build context is the repository root; see selfhost/README.md.
 
 ARG BUILDER_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-ARG HOST_IMAGE=nginxinc/nginx-unprivileged:1.31.7-alpine-slim@sha256:a8cb0f33d51fa107c96fd2bd3a71aaf564ec131e9d2bdf8700944f0ed8b170d7
 
 ############################################################################################
 # Native architecture of the build machine: arm64 on Apple Silicon, amd64 on x86 Linux. The Linux
@@ -174,15 +176,3 @@ COPY --from=builder /out/symbols/ /
 ############################################################################################
 FROM scratch AS dist
 COPY --from=signer /out/dist/ /
-
-############################################################################################
-FROM ${HOST_IMAGE} AS host
-USER root
-RUN rm -rf /usr/share/nginx/html/* /etc/nginx/conf.d/*
-COPY --chmod=0444 selfhost/nginx/default.conf /etc/nginx/conf.d/default.conf
-COPY --from=signer --chmod=0444 /out/dist/ /usr/share/nginx/html/
-# Built and owned by root, read-only to the nginx user; run with a read-only root filesystem.
-USER 101:101
-EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=3s CMD wget -q -O /dev/null http://127.0.0.1:8080/latest.json || exit 1
-ENTRYPOINT ["nginx", "-g", "daemon off;"]
