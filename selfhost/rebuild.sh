@@ -133,8 +133,11 @@ print(c.get("cpus",0), c.get("memoryInBytes",0)//1073741824)' 2>/dev/null || ech
   if [ "${ALLOW_DIRTY:-0}" = 1 ]; then
     CONTEXT=$ROOT
   else
-    git clone -q --no-local --no-checkout "$ROOT" "$SNAP/src"
-    git -C "$SNAP/src" checkout -q --detach "$(git rev-parse HEAD)"
+    # Depth 1: nothing in the build reads older history, and Apple container 1.5 drops builds whose
+    # context plus secrets is too large ("Stream unexpectedly closed"); full history is ~20 MB more.
+    git init -q "$SNAP/src"
+    git -C "$SNAP/src" fetch -q --depth 1 "file://$ROOT" "$(git rev-parse HEAD)"
+    git -C "$SNAP/src" checkout -q --detach FETCH_HEAD
     CONTEXT=$SNAP/src
   fi
   tree_state() { git -C "$ROOT" rev-parse HEAD; git -C "$ROOT" diff HEAD | shasum; }
