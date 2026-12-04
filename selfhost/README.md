@@ -47,8 +47,8 @@ under Rosetta). The hosting stage is the native architecture.
 3. `symbols`: the R8 mapping and the unstripped native libraries (by ELF build ID) of the build.
 4. On the host, `updatehost/publish.py release` checks the APK's signing certificate against the pin
    and the SHA-256 against the signer's metadata, then writes `latest.json`, `releases.json`,
-   `releases/<commit>/` and `symbols/`. The server (`updatehost serve`, built from
-   `updatehost/server` in the `updatehost-image` stage; uid 65534, read-only root, no capabilities)
+   `releases/<commit>/` and `symbols/`. The server (`updatehost serve`, built by
+   `updatehost/Containerfile`, separately and without secrets; uid 65534, read-only root, no capabilities)
    mounts that tree read-only; `selfhost/out/bin/` also gets macOS and Linux binaries; see updatehost's README for every path.
 
 Profiling: build with `PROFILEABLE=1`, record with `updatehost/profile/capture.sh`, and name the

@@ -12,7 +12,7 @@ Nothing here is specific to Rexling; `selfhost/rebuild.sh` is one caller.
 ```
 updatehost/
   publish.py          init | release | symbols | trace | index   (Python 3 stdlib)
-  go.mod              Go module; tailscale.com pinned to the same version as rexling-network
+  go.mod, Containerfile   Go module (tailscale.com = rexling-network's) and its build
   server/             `updatehost serve`: allowlisted paths, GET/HEAD only, files opened via os.Root
   profile/
     capture.sh        adb + on-device perfetto: record a trace, note the installed APK's SHA-256
@@ -50,9 +50,10 @@ through tsnet and serves HTTPS with a Tailscale certificate; the first start pri
 set `TS_AUTHKEY`. The node key lives in `--tailnet-state` (default: the user config dir). The log has
 method, path and status only, no client addresses.
 
-Rexling builds it in `selfhost/Dockerfile` (`--target updatehost-bin` for macOS/Linux binaries,
-`--target updatehost-image` for a scratch image holding only the binary); that stage fails if
-updatehost's `tailscale.com` differs from rexling-network's.
+`Containerfile` (context: this directory) runs `go vet` and the tests, then builds static binaries for
+macOS and Linux (`--target bin`) and a scratch image holding only the binary (`--target image`). Go is
+pinned by version and checksum. Rexling's `selfhost/rebuild.sh` refuses to build if updatehost's
+`tailscale.com` differs from rexling-network's.
 
 ### Served tree
 

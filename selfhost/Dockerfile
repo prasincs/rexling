@@ -7,10 +7,12 @@
 #   signer     re-signs the APK with the release keystore from BuildKit secrets, verifies, writes the page
 #   dist       just the served files (for `--output type=local`)
 #   symbols    R8 mapping and unstripped native libraries (for `--output type=local`)
-#   updatehost-bin   the updatehost server for macOS and Linux (tests run first)
 #
 # rebuild.sh publishes dist + symbols into an updatehost channel (updatehost/publish.py) and serves
-# it with the updatehost binary built here.
+# it with the updatehost server (updatehost/Containerfile, built separately and without secrets).
+#
+# Keep this file small: Apple container 1.5 sends the Dockerfile and the build secrets in one
+# request and drops the build ("Stream unexpectedly closed") above roughly 14 KB together.
 #
 # Every version below comes from BUILDING.md, rexling-android/app/build.gradle.kts,
 # rexling-core/Cargo.toml (rust-version), rexling-network/go.mod and the Gradle wrapper.
@@ -177,44 +179,3 @@ COPY --from=builder /out/symbols/ /
 ############################################################################################
 FROM scratch AS dist
 COPY --from=signer /out/dist/ /
-
-############################################################################################
-# updatehost server (Go, its own module). It must use the same tailscale.com as rexling-network;
-# the build fails if the two go.mod files disagree. Static binaries, no cgo.
-FROM toolchain AS updatehost-build
-WORKDIR /src/updatehost
-COPY rexling-network/go.mod /src/rexling-network/go.mod
-COPY updatehost/ /src/updatehost/
-RUN --mount=type=cache,id=rexling-go,target=/cache/go,sharing=locked \
-    set -eu; \
-    ts() { grep -Eo '(^|[[:space:]])tailscale\.com v[^[:space:]]+' "$1" | awk '{print $NF}'; }; \
-    a=$(ts /src/rexling-network/go.mod); b=$(ts go.mod); \
-    [ -n "$a" ] && [ "$a" = "$b" ] || { echo "updatehost uses tailscale.com $b, rexling-network $a" >&2; exit 1; }; \
-    go vet -mod=readonly ./... ; go test -mod=readonly ./... ; \
-    mkdir -p /out; for t in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do \
-      CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -mod=readonly -trimpath -ldflags=-s\ -w \
-        -o /out/updatehost-${t%/*}-${t#*/} ./server; \
-    done; ls -l /out
-
-FROM scratch AS updatehost-bin
-COPY --from=updatehost-build /out/ /
-
-# The server image: one static binary, nothing else (no shell, no package manager). Run it with a
-# read-only root filesystem, no capabilities, and the port published on loopback only.
-FROM scratch AS updatehost-image
-ARG TARGETARCH
-COPY --from=updatehost-build --chmod=0555 /out/updatehost-linux-${TARGETARCH} /updatehost
-USER 65534:65534
-EXPOSE 8080
-ENTRYPOINT ["/updatehost", "serve", "--dir", "/srv/updates", "--listen", "0.0.0.0:8080", "--any-interface"]
-
-# One-off: refresh updatehost/go.sum after changing its go.mod
-# (`--target updatehost-modules --output type=local,dest=updatehost`).
-FROM toolchain AS updatehost-tidy
-WORKDIR /src/updatehost
-COPY updatehost/go.mod updatehost/go.sum /src/updatehost/
-COPY updatehost/server/ /src/updatehost/server/
-RUN --mount=type=cache,id=rexling-go,target=/cache/go,sharing=locked go mod tidy && go mod verify
-
-FROM scratch AS updatehost-modules
-COPY --from=updatehost-tidy /src/updatehost/go.mod /src/updatehost/go.sum /

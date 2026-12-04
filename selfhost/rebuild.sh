@@ -76,6 +76,11 @@ publish_channel() {
   chmod -R a+rX "$STATE"
 }
 
+# updatehost is its own Go module but must use rexling-network's tailscale.com.
+tsver() { grep -Eo '(^|[[:space:]])tailscale\.com v[^[:space:]]+' "$1" | awk '{print $NF}'; }
+a=$(tsver "$ROOT/rexling-network/go.mod"); b=$(tsver "$ROOT/updatehost/go.mod")
+[ -n "$a" ] && [ "$a" = "$b" ] || { echo "error: updatehost uses tailscale.com $b, rexling-network $a" >&2; exit 1; }
+
 # 3-4. Build and restart
 if [ "$RUNTIME" = compose ]; then
   compose="docker compose"; docker compose version >/dev/null 2>&1 || compose="podman compose"
@@ -95,9 +100,9 @@ if [ "$RUNTIME" = compose ]; then
   build --target symbols --output type=local,dest="$OUT/symbols/$commit" >/dev/null 2>&1 \
     || echo "note: could not export the symbols" >&2
   publish_channel
-  build --target updatehost-image -t "$IMAGE"
+  $docker build -f "$ROOT/updatehost/Containerfile" --target image -t "$IMAGE" "$ROOT/updatehost"
   rm -rf "$OUT/bin"; mkdir -p "$OUT/bin"
-  build --target updatehost-bin --output type=local,dest="$OUT/bin" >/dev/null
+  $docker build -f "$ROOT/updatehost/Containerfile" --target bin --output type=local,dest="$OUT/bin" "$ROOT/updatehost" >/dev/null
   $compose -f "$SELFHOST/compose.yml" up -d --force-recreate updates
 else
   container system status >/dev/null 2>&1 || container system start
@@ -121,10 +126,14 @@ print(c.get("cpus",0), c.get("memoryInBytes",0)//1073741824)' 2>/dev/null || ech
   SECRETS=$(mktemp -d); chmod 700 "$SECRETS"
   SNAP=$(mktemp -d); trap 'rm -rf "$SECRETS" "$SNAP"' EXIT INT TERM
   ( umask 077; for k in KEY_ALIAS KEYSTORE_PASSWORD KEY_PASSWORD; do printf '%s=%s\n' "$k" "$(env_get $k)"; done ) > "$SECRETS/signing.env"
-  total=$(( $(wc -c < "$SELFHOST/keystore/rexling-release.jks") + $(wc -c < "$SECRETS/signing.env") ))
-  if [ "$total" -gt 4300 ]; then
-    echo "error: build secrets are $total bytes; Apple container fails above ~4.4 KB." >&2
-    echo "Use an RSA-2048 keystore (init-keystore.sh default) or the compose runtime." >&2
+  # Apple container 1.5 sends the Dockerfile and the secrets in one request and drops the build
+  # ("Stream unexpectedly closed") above roughly 14 KB together (11.2 KB + 2.8 KB worked, 12.8 KB +
+  # 2.8 KB did not).
+  secrets=$(( $(wc -c < "$SELFHOST/keystore/rexling-release.jks") + $(wc -c < "$SECRETS/signing.env") ))
+  total=$(( secrets + $(wc -c < "$SELFHOST/Dockerfile") ))
+  if [ "$total" -gt 14000 ]; then
+    echo "error: Dockerfile + build secrets are $total bytes; Apple container fails above ~14 KB." >&2
+    echo "Keep selfhost/Dockerfile small, use an RSA-2048 keystore (init-keystore.sh), or the compose runtime." >&2
     exit 1
   fi
   # Both passes below must see the same source. Build from a fresh clone of HEAD (tracked files only),
@@ -162,9 +171,11 @@ print(c.get("cpus",0), c.get("memoryInBytes",0)//1073741824)' 2>/dev/null || ech
     && echo "R8 mapping: $(find "$OUT/symbols/$commit" -name mapping.txt | head -1)" \
     || echo "note: could not export the symbols" >&2
   publish_channel
-  build --target updatehost-image -t "$IMAGE" >/dev/null
+  uh() { container build --progress plain --cpus "$BUILDER_CPUS" --memory "${BUILDER_MEMORY_GIB}G" \
+           -f "$CONTEXT/updatehost/Containerfile" "$@" "$CONTEXT/updatehost"; }
+  uh --target image -t "$IMAGE" >/dev/null
   rm -rf "$OUT/bin"; mkdir -p "$OUT/bin"
-  build --target updatehost-bin --output type=local,dest="$OUT/bin" >/dev/null
+  uh --target bin --output type=local,dest="$OUT/bin" >/dev/null
   if [ "$CONTEXT" = "$ROOT" ] && [ "$(tree_state)" != "$before" ]; then
     echo "warning: the checkout changed during the build; the served APK may not match $(git rev-parse --short HEAD)" >&2
   fi
