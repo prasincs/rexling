@@ -95,7 +95,10 @@ if [ "$RUNTIME" = compose ]; then
   build --target symbols --output type=local,dest="$OUT/symbols/$commit" >/dev/null 2>&1 \
     || echo "note: could not export the symbols" >&2
   publish_channel
-  $compose -f "$SELFHOST/compose.yml" up -d --build --force-recreate updates
+  build --target updatehost-image -t "$IMAGE"
+  rm -rf "$OUT/bin"; mkdir -p "$OUT/bin"
+  build --target updatehost-bin --output type=local,dest="$OUT/bin" >/dev/null
+  $compose -f "$SELFHOST/compose.yml" up -d --force-recreate updates
 else
   container system status >/dev/null 2>&1 || container system start
   # The default builder VM (2 CPUs / 2 GiB) cannot run Gradle + R8 + Rust under Rosetta.
@@ -156,14 +159,16 @@ print(c.get("cpus",0), c.get("memoryInBytes",0)//1073741824)' 2>/dev/null || ech
     && echo "R8 mapping: $(find "$OUT/symbols/$commit" -name mapping.txt | head -1)" \
     || echo "note: could not export the symbols" >&2
   publish_channel
-  container build --progress plain -t "$IMAGE" -f "$ROOT/updatehost/server/Containerfile" "$ROOT/updatehost/server" >/dev/null
+  build --target updatehost-image -t "$IMAGE" >/dev/null
+  rm -rf "$OUT/bin"; mkdir -p "$OUT/bin"
+  build --target updatehost-bin --output type=local,dest="$OUT/bin" >/dev/null
   if [ "$CONTEXT" = "$ROOT" ] && [ "$(tree_state)" != "$before" ]; then
     echo "warning: the checkout changed during the build; the served APK may not match $(git rev-parse --short HEAD)" >&2
   fi
   log "restarting $NAME on $BIND_ADDR:$HOST_PORT"
   container stop "$NAME" >/dev/null 2>&1 || true
   container delete "$NAME" >/dev/null 2>&1 || true
-  container run -d --name "$NAME" --read-only --tmpfs /tmp --cap-drop ALL --user 101:101 \
+  container run -d --name "$NAME" --read-only --cap-drop ALL --user 65534:65534 \
     --mount type=bind,source="$STATE",target=/srv/updates,readonly \
     -p "$BIND_ADDR:$HOST_PORT:8080" "$IMAGE" >/dev/null
 fi

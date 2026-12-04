@@ -1,6 +1,7 @@
 # updatehost
 
-A self-hosted update channel for one Android app: static files, a hardened read-only nginx, and a
+A self-hosted update channel for one Android app: static files, a small Go server that serves only
+an allowlist of paths read-only (optionally on your tailnet with its own HTTPS name), and a
 publisher that refuses any APK not signed with the channel's pinned certificate. It also serves the
 build's symbols (R8 mapping, unstripped native libraries by ELF build ID) and symbolized Perfetto
 profiles, so a trace recorded on a device can be named frame by frame without uploading anything
@@ -11,7 +12,8 @@ Nothing here is specific to Rexling; `selfhost/rebuild.sh` is one caller.
 ```
 updatehost/
   publish.py          init | release | symbols | trace | index   (Python 3 stdlib)
-  server/             Containerfile + nginx.conf (serves the tree read-only, GET/HEAD only)
+  go.mod              Go module; tailscale.com pinned to the same version as rexling-network
+  server/             `updatehost serve`: allowlisted paths, GET/HEAD only, files opened via os.Root
   profile/
     capture.sh        adb + on-device perfetto: record a trace, note the installed APK's SHA-256
     config.pbtx       sched, frames, atrace, logcat, CPU call stacks of the app
@@ -23,9 +25,8 @@ updatehost/
 ```sh
 python3 publish.py init    --state STATE --package com.example.app --cert-sha256 <64 hex> --title Example
 python3 publish.py release --state STATE --apk app-release.apk --release-json release.json [--symbols DIR]
-container run -d --read-only --tmpfs /tmp --cap-drop ALL --user 101:101 \
-  --mount type=bind,source="$PWD/STATE",target=/srv/updates,readonly \
-  -p 127.0.0.1:8088:8080 updatehost:latest      # image: container build -t updatehost:latest server/
+updatehost serve --dir STATE --listen 127.0.0.1:8088
+updatehost serve --dir STATE --listen "" --tailnet updates   # https://updates.<tailnet>.ts.net/
 ```
 
 `release.json` needs `package`, `version_code`, `version_name` and the full 40-hex `commit`; it may
@@ -40,6 +41,18 @@ carry `sha256` (checked), `commit_date`, `built_at`, `abis`, `min_sdk`, `signing
 4. `version_code` is not lower than the current release's (Android refuses downgrades).
 
 Changing the pin is deliberate: `init` refuses to overwrite a different one.
+
+### Server
+
+`updatehost serve` refuses wildcard listen addresses (use loopback or one interface address; inside a
+container, `--any-interface` with the port published on loopback). `--tailnet NAME` joins the tailnet
+through tsnet and serves HTTPS with a Tailscale certificate; the first start prints a login URL, or
+set `TS_AUTHKEY`. The node key lives in `--tailnet-state` (default: the user config dir). The log has
+method, path and status only, no client addresses.
+
+Rexling builds it in `selfhost/Dockerfile` (`--target updatehost-bin` for macOS/Linux binaries,
+`--target updatehost-image` for a scratch image holding only the binary); that stage fails if
+updatehost's `tailscale.com` differs from rexling-network's.
 
 ### Served tree
 

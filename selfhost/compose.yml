@@ -11,19 +11,14 @@ name: rexling-selfhost
 
 services:
   updates:
-    image: updatehost:latest
-    build:
-      context: ../updatehost/server
-      dockerfile: Containerfile
+    image: updatehost:latest   # built by rebuild.sh (selfhost/Dockerfile --target updatehost-image)
     # Never 0.0.0.0: loopback by default, or your host's Tailscale 100.x.y.z address.
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${HOST_PORT:-8080}:8080"
-    user: "101:101"
+    user: "65534:65534"
     read_only: true
     volumes:
       - ./out/channel:/srv/updates:ro
-    tmpfs:
-      - /tmp:size=16m,mode=1777
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true

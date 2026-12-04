@@ -2,7 +2,7 @@
 
 Builds, tests, verifies and signs the arm64 release APK in a container, publishes it with its
 symbols into an [updatehost](../updatehost/README.md) channel (`selfhost/out/channel`, pinned to the
-release certificate), and serves that from a read-only, unprivileged nginx bound to loopback or your
+release certificate), and serves that with updatehost's Go server (a scratch image holding only the binary) bound to loopback or your
 Tailscale address.
 
 ```sh
@@ -47,8 +47,9 @@ under Rosetta). The hosting stage is the native architecture.
 3. `symbols`: the R8 mapping and the unstripped native libraries (by ELF build ID) of the build.
 4. On the host, `updatehost/publish.py release` checks the APK's signing certificate against the pin
    and the SHA-256 against the signer's metadata, then writes `latest.json`, `releases.json`,
-   `releases/<commit>/` and `symbols/`. The server (`updatehost/server`, `nginx-unprivileged`,
-   uid 101, read-only root) mounts that tree read-only; see updatehost's README for every path.
+   `releases/<commit>/` and `symbols/`. The server (`updatehost serve`, built from
+   `updatehost/server` in the `updatehost-image` stage; uid 65534, read-only root, no capabilities)
+   mounts that tree read-only; `selfhost/out/bin/` also gets macOS and Linux binaries; see updatehost's README for every path.
 
 Profiling: build with `PROFILEABLE=1`, record with `updatehost/profile/capture.sh`, and name the
 frames with `updatehost/profile/symbolize.py` against this server.
