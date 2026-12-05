@@ -70,16 +70,24 @@ publish_channel() {
   # Apple container exports into out.tar/<platform>/; Docker writes the files directly.
   dist=$(dirname "$(find "$OUT/dist" -name latest.json | head -1)")
   pub init --state "$STATE" --package "$APP_ID" --cert-sha256 "$SIGNING_CERT_SHA256" --title Rexling >/dev/null
-  # A dirty or profileable build reuses HEAD's commit with different bytes; only those may replace
-  # an already-published commit (clients may have cached the old files).
-  replace=; if [ "${ALLOW_DIRTY:-0}" = 1 ] || [ "${PROFILEABLE:-0}" = 1 ]; then replace=--replace; fi
-  for dir in "$OUT"/symbols/*/; do
-    c=$(basename "$dir"); case "$c" in *[!0-9a-f]*) continue;; esac; [ ${#c} -eq 40 ] || continue
-    pub symbols --state "$STATE" --commit "$c" --symbols "$dir" >/dev/null
-  done
   apk=$(cd "$dist" && ls *.apk | head -1)
-  pub release --state "$STATE" --apk "$dist/$apk" --release-json "$dist/latest.json" $replace \
-    --symbols "$OUT/symbols/$(git -C "${CONTEXT:-$ROOT}" rev-parse HEAD)"
+  # Builds of uncommitted edits (APK named -modified) and profileable builds get their own release
+  # key (<commit>-dirty / -profileable): they never overwrite the clean release of that commit, may
+  # be rebuilt, and are served no-cache.
+  variant=clean
+  case "$apk" in *-modified-*) variant=dirty;; esac
+  [ "${PROFILEABLE:-0}" = 1 ] && variant=profileable
+  key=$commit; [ "$variant" = clean ] || key=$commit-$variant
+  if [ "$key" != "$commit" ] && [ -d "$OUT/symbols/$commit" ]; then
+    rm -rf "$OUT/symbols/$key"; mv "$OUT/symbols/$commit" "$OUT/symbols/$key"
+  fi
+  for dir in "$OUT"/symbols/*/; do
+    c=$(basename "$dir")
+    printf '%s' "$c" | grep -Eq '^[0-9a-f]{40}(-(dirty|profileable))?$' || continue
+    pub symbols --state "$STATE" --key "$c" --symbols "$dir" >/dev/null
+  done
+  pub release --state "$STATE" --apk "$dist/$apk" --release-json "$dist/latest.json" --variant "$variant" \
+    --symbols "$OUT/symbols/$key"
   chmod -R a+rX "$STATE"
 }
 

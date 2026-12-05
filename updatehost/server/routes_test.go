@@ -157,9 +157,36 @@ func TestLogQuotesPath(t *testing.T) {
 	}
 }
 
-func TestRedactWriter(t *testing.T) {
-	got := addrPattern.ReplaceAllString("http: TLS handshake error from 100.64.1.2:51234: EOF", "from [client]")
-	if strings.Contains(got, "100.64") {
-		t.Errorf("address not redacted: %q", got)
+func TestRedact(t *testing.T) {
+	for _, in := range []string{
+		"http: TLS handshake error from 100.64.1.2:51234: EOF",
+		"http: TLS handshake error from 100.64.1.2:51234: tls: no certificate for updates.tail1.ts.net",
+		"http: panic serving 100.64.1.2:51234: boom",
+	} {
+		if got := string(redact([]byte(in))); strings.Contains(got, "100.64") || strings.Contains(got, "ts.net") {
+			t.Errorf("not redacted: %q -> %q", in, got)
+		}
+	}
+}
+
+func TestVariantKeys(t *testing.T) {
+	h, dir := channel(t)
+	key := sha + "-profileable"
+	for _, rel := range []string{"releases/" + key + "/App-1.apk", "symbols/" + key + "/mapping.txt"} {
+		p := filepath.Join(dir, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte("x"), 0o644)
+	}
+	if w := do(h, "GET", "/releases/"+key+"/App-1.apk"); w.Code != 200 || w.Header().Get("Cache-Control") != noCache {
+		t.Errorf("variant release: %d %q", w.Code, w.Header().Get("Cache-Control"))
+	}
+	if w := do(h, "GET", "/symbols/"+key+"/mapping.txt"); w.Code != 200 || w.Header().Get("Cache-Control") != noCache {
+		t.Errorf("variant symbols: %d %q", w.Code, w.Header().Get("Cache-Control"))
+	}
+	if w := do(h, "GET", "/releases/"+sha+"/App-1.apk"); w.Header().Get("Cache-Control") != immutable {
+		t.Errorf("clean release lost immutable")
+	}
+	if w := do(h, "GET", "/releases/"+sha+"-other/App-1.apk"); w.Code != 404 {
+		t.Errorf("unknown variant served: %d", w.Code)
 	}
 }

@@ -38,7 +38,8 @@ carry `sha256` (checked), `commit_date`, `built_at`, `abis`, `min_sdk`, `signing
 2. the APK's v3 (else v2) signature block names exactly one signer, whose certificate SHA-256 is the
    pinned one (parsed from the APK itself, not taken from the metadata);
 3. the SHA-256 matches `release.json` when it gives one;
-4. `version_code` is not lower than the current release's (Android refuses downgrades).
+4. `version_code` is not lower, and `commit_date` not older, than the current release's
+   (`--allow-rollback` to override); a clean key already published with other bytes needs `--replace`.
 
 Changing the pin is deliberate: `init` refuses to overwrite a different one.
 
@@ -62,18 +63,22 @@ pinned by version and checksum. Rexling's `selfhost/rebuild.sh` refuses to build
 
 ### Served tree
 
+`<key>` is the full 40-hex commit SHA of a clean build, or `<commit>-dirty` / `<commit>-profileable`
+(`release --variant`). A clean key is published once and served `immutable`; a variant key can be
+republished and is served `no-cache`, and never touches the clean release of that commit.
+
 | Path | Contents | Cache |
 |---|---|---|
 | `latest.json` | the current release | no-cache |
 | `releases.json` | every release, newest first, plus the pinned certificate | no-cache |
 | `<apk>`, `<apk>.sha256` | current APK at the root | no-cache |
-| `releases/<commit>/<apk>`, `.sha256`, `release.json` | every release by full commit SHA | immutable |
-| `symbols/<commit>/mapping.txt` | R8 mapping | immutable |
+| `releases/<key>/<apk>`, `.sha256`, `release.json` | every release by full commit SHA | immutable |
+| `symbols/<key>/mapping.txt` | R8 mapping | immutable |
 | `symbols/by-id/<pg_map_id>.txt` | the same mapping, by the id R8 writes into the APK | immutable |
-| `symbols/<commit>/native-debug-symbols.zip` | unstripped `.so` per ABI (Play Console layout) | immutable |
-| `symbols/<commit>/build-ids.txt` | `<abi> <lib> <elf-build-id>` | immutable |
+| `symbols/<key>/native-debug-symbols.zip` | unstripped `.so` per ABI (Play Console layout) | immutable |
+| `symbols/<key>/build-ids.txt` | `<abi> <lib> <elf-build-id>` | immutable |
 | `symbols/native/<build-id>/<lib>.so` | one unstripped library by ELF build ID | immutable |
-| `traces/<commit>/<name>.perfetto-trace` | symbolized traces of that release | no-cache |
+| `traces/<key>/<name>.perfetto-trace` | symbolized traces of that release | no-cache |
 
 Everything else is 404, including `channel.json` and directory listings.
 
@@ -81,7 +86,7 @@ Everything else is 404, including `channel.json` and directory listings.
 
 ```json
 { "schema": 1, "package": "com.example.app", "version_code": 179, "version_name": "2026.12.02",
-  "commit": "<40 hex>", "url": "releases/<commit>/<apk>", "apk": "<apk>",
+  "commit": "<40 hex>", "url": "releases/<key>/<apk>", "apk": "<apk>",
   "sha256": "<64 hex>", "bytes": 68020149, "signing_cert_sha256": "<64 hex>",
   "abis": ["arm64-v8a"], "min_sdk": 28, "published_at": "…Z" }
 ```
@@ -99,7 +104,7 @@ Android's installer enforces the last one too.
 profile/capture.sh -p com.example.app -d 20 --launch -o startup.perfetto-trace
 # anywhere with Perfetto's traceconv and access to the channel
 profile/symbolize.py --trace startup.perfetto-trace --server http://127.0.0.1:8088/
-# on the channel host: file it under traces/<commit>/
+# on the channel host: file it under traces/<key>/
 profile/symbolize.py --trace startup.perfetto-trace --state STATE --publish-state STATE
 ```
 

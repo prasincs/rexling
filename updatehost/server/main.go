@@ -95,10 +95,22 @@ func checkListen(addr string) error {
 // 100.x.y.z:port", panics with the remote address).
 type redactWriter struct{}
 
-var addrPattern = regexp.MustCompile(`\bfrom \S+`)
+var (
+	addrPattern = regexp.MustCompile(`\b(from|serving|client) \S+`)
+	tlsDetail   = regexp.MustCompile(`(TLS handshake error).*`)
+)
+
+func redact(b []byte) []byte {
+	b = tlsDetail.ReplaceAll(b, []byte("$1")) // the rest can name the client and the SNI it sent
+	return addrPattern.ReplaceAll(b, []byte("$1 [client]"))
+}
 
 func (redactWriter) Write(b []byte) (int, error) {
-	os.Stderr.Write(addrPattern.ReplaceAll(b, []byte("from [client]")))
+	out := redact(b)
+	if len(out) == 0 || out[len(out)-1] != '\n' {
+		out = append(out, '\n')
+	}
+	os.Stderr.Write(out)
 	return len(b), nil
 }
 
@@ -154,7 +166,12 @@ func serve(args []string) error {
 		}
 		s := newServer(h)
 		servers = append(servers, s)
-		log.Printf("serving %s on %s", *dir, *listen)
+		where := "an interface address"
+		if tcp, ok := ln.Addr().(*net.TCPAddr); ok && tcp.IP.IsLoopback() {
+			where = "loopback"
+		}
+		fmt.Fprintf(os.Stderr, "listening on %s\n", *listen) // once, to the terminal
+		log.Printf("serving %s on %s", *dir, where)
 		go func() { errc <- s.Serve(ln) }()
 	}
 

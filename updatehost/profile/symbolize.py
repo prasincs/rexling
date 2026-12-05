@@ -10,7 +10,7 @@ R8 mapping and unstripped native libraries by ELF build ID, and appends Perfetto
 deobfuscation packets to the trace. The result opens in ui.perfetto.dev with native frames named
 and Java/Kotlin frames de-obfuscated.
 
---publish-state also files the result under traces/<commit>/ of that channel (publish.py trace).
+--publish-state also files the result under traces/<key>/ of that channel (publish.py trace).
 
 Needs Perfetto's `traceconv` (--traceconv, $TRACECONV, or on PATH). Fetched symbols are cached in
 ~/.cache/updatehost/symbols/; downloads are size-capped and file names are validated.
@@ -29,6 +29,7 @@ import urllib.request
 from pathlib import Path
 
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
+KEY = re.compile(r"^[0-9a-f]{40}(-(dirty|profileable))?$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 BUILD_ID = re.compile(r"^[0-9a-f]{16,64}$")
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,200}$")
@@ -94,8 +95,8 @@ class Source:
 
 def find_commit(src, trace, commit):
     if commit:
-        if not HEX40.match(commit):
-            die("--commit must be the full 40-hex SHA")
+        if not KEY.match(commit):
+            die("--commit must be a release key: the full 40-hex SHA, optionally -dirty/-profileable")
         return commit
     side = Path(str(trace) + ".json")
     if not side.exists():
@@ -108,14 +109,27 @@ def find_commit(src, trace, commit):
         die("the channel has no releases.json")
     for r in json.loads(raw)["releases"]:
         if r.get("sha256") == sha:
-            if not HEX40.match(str(r.get("commit", ""))):
-                die("releases.json names a malformed commit for this APK")
-            return r["commit"]
+            key = str(r.get("key", r.get("commit", "")))
+            if not KEY.match(key):
+                die("releases.json names a malformed release key for this APK")
+            return key
     die(f"the installed APK ({sha}) is not a release of this channel; pass --commit")
 
 
+class Unreadable(Exception):
+    pass
+
+
 def elf_build_id(path):
-    """The NT_GNU_BUILD_ID of a 64-bit little-endian ELF file, as hex, or None."""
+    """The NT_GNU_BUILD_ID of a 64-bit little-endian ELF file, as hex, or None if it has none or
+    cannot be read (truncated, 32-bit, not ELF)."""
+    try:
+        return _elf_build_id(path)
+    except (struct.error, ValueError, OSError):
+        return None
+
+
+def _elf_build_id(path):
     with open(path, "rb") as f:
         head = f.read(64)
         if len(head) < 64 or head[:4] != b"\x7fELF" or head[4] != 2 or head[5] != 1:
@@ -162,12 +176,19 @@ def fetch_symbols(src, commit, work):
             if not (SAFE.match(abi) and SAFE.match(lib) and BUILD_ID.match(bid)):
                 continue
             def matches(p, bid=bid, lib=lib):
-                if elf_build_id(p) != bid:
-                    die(f"{lib}: the served file's ELF build ID is not {bid}")
+                got = elf_build_id(p)
+                if got is None:
+                    raise Unreadable(f"{abi}/{lib}: no readable 64-bit ELF build ID")
+                if got != bid:
+                    die(f"{lib}: the served file's ELF build ID is {got}, not {bid}")
             cached = CACHE / "native" / bid / lib
             if cached.is_file() and elf_build_id(cached) != bid:
                 cached.unlink()  # a bad earlier download
-            path = cached if cached.is_file() else src.get(f"symbols/native/{bid}/{lib}", cached, matches)
+            try:
+                path = cached if cached.is_file() else src.get(f"symbols/native/{bid}/{lib}", cached, matches)
+            except Unreadable as e:
+                print(f"note: skipped {e}", file=sys.stderr)
+                continue
             if not path:
                 print(f"note: no symbols for {abi}/{lib} ({bid})", file=sys.stderr)
                 continue
@@ -232,7 +253,7 @@ def main():
     if a.publish_state:
         pub = Path(__file__).resolve().parent.parent / "publish.py"
         subprocess.run([sys.executable, str(pub), "trace", "--state", a.publish_state,
-                        "--commit", commit, "--file", str(out)], check=True)
+                        "--key", commit, "--file", str(out)], check=True)
 
 
 if __name__ == "__main__":

@@ -1,32 +1,37 @@
 #!/usr/bin/env python3
 """updatehost publisher: lay out a static, self-hosted Android update channel.
 
-The served tree (STATE) is plain files for any static server (updatehost/server is a hardened nginx):
+The served tree (STATE) is plain files for any static server (updatehost/server serves exactly these):
 
   latest.json                         the current release (clients poll this)
   releases.json                       every published release, newest first
   index.html                          download page
   <apk>, <apk>.sha256                 the current APK at the root (stable short links)
-  releases/<commit>/<apk>[.sha256]    every release, keyed by the full 40-hex commit SHA
-  releases/<commit>/release.json
-  symbols/<commit>/mapping.txt                  R8 mapping
+  releases/<key>/<apk>[.sha256]       every release
+  releases/<key>/release.json
+  symbols/<key>/mapping.txt                     R8 mapping
   symbols/by-id/<pg_map_id>.txt                 same file, by the id R8 stores in the APK
-  symbols/<commit>/native-debug-symbols.zip     unstripped .so per ABI (Play Console layout)
-  symbols/<commit>/build-ids.txt                "<abi> <lib> <elf-build-id>" for each library
+  symbols/<key>/native-debug-symbols.zip        unstripped .so per ABI (Play Console layout)
+  symbols/<key>/build-ids.txt                   "<abi> <lib> <elf-build-id>" for each library
   symbols/native/<elf-build-id>/<lib>.so        one unstripped library by ELF build ID
-  traces/<commit>/<name>.perfetto-trace         symbolized profiles of that release
+  traces/<key>/<name>.perfetto-trace            symbolized profiles of that release
+
+<key> is the full 40-hex commit SHA for a clean build, or <commit>-dirty / <commit>-profileable
+for a build of uncommitted edits or a profileable diagnostic build (--variant). A clean key is
+published once and served as immutable; a variant key may be republished and is served no-cache.
 
 Publishing is bound to one signing certificate: `release` reads the certificates out of every v2,
 v3 and v3.1 signature block in the APK and refuses it unless each names exactly the channel's pin.
 (It does not check the signatures: Android does on install and refuses an update signed by any other
-key.) A commit is published once; different bytes for a published commit, or an older commit than
-the current release, need --replace / --allow-rollback. Inputs are opened without following
-symlinks, and runs on one channel are serialised with a lock on channel.json.
+key.) Different bytes for a published clean commit need --replace; an older commit than the
+current release needs --allow-rollback. Inputs are opened without following symlinks, and runs on
+one channel are serialised with a lock on STATE/.lock.
 
   publish.py init    --state DIR --package PKG --cert-sha256 HEX [--title NAME]
-  publish.py release --state DIR --apk FILE --release-json FILE [--symbols DIR] [--replace] [--allow-rollback]
-  publish.py symbols --state DIR --commit SHA --symbols DIR
-  publish.py trace   --state DIR --commit SHA --file TRACE [--name NAME]
+  publish.py release --state DIR --apk FILE --release-json FILE [--symbols DIR]
+                     [--variant clean|dirty|profileable] [--replace] [--allow-rollback]
+  publish.py symbols --state DIR --key KEY --symbols DIR
+  publish.py trace   --state DIR --key KEY --file TRACE [--name NAME]
   publish.py index   --state DIR
 
 Stdlib only; every write goes through a temp file and an atomic rename.
@@ -47,6 +52,8 @@ import tempfile
 from pathlib import Path
 
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
+KEY = re.compile(r"^[0-9a-f]{40}(-(dirty|profileable))?$")
+VARIANTS = ("clean", "dirty", "profileable")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 BUILD_ID = re.compile(r"^[0-9a-f]{16,64}$")
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,200}$")
@@ -75,6 +82,10 @@ def fsync_dir(path):
         os.close(fd)
 
 
+class Refused(Exception):
+    """An input that is not a plain regular file reached without symlinks."""
+
+
 def open_regular(path, root=None):
     """Open a regular file for reading without following symlinks, in the file or (below root) in
     any directory on the way to it. Build output is not trusted: a symlink planted there could
@@ -85,19 +96,19 @@ def open_regular(path, root=None):
         try:
             rel = path.relative_to(root)
         except ValueError:
-            die(f"{path} is outside {root}")
+            raise Refused(f"{path} is outside {root}") from None
         cur = root
         for part in rel.parts[:-1]:
             cur = cur / part
             if not stat.S_ISDIR(os.lstat(cur).st_mode):
-                die(f"refusing {path}: {cur} is not a plain directory")
+                raise Refused(f"refusing {path}: {cur} is not a plain directory")
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as e:
-        die(f"refusing {path}: {e.strerror} (symlinks are not followed)")
+        raise Refused(f"refusing {path}: {e.strerror} (symlinks are not followed)") from None
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
-        die(f"refusing {path}: not a regular file")
+        raise Refused(f"refusing {path}: not a regular file")
     return os.fdopen(fd, "rb")
 
 
@@ -121,6 +132,7 @@ def atomic_write(path, data):
 def stage_copy(src, dst_dir, root=None):
     """Copy src (no symlinks followed) to a temp file in dst_dir; return its path."""
     dst_dir = Path(dst_dir)
+    existed = dst_dir.exists()
     dst_dir.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=dst_dir, prefix=".tmp-")
     try:
@@ -131,6 +143,8 @@ def stage_copy(src, dst_dir, root=None):
             os.fsync(fout.fileno())
     except BaseException:
         os.unlink(tmp)
+        if not existed and not any(dst_dir.iterdir()):
+            dst_dir.rmdir()
         raise
     return Path(tmp)
 
@@ -142,8 +156,10 @@ def atomic_copy(src, dst, root=None):
 
 @contextlib.contextmanager
 def channel_lock(state):
-    """Serialise publish.py runs on one channel (read-modify-write of releases.json)."""
-    fd = os.open(Path(state) / CHANNEL, os.O_RDONLY)
+    """Serialise publish.py runs on one channel. The lock file is never replaced (locking a file
+    that a writer swaps out with os.replace would not exclude anything)."""
+    Path(state).mkdir(parents=True, exist_ok=True)
+    fd = os.open(Path(state) / ".lock", os.O_RDONLY | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
@@ -254,39 +270,49 @@ def cmd_init(a):
     if not HEX64.match(cert):
         die("--cert-sha256 must be the 64-hex SHA-256 of the signing certificate")
     p = state / CHANNEL
-    if p.exists():
-        old = json.loads(p.read_text())
-        if old.get("cert_sha256") != cert or old.get("package") != a.package:
-            die(f"{p} already pins {old.get('package')} / {old.get('cert_sha256')}; "
-                "changing the pin is deliberate: edit or delete it by hand")
-    state.mkdir(parents=True, exist_ok=True)
-    write_json(p, {"schema": SCHEMA, "package": a.package, "cert_sha256": cert,
-                   "title": a.title or a.package})
+    want = {"schema": SCHEMA, "package": a.package, "cert_sha256": cert, "title": a.title or a.package}
+    with channel_lock(state):
+        if p.exists():
+            old = json.loads(p.read_text())
+            if old.get("cert_sha256") != cert or old.get("package") != a.package:
+                die(f"{p} already pins {old.get('package')} / {old.get('cert_sha256')}; "
+                    "changing the pin is deliberate: edit or delete it by hand")
+            if old == want:
+                return
+        write_json(p, want)
     print(f"channel {a.package} pinned to {cert}")
 
 
-def add_symbols(state, commit, src, replace=False):
+def add_symbols(state, key, src, replace=False):
     """Copy mapping.txt, native-debug-symbols.zip, build-ids.txt and native/<abi>/<lib> from src.
 
-    Existing files are kept unless replace is set (a republished commit). Symlinks in src are never
-    followed."""
+    Existing files are kept unless replace is set (a republished key). Symlinks in src are never
+    followed: such a file is skipped with a warning."""
     state, src = Path(state), Path(src)
-    if not HEX40.match(commit):
-        die(f"commit must be the full 40-hex SHA, got {commit!r}")
+    if not KEY.match(key):
+        die(f"key must be a full 40-hex commit SHA, optionally -dirty/-profileable, got {key!r}")
+    commit = key  # symbols are stored by release key
     added = []
+
+    def copy(source, dst, label):
+        try:
+            atomic_copy(source, dst, root=src)
+            added.append(label)
+        except Refused as e:
+            print(f"publish.py: warning: skipped {label}: {e}", file=sys.stderr)
 
     def first(name):
         return next(iter(sorted(p for p in src.rglob(name) if not p.is_symlink())), None)
 
     def put(source, dst, label):
         if replace or not dst.exists():
-            atomic_copy(source, dst, root=src)
-            added.append(label)
+            copy(source, dst, label)
 
     mapping = first("mapping.txt")
     if mapping:
         dst = state / "symbols" / commit / "mapping.txt"
         put(mapping, dst, "mapping.txt")
+    if mapping and dst.exists():
         with open(dst, encoding="utf-8", errors="replace") as f:
             for _, line in zip(range(32), f):
                 m = re.match(r"^# pg_map_id: *([0-9a-f]{64})\s*$", line)
@@ -302,8 +328,12 @@ def add_symbols(state, commit, src, replace=False):
     ids = first("build-ids.txt")
     if ids:
         put(ids, state / "symbols" / commit / "build-ids.txt", "build-ids.txt")
-        with open_regular(ids, src) as f:
-            lines = f.read().decode("utf-8", "replace").splitlines()
+        try:
+            with open_regular(ids, src) as f:
+                lines = f.read().decode("utf-8", "replace").splitlines()
+        except Refused as e:
+            print(f"publish.py: warning: {e}", file=sys.stderr)
+            lines = []
         for line in lines:
             parts = line.split()
             if len(parts) != 3:
@@ -314,36 +344,44 @@ def add_symbols(state, commit, src, replace=False):
             lib_src = ids.parent / abi / lib
             dst = state / "symbols" / "native" / bid / lib
             # Native files are keyed by build ID, so an existing one is already the right file.
-            if not dst.exists() and lib_src.exists():
-                atomic_copy(lib_src, dst, root=src)
-                added.append(f"native/{bid}/{lib}")
+            if not dst.exists() and (lib_src.exists() or lib_src.is_symlink()):
+                copy(lib_src, dst, f"native/{bid}/{lib}")
     return added
 
 
 def cmd_symbols(a):
     load_channel(a.state)
     with channel_lock(a.state):
-        added = add_symbols(a.state, a.commit, a.symbols)
+        added = add_symbols(a.state, a.key, a.symbols)
         write_index(a.state)
-    print(f"symbols {a.commit}: {', '.join(added) if added else 'nothing new'}")
+    print(f"symbols {a.key}: {', '.join(added) if added else 'nothing new'}")
 
 
 REQUIRED = ("package", "version_code", "version_name", "commit")
 
 
 def parse_time(value):
+    """An aware datetime, or None (unparseable, or no time zone to compare with)."""
     try:
-        return datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        t = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return None
+    return t if t.tzinfo is not None else None
+
+
+def entry_key(r):
+    return r.get("key", r["commit"])
 
 
 def cmd_release(a):
     state = Path(a.state)
     ch = load_channel(state)
     apk = Path(a.apk)
-    with open_regular(a.release_json) as f:
-        meta = json.loads(f.read())
+    try:
+        with open_regular(a.release_json) as f:
+            meta = json.loads(f.read())
+    except Refused as e:
+        die(str(e))
     for k in REQUIRED:
         if k not in meta:
             die(f"{a.release_json}: missing {k}")
@@ -354,12 +392,18 @@ def cmd_release(a):
         die(f"package {meta['package']} is not this channel's {ch['package']}")
     if not SAFE_NAME.match(apk.name) or not apk.name.endswith(".apk"):
         die(f"unsafe APK file name {apk.name!r}")
+    key = commit if a.variant == "clean" else f"{commit}-{a.variant}"
 
     with channel_lock(state):
-        rel_dir = state / "releases" / commit
-        # Check the bytes that will be published: copy once, then verify the copy.
-        staged = stage_copy(apk, rel_dir)
+        rel_dir = state / "releases" / key
+        existed = rel_dir.exists()
+        staged = None
         try:
+            # Check the bytes that will be published: copy once, then verify the copy.
+            try:
+                staged = stage_copy(apk, rel_dir)
+            except Refused as e:
+                die(str(e))
             try:
                 found = apk_signing_certs(staged)
             except ValueError as e:
@@ -373,12 +417,16 @@ def cmd_release(a):
                 die(f"{apk.name}: SHA-256 {digest} does not match release.json {meta['sha256']}")
 
             releases = load_releases(state)
-            same = next((r for r in releases if r["commit"] == commit), None)
-            if same and same["sha256"] != digest and not a.replace:
+            same = next((r for r in releases if entry_key(r) == key), None)
+            unchanged = bool(same) and same["sha256"] == digest
+            if unchanged and same["apk"] != apk.name:
+                die(f"{key} is already published as {same['apk']} with the same bytes; "
+                    f"not renaming it to {apk.name}")
+            if same and not unchanged and a.variant == "clean" and not a.replace:
                 die(f"commit {commit} is already published with a different APK "
                     f"({same['sha256']}); its files are served as immutable. "
                     "Commit the change, or pass --replace for a local-only channel")
-            if releases and not a.allow_rollback and (not same or same is not releases[0]):
+            if releases and not a.allow_rollback and entry_key(releases[0]) != key:
                 cur = releases[0]
                 if int(meta["version_code"]) < int(cur["version_code"]):
                     die(f"version_code {meta['version_code']} is older than the current "
@@ -395,11 +443,13 @@ def cmd_release(a):
                 "version_code": int(meta["version_code"]),
                 "version_name": str(meta["version_name"]),
                 "commit": commit,
+                "key": key,
+                "variant": a.variant,
                 "commit_date": meta.get("commit_date"),
                 "built_at": meta.get("built_at"),
-                "published_at": published.isoformat().replace("+00:00", "Z"),
+                "published_at": same["published_at"] if unchanged else published.isoformat().replace("+00:00", "Z"),
                 "apk": apk.name,
-                "url": f"releases/{commit}/{apk.name}",
+                "url": f"releases/{key}/{apk.name}",
                 "sha256": digest,
                 "sha256_file": apk.name + ".sha256",
                 "bytes": staged.stat().st_size,
@@ -408,28 +458,31 @@ def cmd_release(a):
                 "abis": meta.get("abis", []),
                 "min_sdk": meta.get("min_sdk"),
             }
-            if same and same["sha256"] == digest:
-                info["published_at"] = same["published_at"]  # same bytes: keep the release as it was
+            # Symbols before the release files: a problem there leaves the old release intact.
+            if a.symbols:
+                add_symbols(state, key, a.symbols, replace=bool(same) and not unchanged)
+            if unchanged:
                 os.unlink(staged)
             else:
-                for old in rel_dir.iterdir():  # a --replace'd commit: drop the old APK name too
+                for old in rel_dir.iterdir():  # a republished key: drop the old APK name too
                     if old.name.endswith((".apk", ".apk.sha256")) and old.name not in (apk.name, apk.name + ".sha256"):
                         old.unlink()
                 _commit_tmp(staged, rel_dir / apk.name)
                 atomic_write(rel_dir / (apk.name + ".sha256"), f"{digest}  {apk.name}\n")
                 write_json(rel_dir / "release.json", info)
+            staged = None
         except BaseException:
-            if staged.exists():
+            if staged is not None and staged.exists():
                 os.unlink(staged)
+            if not existed and rel_dir.exists() and not any(rel_dir.iterdir()):
+                rel_dir.rmdir()
             raise
-        if a.symbols:
-            add_symbols(state, commit, a.symbols, replace=bool(same) and a.replace)
 
         # Root copies (stable short links): write the new pair, then the pointers, then remove
         # the previous pair, so the page and latest.json never name a missing file.
         atomic_copy(rel_dir / apk.name, state / apk.name)
         atomic_copy(rel_dir / (apk.name + ".sha256"), state / (apk.name + ".sha256"))
-        releases = [r for r in releases if r["commit"] != commit]
+        releases = [r for r in releases if entry_key(r) != key]
         releases.insert(0, info)
         write_json(state / "releases.json", {"schema": SCHEMA, "package": ch["package"],
                                              "signing_cert_sha256": ch["cert_sha256"],
@@ -439,25 +492,28 @@ def cmd_release(a):
         for old in state.glob("*.apk*"):
             if old.name not in (apk.name, apk.name + ".sha256"):
                 old.unlink()
-    print(f"released {apk.name} ({commit}, versionCode {info['version_code']}, sha256 {digest})")
+    print(f"released {apk.name} ({key}, versionCode {info['version_code']}, sha256 {digest})")
 
 
 def cmd_trace(a):
     state = Path(a.state)
     load_channel(state)
-    if not HEX40.match(a.commit):
-        die("commit must be the full 40-hex SHA")
+    if not KEY.match(a.key):
+        die("key must be a full 40-hex commit SHA, optionally -dirty/-profileable")
     src = Path(a.file)
     name = a.name or src.name
     if not name.endswith(".perfetto-trace"):
         name += ".perfetto-trace"
     if not SAFE_NAME.match(name):
         die(f"unsafe trace name {name!r}")
-    dst = state / "traces" / a.commit / name
+    dst = state / "traces" / a.key / name
     with channel_lock(state):
-        atomic_copy(src, dst)
+        try:
+            atomic_copy(src, dst)
+        except Refused as e:
+            die(str(e))
         write_index(state)
-    print(f"traces/{a.commit}/{name}")
+    print(f"traces/{a.key}/{name}")
 
 
 def cmd_index(a):
@@ -489,20 +545,21 @@ def write_index(state):
     head = ""
     if cur:
         rows = [("Version", f"{cur['version_name']} (build {cur['version_code']})"),
-                ("Commit", cur["commit"]), ("Committed", cur.get("commit_date") or ""),
+                ("Commit", cur["commit"] + ("" if cur.get("variant", "clean") == "clean" else f" ({cur['variant']} build)")),
+                ("Committed", cur.get("commit_date") or ""),
                 ("Published", cur["published_at"]),
                 ("Target", " + ".join(cur.get("abis") or []) + (f" · API {cur['min_sdk']}+" if cur.get("min_sdk") else "")),
                 ("Size", f"{cur['bytes'] / 1048576:.1f} MiB"), ("SHA-256", cur["sha256"])]
         table = "\n".join(f"<tr><th>{e(k)}</th><td>{e(v)}</td></tr>" for k, v in rows)
         head = (f'<a class="dl" href="{e(cur["apk"])}" download>Download APK<small>{e(cur["apk"])}</small></a>\n'
                 f'<div class="card"><table>\n{table}\n</table>'
-                f'<p class="note">{links(cur["commit"])}</p></div>\n')
+                f'<p class="note">{links(entry_key(cur))}</p></div>\n')
     history = "\n".join(
-        f'<tr><td><a href="{e(r["url"])}">{e(r["commit"])}</a><br><small>{e(r["version_name"])} · build '
-        f'{e(r["version_code"])} · {e(r["published_at"])}</small><br><small>{links(r["commit"])}</small></td></tr>'
+        f'<tr><td><a href="{e(r["url"])}">{e(entry_key(r))}</a><br><small>{e(r["version_name"])} · build '
+        f'{e(r["version_code"])} · {e(r["published_at"])}</small><br><small>{links(entry_key(r))}</small></td></tr>'
         for r in releases)
-    orphans = sorted(p.name for p in sym.iterdir() if HEX40.match(p.name)) if sym.exists() else []
-    known = {r["commit"] for r in releases}
+    orphans = sorted(p.name for p in sym.iterdir() if KEY.match(p.name)) if sym.exists() else []
+    known = {entry_key(r) for r in releases}
     older = "\n".join(f'<tr><td><code class="i">{e(c)}</code><br><small>{links(c)}</small></td></tr>'
                       for c in orphans if c not in known)
     page = f"""<!doctype html>
@@ -569,13 +626,15 @@ def main():
     s.add_argument("--cert-sha256", required=True); s.add_argument("--title"); s.set_defaults(fn=cmd_init)
     s = sub.add_parser("release"); s.add_argument("--state", required=True); s.add_argument("--apk", required=True)
     s.add_argument("--release-json", required=True); s.add_argument("--symbols")
+    s.add_argument("--variant", choices=VARIANTS, default="clean",
+                   help="dirty/profileable builds get their own key (<commit>-<variant>), served no-cache")
     s.add_argument("--replace", action="store_true",
-                   help="republish a commit with different bytes (local channels only: clients may cache the old ones)")
+                   help="republish a clean commit with different bytes (local channels only: clients may cache the old ones)")
     s.add_argument("--allow-rollback", action="store_true", help="publish a commit older than the current release")
     s.set_defaults(fn=cmd_release)
-    s = sub.add_parser("symbols"); s.add_argument("--state", required=True); s.add_argument("--commit", required=True)
+    s = sub.add_parser("symbols"); s.add_argument("--state", required=True); s.add_argument("--key", required=True)
     s.add_argument("--symbols", required=True); s.set_defaults(fn=cmd_symbols)
-    s = sub.add_parser("trace"); s.add_argument("--state", required=True); s.add_argument("--commit", required=True)
+    s = sub.add_parser("trace"); s.add_argument("--state", required=True); s.add_argument("--key", required=True)
     s.add_argument("--file", required=True); s.add_argument("--name"); s.set_defaults(fn=cmd_trace)
     s = sub.add_parser("index"); s.add_argument("--state", required=True); s.set_defaults(fn=cmd_index)
     a = p.parse_args()

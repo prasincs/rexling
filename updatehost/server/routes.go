@@ -22,7 +22,9 @@ type route struct {
 
 const (
 	name      = `[A-Za-z0-9][A-Za-z0-9._+-]*`
-	commit    = `[0-9a-f]{40}`
+	// A release key: the full commit SHA, or <commit>-dirty / <commit>-profileable for builds
+	// that may be republished (served no-cache instead of immutable).
+	commit    = `[0-9a-f]{40}(-(dirty|profileable))?`
 	noCache   = "no-cache"
 	immutable = "public, max-age=31536000, immutable"
 	apkType   = "application/vnd.android.package-archive"
@@ -52,12 +54,17 @@ var routes = []route{
 	{pattern: regexp.MustCompile(`^/traces/` + commit + `/` + name + `\.perfetto-trace$`), contentType: octetType, cache: noCache, attachment: true},
 }
 
+var variantKey = regexp.MustCompile(`^/(releases|symbols|traces)/[0-9a-f]{40}-(dirty|profileable)/`)
+
 func match(path string) (route, bool) {
 	if path == "/" {
 		path = "/index.html"
 	}
 	for _, r := range routes {
 		if r.pattern.MatchString(path) {
+			if r.cache == immutable && variantKey.MatchString(path) {
+				r.cache = noCache
+			}
 			return r, true
 		}
 	}
