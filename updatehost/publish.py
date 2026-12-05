@@ -18,7 +18,8 @@ The served tree (STATE) is plain files for any static server (updatehost/server 
 
 <key> is the full 40-hex commit SHA for a clean build, or <commit>-dirty / <commit>-profileable
 for a build of uncommitted edits or a profileable diagnostic build (--variant). A clean key is
-published once and served as immutable; a variant key may be republished and is served no-cache.
+published once and served as immutable; a variant key may be republished, is served no-cache, and
+becomes latest.json only with --make-current.
 
 Publishing is bound to one signing certificate: `release` reads the certificates out of every v2,
 v3 and v3.1 signature block in the APK and refuses it unless each names exactly the channel's pin.
@@ -426,13 +427,18 @@ def cmd_release(a):
                 die(f"commit {commit} is already published with a different APK "
                     f"({same['sha256']}); its files are served as immutable. "
                     "Commit the change, or pass --replace for a local-only channel")
-            if releases and not a.allow_rollback and entry_key(releases[0]) != key:
+            # Variants are compared with the current release only when they would become current.
+            current = a.variant == "clean" or a.make_current
+            if releases and current and not a.allow_rollback and entry_key(releases[0]) != key:
                 cur = releases[0]
                 if int(meta["version_code"]) < int(cur["version_code"]):
                     die(f"version_code {meta['version_code']} is older than the current "
                         f"{cur['version_code']}; Android would refuse the downgrade")
                 new_t, cur_t = parse_time(meta.get("commit_date")), parse_time(cur.get("commit_date"))
-                if new_t and cur_t and new_t < cur_t:
+                if new_t is None or cur_t is None:
+                    die(f"cannot tell whether {commit} is older than the current release {cur['commit']}: "
+                        "commit_date missing or without a time zone; pass --allow-rollback to publish anyway")
+                if new_t < cur_t:
                     die(f"commit {commit} ({meta.get('commit_date')}) is older than the current release "
                         f"{cur['commit']} ({cur.get('commit_date')}); pass --allow-rollback to publish it")
 
@@ -478,21 +484,27 @@ def cmd_release(a):
                 rel_dir.rmdir()
             raise
 
-        # Root copies (stable short links): write the new pair, then the pointers, then remove
-        # the previous pair, so the page and latest.json never name a missing file.
-        atomic_copy(rel_dir / apk.name, state / apk.name)
-        atomic_copy(rel_dir / (apk.name + ".sha256"), state / (apk.name + ".sha256"))
         releases = [r for r in releases if entry_key(r) != key]
-        releases.insert(0, info)
+        # A dirty/profileable build stays reachable at its own URL but does not become the download
+        # for every client unless --make-current (or it is the channel's first release).
+        releases.insert(0 if current or not releases else 1, info)
+        head = releases[0]
+        # Root copies (stable short links) of the current release: write the pair, then the
+        # pointers, then remove any other pair, so the page and latest.json never name a missing file.
+        head_dir = state / "releases" / entry_key(head)
+        atomic_copy(head_dir / head["apk"], state / head["apk"])
+        atomic_copy(head_dir / (head["apk"] + ".sha256"), state / (head["apk"] + ".sha256"))
         write_json(state / "releases.json", {"schema": SCHEMA, "package": ch["package"],
                                              "signing_cert_sha256": ch["cert_sha256"],
                                              "releases": releases})
-        write_json(state / "latest.json", info)
+        write_json(state / "latest.json", head)
         write_index(state)
+        cur_apk = head["apk"]
         for old in state.glob("*.apk*"):
-            if old.name not in (apk.name, apk.name + ".sha256"):
+            if old.name not in (cur_apk, cur_apk + ".sha256"):
                 old.unlink()
-    print(f"released {apk.name} ({key}, versionCode {info['version_code']}, sha256 {digest})")
+    print(f"released {apk.name} ({key}, versionCode {info['version_code']}, sha256 {digest})"
+          + ("" if releases[0] is info else f"; not current, at {info['url']}"))
 
 
 def cmd_trace(a):
@@ -631,6 +643,8 @@ def main():
     s.add_argument("--replace", action="store_true",
                    help="republish a clean commit with different bytes (local channels only: clients may cache the old ones)")
     s.add_argument("--allow-rollback", action="store_true", help="publish a commit older than the current release")
+    s.add_argument("--make-current", action="store_true",
+                   help="make a dirty/profileable build latest.json and the root download (clean builds always are)")
     s.set_defaults(fn=cmd_release)
     s = sub.add_parser("symbols"); s.add_argument("--state", required=True); s.add_argument("--key", required=True)
     s.add_argument("--symbols", required=True); s.set_defaults(fn=cmd_symbols)

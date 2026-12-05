@@ -5,7 +5,8 @@
 #   ./selfhost/rebuild.sh                  # fast-forward the current branch from origin, rebuild
 #   SYNC_UPSTREAM=1 ./selfhost/rebuild.sh  # also merge shulhi/rexling main (signed merge commit)
 #   NO_PULL=1 ./selfhost/rebuild.sh        # build the checkout as it is
-#   PROFILEABLE=1 ./selfhost/rebuild.sh    # diagnostic build that adb/Perfetto can CPU-profile
+#   PROFILEABLE=1 ./selfhost/rebuild.sh    # diagnostic build that adb/Perfetto can CPU-profile, published
+#                                          # at releases/<commit>-profileable/ (MAKE_CURRENT=1: also latest)
 #
 # Runtime: Docker/Podman Compose if available, otherwise Apple's `container` CLI (macOS).
 # Override with RUNTIME=compose|container.
@@ -74,9 +75,13 @@ publish_channel() {
   # Builds of uncommitted edits (APK named -modified) and profileable builds get their own release
   # key (<commit>-dirty / -profileable): they never overwrite the clean release of that commit, may
   # be rebuilt, and are served no-cache.
+  # ALLOW_DIRTY=1 builds the working tree, untracked files included, so it is always "dirty".
   variant=clean
   case "$apk" in *-modified-*) variant=dirty;; esac
+  [ "${ALLOW_DIRTY:-0}" = 1 ] && variant=dirty
   [ "${PROFILEABLE:-0}" = 1 ] && variant=profileable
+  # Variants stay at their own URL; MAKE_CURRENT=1 also makes one the download for every device.
+  current=; [ "${MAKE_CURRENT:-0}" = 1 ] && current=--make-current
   key=$commit; [ "$variant" = clean ] || key=$commit-$variant
   if [ "$key" != "$commit" ] && [ -d "$OUT/symbols/$commit" ]; then
     rm -rf "$OUT/symbols/$key"; mv "$OUT/symbols/$commit" "$OUT/symbols/$key"
@@ -86,7 +91,7 @@ publish_channel() {
     printf '%s' "$c" | grep -Eq '^[0-9a-f]{40}(-(dirty|profileable))?$' || continue
     pub symbols --state "$STATE" --key "$c" --symbols "$dir" >/dev/null
   done
-  pub release --state "$STATE" --apk "$dist/$apk" --release-json "$dist/latest.json" --variant "$variant" \
+  pub release --state "$STATE" --apk "$dist/$apk" --release-json "$dist/latest.json" --variant "$variant" $current \
     --symbols "$OUT/symbols/$key"
   chmod -R a+rX "$STATE"
 }

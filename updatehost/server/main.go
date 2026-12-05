@@ -114,6 +114,20 @@ func (redactWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
+// interactive reports whether stderr is a terminal. Addresses, the tailnet name and tsnet's
+// login URL are shown only there: under a container runtime, compose or launchd, stderr is the
+// same stream as the access log.
+func interactive() bool {
+	fi, err := os.Stderr.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+func say(format string, args ...any) {
+	if interactive() {
+		fmt.Fprintf(os.Stderr, format+"\n", args...)
+	}
+}
+
 func newServer(h http.Handler) *http.Server {
 	return &http.Server{
 		Handler:           h,
@@ -170,7 +184,7 @@ func serve(args []string) error {
 		if tcp, ok := ln.Addr().(*net.TCPAddr); ok && tcp.IP.IsLoopback() {
 			where = "loopback"
 		}
-		fmt.Fprintf(os.Stderr, "listening on %s\n", *listen) // once, to the terminal
+		say("listening on %s", *listen)
 		log.Printf("serving %s on %s", *dir, where)
 		go func() { errc <- s.Serve(ln) }()
 	}
@@ -182,7 +196,10 @@ func serve(args []string) error {
 		// tsnet's user messages (the first-run login URL, state changes) go to stderr only; the
 		// access log never carries tailnet names or addresses.
 		ts := &tsnet.Server{Hostname: *tailnet, Dir: *tsState, Logf: func(string, ...any) {},
-			UserLogf: func(format string, args ...any) { fmt.Fprintf(os.Stderr, "tailscale: "+format+"\n", args...) }}
+			UserLogf: func(format string, args ...any) { say("tailscale: "+format, args...) }}
+		if !interactive() && os.Getenv("TS_AUTHKEY") == "" {
+			log.Printf("tailnet: not a terminal, so no login URL will be shown; set TS_AUTHKEY for the first start")
+		}
 		defer ts.Close()
 		if _, err := ts.Up(ctx); err != nil {
 			return fmt.Errorf("tailnet: %w", err)
@@ -194,9 +211,9 @@ func serve(args []string) error {
 		s := newServer(h)
 		servers = append(servers, s)
 		if domains := ts.CertDomains(); len(domains) > 0 {
-			fmt.Fprintf(os.Stderr, "serving on https://%s/\n", domains[0])
+			say("serving on https://%s/", domains[0])
 		} else {
-			fmt.Fprintf(os.Stderr, "serving on the tailnet as %s (enable HTTPS in the tailnet for a certificate)\n", *tailnet)
+			say("serving on the tailnet as %s (enable HTTPS in the tailnet for a certificate)", *tailnet)
 		}
 		log.Printf("serving %s on the tailnet", *dir)
 		go func() { errc <- s.Serve(ln) }()
