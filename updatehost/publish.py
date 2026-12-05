@@ -374,6 +374,17 @@ def entry_key(r):
     return r.get("key", r["commit"])
 
 
+def is_current(r):
+    """Whether an entry may be the channel's current release: clean builds always, variants only
+    when published with --make-current (or as a channel's first release). Old entries have no
+    flag and no variant, and count as clean."""
+    return r.get("current", r.get("variant", "clean") == "clean")
+
+
+def pick_head(releases):
+    return next((r for r in releases if is_current(r)), releases[0])
+
+
 def cmd_release(a):
     state = Path(a.state)
     ch = load_channel(state)
@@ -428,9 +439,10 @@ def cmd_release(a):
                     f"({same['sha256']}); its files are served as immutable. "
                     "Commit the change, or pass --replace for a local-only channel")
             # Variants are compared with the current release only when they would become current.
-            current = a.variant == "clean" or a.make_current
-            if releases and current and not a.allow_rollback and entry_key(releases[0]) != key:
-                cur = releases[0]
+            others = [r for r in releases if entry_key(r) != key]
+            current = a.variant == "clean" or a.make_current or not others
+            if others and current and not a.allow_rollback:
+                cur = pick_head(others)
                 if int(meta["version_code"]) < int(cur["version_code"]):
                     die(f"version_code {meta['version_code']} is older than the current "
                         f"{cur['version_code']}; Android would refuse the downgrade")
@@ -463,6 +475,7 @@ def cmd_release(a):
                 "signing": meta.get("signing", "release"),
                 "abis": meta.get("abis", []),
                 "min_sdk": meta.get("min_sdk"),
+                "current": current,
             }
             # Symbols before the release files: a problem there leaves the old release intact.
             if a.symbols:
@@ -484,11 +497,11 @@ def cmd_release(a):
                 rel_dir.rmdir()
             raise
 
-        releases = [r for r in releases if entry_key(r) != key]
-        # A dirty/profileable build stays reachable at its own URL but does not become the download
-        # for every client unless --make-current (or it is the channel's first release).
-        releases.insert(0 if current or not releases else 1, info)
-        head = releases[0]
+        # Newest first. The head (latest.json, root download) is the newest entry allowed to be
+        # current, so a dirty/profileable build never becomes the download for every client unless
+        # it was published with --make-current (or was the channel's first release).
+        releases = [info] + [r for r in releases if entry_key(r) != key]
+        head = pick_head(releases)
         # Root copies (stable short links) of the current release: write the pair, then the
         # pointers, then remove any other pair, so the page and latest.json never name a missing file.
         head_dir = state / "releases" / entry_key(head)
@@ -504,7 +517,7 @@ def cmd_release(a):
             if old.name not in (cur_apk, cur_apk + ".sha256"):
                 old.unlink()
     print(f"released {apk.name} ({key}, versionCode {info['version_code']}, sha256 {digest})"
-          + ("" if releases[0] is info else f"; not current, at {info['url']}"))
+          + ("" if head is info else f"; not current, at {info['url']}"))
 
 
 def cmd_trace(a):
@@ -540,7 +553,7 @@ def write_index(state):
     ch = json.loads((state / CHANNEL).read_text())
     releases = load_releases(state)
     e = lambda v: html.escape(str(v), quote=True)
-    cur = releases[0] if releases else None
+    cur = pick_head(releases) if releases else None
     sym = state / "symbols"
     traces = state / "traces"
 
