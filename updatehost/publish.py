@@ -16,12 +16,15 @@ The served tree (STATE) is plain files for any static server (updatehost/server 
   symbols/native/<elf-build-id>/<lib>.so        one unstripped library by ELF build ID
   traces/<commit>/<name>.perfetto-trace         symbolized profiles of that release
 
-Publishing is bound to one signing certificate: `release` reads the certificate out of the APK's
-v2/v3 signature block itself and refuses the APK unless it matches the channel's pin. (It does not
-check the signature: Android does that on install and refuses an update signed by any other key.)
+Publishing is bound to one signing certificate: `release` reads the certificates out of every v2,
+v3 and v3.1 signature block in the APK and refuses it unless each names exactly the channel's pin.
+(It does not check the signatures: Android does on install and refuses an update signed by any other
+key.) A commit is published once; different bytes for a published commit, or an older commit than
+the current release, need --replace / --allow-rollback. Inputs are opened without following
+symlinks, and runs on one channel are serialised with a lock on channel.json.
 
   publish.py init    --state DIR --package PKG --cert-sha256 HEX [--title NAME]
-  publish.py release --state DIR --apk FILE --release-json FILE [--symbols DIR]
+  publish.py release --state DIR --apk FILE --release-json FILE [--symbols DIR] [--replace] [--allow-rollback]
   publish.py symbols --state DIR --commit SHA --symbols DIR
   publish.py trace   --state DIR --commit SHA --file TRACE [--name NAME]
   publish.py index   --state DIR
@@ -29,13 +32,15 @@ check the signature: Android does that on install and refuses an update signed b
 Stdlib only; every write goes through a temp file and an atomic rename.
 """
 import argparse
+import contextlib
 import datetime
+import fcntl
 import hashlib
 import html
 import json
 import os
 import re
-import shutil
+import stat
 import struct
 import sys
 import tempfile
@@ -62,24 +67,88 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def open_regular(path, root=None):
+    """Open a regular file for reading without following symlinks, in the file or (below root) in
+    any directory on the way to it. Build output is not trusted: a symlink planted there could
+    otherwise publish any file the host user can read."""
+    path = Path(path)
+    if root is not None:
+        root = Path(root)
+        try:
+            rel = path.relative_to(root)
+        except ValueError:
+            die(f"{path} is outside {root}")
+        cur = root
+        for part in rel.parts[:-1]:
+            cur = cur / part
+            if not stat.S_ISDIR(os.lstat(cur).st_mode):
+                die(f"refusing {path}: {cur} is not a plain directory")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        die(f"refusing {path}: {e.strerror} (symlinks are not followed)")
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        die(f"refusing {path}: not a regular file")
+    return os.fdopen(fd, "rb")
+
+
+def _commit_tmp(tmp, path):
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+    fsync_dir(path.parent)
+
+
 def atomic_write(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
     with os.fdopen(fd, "wb") as f:
         f.write(data if isinstance(data, bytes) else data.encode())
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, path)
+        f.flush()
+        os.fsync(f.fileno())
+    _commit_tmp(tmp, path)
 
 
-def atomic_copy(src, dst):
+def stage_copy(src, dst_dir, root=None):
+    """Copy src (no symlinks followed) to a temp file in dst_dir; return its path."""
+    dst_dir = Path(dst_dir)
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=dst_dir, prefix=".tmp-")
+    try:
+        with open_regular(src, root) as fin, os.fdopen(fd, "wb") as fout:
+            while chunk := fin.read(1 << 20):
+                fout.write(chunk)
+            fout.flush()
+            os.fsync(fout.fileno())
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return Path(tmp)
+
+
+def atomic_copy(src, dst, root=None):
     dst = Path(dst)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=dst.parent, prefix=".tmp-")
-    os.close(fd)
-    shutil.copyfile(src, tmp)
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, dst)
+    _commit_tmp(stage_copy(src, dst.parent, root), dst)
+
+
+@contextlib.contextmanager
+def channel_lock(state):
+    """Serialise publish.py runs on one channel (read-modify-write of releases.json)."""
+    fd = os.open(Path(state) / CHANNEL, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def write_json(path, obj):
@@ -88,9 +157,21 @@ def write_json(path, obj):
 
 # --- APK signing certificate -----------------------------------------------------------------
 
+V2, V3, V31 = 0x7109871A, 0xF05368C0, 0x1B93AD61
+
+
 def apk_signing_certs(path):
-    """SHA-256 of each signer's first certificate in the APK Signature Scheme v3 (else v2) block."""
-    data = Path(path).read_bytes()
+    """{scheme: [SHA-256 of each signer's first certificate]} for every v2/v3/v3.1 block present.
+
+    Raises ValueError for anything malformed. This reads certificates; it does not verify
+    signatures (Android does on install, and refuses an update signed by another key)."""
+    try:
+        return _apk_signing_certs(Path(path).read_bytes())
+    except (struct.error, IndexError) as e:
+        raise ValueError(f"malformed APK Signing Block ({e})") from None
+
+
+def _apk_signing_certs(data):
     eocd = data.rfind(b"PK\x05\x06", max(0, len(data) - 65557))
     if eocd < 0:
         raise ValueError("not a zip file")
@@ -104,32 +185,50 @@ def apk_signing_certs(path):
     pairs, pos, end = {}, start + 8, cd_offset - 24
     while pos < end:
         n, ident = struct.unpack_from("<QI", data, pos)
+        if n < 4 or pos + 8 + n > end:
+            raise ValueError("malformed APK Signing Block pair")
+        if ident in pairs:
+            raise ValueError(f"duplicate block {ident:#x}")
         pairs[ident] = data[pos + 12:pos + 8 + n]
         pos += 8 + n
-    block = pairs.get(0xF05368C0) or pairs.get(0x7109871A)  # v3, then v2
-    if block is None:
-        raise ValueError("no v2/v3 signature in the APK Signing Block")
 
     def seq(buf):
-        out, i = [], 4
-        total = struct.unpack_from("<I", buf, 0)[0] + 4
-        while i < total:
+        """A uint32-length-prefixed sequence of uint32-length-prefixed items, bounds-checked."""
+        total = struct.unpack_from("<I", buf, 0)[0]
+        if 4 + total > len(buf):
+            raise ValueError("sequence longer than its buffer")
+        out, i, end = [], 4, 4 + total
+        while i < end:
             n = struct.unpack_from("<I", buf, i)[0]
+            if i + 4 + n > end:
+                raise ValueError("item longer than its sequence")
             out.append(buf[i + 4:i + 4 + n])
             i += 4 + n
         return out
 
-    certs = []
-    for signer in seq(block):
-        n = struct.unpack_from("<I", signer, 0)[0]
-        signed_data = signer[4:4 + n]
-        dn = struct.unpack_from("<I", signed_data, 0)[0]
-        certificates = signed_data[4 + dn:]
-        first = seq(certificates)
-        if not first:
-            raise ValueError("signer without certificate")
-        certs.append(hashlib.sha256(first[0]).hexdigest())
-    return certs
+    def certs_of(block):
+        certs = []
+        for signer in seq(block):
+            n = struct.unpack_from("<I", signer, 0)[0]
+            if 4 + n > len(signer):
+                raise ValueError("signed data longer than its signer")
+            signed_data = signer[4:4 + n]
+            dn = struct.unpack_from("<I", signed_data, 0)[0]
+            if 4 + dn > len(signed_data):
+                raise ValueError("digests longer than signed data")
+            first = seq(signed_data[4 + dn:])
+            if not first or not first[0]:
+                raise ValueError("signer without certificate")
+            certs.append(hashlib.sha256(first[0]).hexdigest())
+        if not certs:
+            raise ValueError("signature block without signers")
+        return certs
+
+    found = {name: certs_of(pairs[ident]) for name, ident in (("v2", V2), ("v3", V3), ("v3.1", V31))
+             if ident in pairs}
+    if not found:
+        raise ValueError("no v2/v3 signature in the APK Signing Block")
+    return found
 
 
 # --- state ----------------------------------------------------------------------------------
@@ -166,18 +265,28 @@ def cmd_init(a):
     print(f"channel {a.package} pinned to {cert}")
 
 
-def add_symbols(state, commit, src):
-    """Copy mapping.txt, native-debug-symbols.zip and native/<abi>/<lib> (+ build-ids.txt) from src."""
+def add_symbols(state, commit, src, replace=False):
+    """Copy mapping.txt, native-debug-symbols.zip, build-ids.txt and native/<abi>/<lib> from src.
+
+    Existing files are kept unless replace is set (a republished commit). Symlinks in src are never
+    followed."""
     state, src = Path(state), Path(src)
     if not HEX40.match(commit):
         die(f"commit must be the full 40-hex SHA, got {commit!r}")
     added = []
-    mapping = next(iter(sorted(src.rglob("mapping.txt"))), None)
+
+    def first(name):
+        return next(iter(sorted(p for p in src.rglob(name) if not p.is_symlink())), None)
+
+    def put(source, dst, label):
+        if replace or not dst.exists():
+            atomic_copy(source, dst, root=src)
+            added.append(label)
+
+    mapping = first("mapping.txt")
     if mapping:
         dst = state / "symbols" / commit / "mapping.txt"
-        if not dst.exists():
-            atomic_copy(mapping, dst)
-            added.append("mapping.txt")
+        put(mapping, dst, "mapping.txt")
         with open(dst, encoding="utf-8", errors="replace") as f:
             for _, line in zip(range(32), f):
                 m = re.match(r"^# pg_map_id: *([0-9a-f]{64})\s*$", line)
@@ -187,47 +296,54 @@ def add_symbols(state, commit, src):
                         by_id.parent.mkdir(parents=True, exist_ok=True)
                         os.link(dst, by_id)
                     break
-    zipped = next(iter(sorted(src.rglob("native-debug-symbols.zip"))), None)
+    zipped = first("native-debug-symbols.zip")
     if zipped:
-        dst = state / "symbols" / commit / "native-debug-symbols.zip"
-        if not dst.exists():
-            atomic_copy(zipped, dst)
-            added.append("native-debug-symbols.zip")
-    ids = next(iter(sorted(src.rglob("build-ids.txt"))), None)
+        put(zipped, state / "symbols" / commit / "native-debug-symbols.zip", "native-debug-symbols.zip")
+    ids = first("build-ids.txt")
     if ids:
-        listing = state / "symbols" / commit / "build-ids.txt"
-        if not listing.exists():
-            atomic_copy(ids, listing)
-            added.append("build-ids.txt")
-        for line in ids.read_text().splitlines():
+        put(ids, state / "symbols" / commit / "build-ids.txt", "build-ids.txt")
+        with open_regular(ids, src) as f:
+            lines = f.read().decode("utf-8", "replace").splitlines()
+        for line in lines:
             parts = line.split()
             if len(parts) != 3:
                 continue
             abi, lib, bid = parts
             if not (SAFE_NAME.match(abi) and SAFE_NAME.match(lib) and BUILD_ID.match(bid)):
                 continue
+            lib_src = ids.parent / abi / lib
             dst = state / "symbols" / "native" / bid / lib
-            if not dst.exists() and (ids.parent / abi / lib).is_file():
-                atomic_copy(ids.parent / abi / lib, dst)
+            # Native files are keyed by build ID, so an existing one is already the right file.
+            if not dst.exists() and lib_src.exists():
+                atomic_copy(lib_src, dst, root=src)
                 added.append(f"native/{bid}/{lib}")
     return added
 
 
 def cmd_symbols(a):
     load_channel(a.state)
-    added = add_symbols(a.state, a.commit, a.symbols)
+    with channel_lock(a.state):
+        added = add_symbols(a.state, a.commit, a.symbols)
+        write_index(a.state)
     print(f"symbols {a.commit}: {', '.join(added) if added else 'nothing new'}")
-    write_index(a.state)
 
 
 REQUIRED = ("package", "version_code", "version_name", "commit")
+
+
+def parse_time(value):
+    try:
+        return datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def cmd_release(a):
     state = Path(a.state)
     ch = load_channel(state)
     apk = Path(a.apk)
-    meta = json.loads(Path(a.release_json).read_text())
+    with open_regular(a.release_json) as f:
+        meta = json.loads(f.read())
     for k in REQUIRED:
         if k not in meta:
             die(f"{a.release_json}: missing {k}")
@@ -238,60 +354,91 @@ def cmd_release(a):
         die(f"package {meta['package']} is not this channel's {ch['package']}")
     if not SAFE_NAME.match(apk.name) or not apk.name.endswith(".apk"):
         die(f"unsafe APK file name {apk.name!r}")
-    try:
-        certs = apk_signing_certs(apk)
-    except ValueError as e:
-        die(f"{apk.name}: {e}")
-    if certs != [ch["cert_sha256"]]:
-        die(f"{apk.name} is signed by {certs}, not the pinned {ch['cert_sha256']}; refusing")
-    digest = sha256_file(apk)
-    if meta.get("sha256") and meta["sha256"] != digest:
-        die(f"{apk.name}: SHA-256 {digest} does not match release.json {meta['sha256']}")
-    releases = load_releases(state)
-    if releases and int(meta["version_code"]) < int(releases[0]["version_code"]):
-        die(f"version_code {meta['version_code']} is older than the current "
-            f"{releases[0]['version_code']}; Android would refuse the downgrade")
 
-    rel_dir = state / "releases" / commit
-    published = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
-    info = {
-        "schema": SCHEMA,
-        "package": meta["package"],
-        "version_code": int(meta["version_code"]),
-        "version_name": str(meta["version_name"]),
-        "commit": commit,
-        "commit_date": meta.get("commit_date"),
-        "built_at": meta.get("built_at"),
-        "published_at": published.isoformat().replace("+00:00", "Z"),
-        "apk": apk.name,
-        "url": f"releases/{commit}/{apk.name}",
-        "sha256": digest,
-        "sha256_file": apk.name + ".sha256",
-        "bytes": apk.stat().st_size,
-        "signing_cert_sha256": ch["cert_sha256"],
-        "signing": meta.get("signing", "release"),
-        "abis": meta.get("abis", []),
-        "min_sdk": meta.get("min_sdk"),
-    }
-    atomic_copy(apk, rel_dir / apk.name)
-    atomic_write(rel_dir / (apk.name + ".sha256"), f"{digest}  {apk.name}\n")
-    write_json(rel_dir / "release.json", info)
-    if a.symbols:
-        add_symbols(state, commit, a.symbols)
-    # Root copies: the stable short links older clients and scripts use.
-    for old in state.glob("*.apk*"):
-        if old.name not in (apk.name, apk.name + ".sha256"):
-            old.unlink()
-    atomic_copy(rel_dir / apk.name, state / apk.name)
-    atomic_copy(rel_dir / (apk.name + ".sha256"), state / (apk.name + ".sha256"))
+    with channel_lock(state):
+        rel_dir = state / "releases" / commit
+        # Check the bytes that will be published: copy once, then verify the copy.
+        staged = stage_copy(apk, rel_dir)
+        try:
+            try:
+                found = apk_signing_certs(staged)
+            except ValueError as e:
+                die(f"{apk.name}: {e}")
+            wrong = {k: v for k, v in found.items() if v != [ch["cert_sha256"]]}
+            if wrong:
+                die(f"{apk.name}: signature blocks {wrong} are not exactly the pinned "
+                    f"{ch['cert_sha256']}; refusing")
+            digest = sha256_file(staged)
+            if meta.get("sha256") and meta["sha256"] != digest:
+                die(f"{apk.name}: SHA-256 {digest} does not match release.json {meta['sha256']}")
 
-    releases = [r for r in releases if r["commit"] != commit]
-    releases.insert(0, info)
-    write_json(state / "releases.json", {"schema": SCHEMA, "package": ch["package"],
-                                         "signing_cert_sha256": ch["cert_sha256"],
-                                         "releases": releases})
-    write_json(state / "latest.json", info)
-    write_index(state)
+            releases = load_releases(state)
+            same = next((r for r in releases if r["commit"] == commit), None)
+            if same and same["sha256"] != digest and not a.replace:
+                die(f"commit {commit} is already published with a different APK "
+                    f"({same['sha256']}); its files are served as immutable. "
+                    "Commit the change, or pass --replace for a local-only channel")
+            if releases and not a.allow_rollback and (not same or same is not releases[0]):
+                cur = releases[0]
+                if int(meta["version_code"]) < int(cur["version_code"]):
+                    die(f"version_code {meta['version_code']} is older than the current "
+                        f"{cur['version_code']}; Android would refuse the downgrade")
+                new_t, cur_t = parse_time(meta.get("commit_date")), parse_time(cur.get("commit_date"))
+                if new_t and cur_t and new_t < cur_t:
+                    die(f"commit {commit} ({meta.get('commit_date')}) is older than the current release "
+                        f"{cur['commit']} ({cur.get('commit_date')}); pass --allow-rollback to publish it")
+
+            published = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+            info = {
+                "schema": SCHEMA,
+                "package": meta["package"],
+                "version_code": int(meta["version_code"]),
+                "version_name": str(meta["version_name"]),
+                "commit": commit,
+                "commit_date": meta.get("commit_date"),
+                "built_at": meta.get("built_at"),
+                "published_at": published.isoformat().replace("+00:00", "Z"),
+                "apk": apk.name,
+                "url": f"releases/{commit}/{apk.name}",
+                "sha256": digest,
+                "sha256_file": apk.name + ".sha256",
+                "bytes": staged.stat().st_size,
+                "signing_cert_sha256": ch["cert_sha256"],
+                "signing": meta.get("signing", "release"),
+                "abis": meta.get("abis", []),
+                "min_sdk": meta.get("min_sdk"),
+            }
+            if same and same["sha256"] == digest:
+                info["published_at"] = same["published_at"]  # same bytes: keep the release as it was
+                os.unlink(staged)
+            else:
+                for old in rel_dir.iterdir():  # a --replace'd commit: drop the old APK name too
+                    if old.name.endswith((".apk", ".apk.sha256")) and old.name not in (apk.name, apk.name + ".sha256"):
+                        old.unlink()
+                _commit_tmp(staged, rel_dir / apk.name)
+                atomic_write(rel_dir / (apk.name + ".sha256"), f"{digest}  {apk.name}\n")
+                write_json(rel_dir / "release.json", info)
+        except BaseException:
+            if staged.exists():
+                os.unlink(staged)
+            raise
+        if a.symbols:
+            add_symbols(state, commit, a.symbols, replace=bool(same) and a.replace)
+
+        # Root copies (stable short links): write the new pair, then the pointers, then remove
+        # the previous pair, so the page and latest.json never name a missing file.
+        atomic_copy(rel_dir / apk.name, state / apk.name)
+        atomic_copy(rel_dir / (apk.name + ".sha256"), state / (apk.name + ".sha256"))
+        releases = [r for r in releases if r["commit"] != commit]
+        releases.insert(0, info)
+        write_json(state / "releases.json", {"schema": SCHEMA, "package": ch["package"],
+                                             "signing_cert_sha256": ch["cert_sha256"],
+                                             "releases": releases})
+        write_json(state / "latest.json", info)
+        write_index(state)
+        for old in state.glob("*.apk*"):
+            if old.name not in (apk.name, apk.name + ".sha256"):
+                old.unlink()
     print(f"released {apk.name} ({commit}, versionCode {info['version_code']}, sha256 {digest})")
 
 
@@ -307,8 +454,9 @@ def cmd_trace(a):
     if not SAFE_NAME.match(name):
         die(f"unsafe trace name {name!r}")
     dst = state / "traces" / a.commit / name
-    atomic_copy(src, dst)
-    write_index(state)
+    with channel_lock(state):
+        atomic_copy(src, dst)
+        write_index(state)
     print(f"traces/{a.commit}/{name}")
 
 
@@ -420,7 +568,11 @@ def main():
     s = sub.add_parser("init"); s.add_argument("--state", required=True); s.add_argument("--package", required=True)
     s.add_argument("--cert-sha256", required=True); s.add_argument("--title"); s.set_defaults(fn=cmd_init)
     s = sub.add_parser("release"); s.add_argument("--state", required=True); s.add_argument("--apk", required=True)
-    s.add_argument("--release-json", required=True); s.add_argument("--symbols"); s.set_defaults(fn=cmd_release)
+    s.add_argument("--release-json", required=True); s.add_argument("--symbols")
+    s.add_argument("--replace", action="store_true",
+                   help="republish a commit with different bytes (local channels only: clients may cache the old ones)")
+    s.add_argument("--allow-rollback", action="store_true", help="publish a commit older than the current release")
+    s.set_defaults(fn=cmd_release)
     s = sub.add_parser("symbols"); s.add_argument("--state", required=True); s.add_argument("--commit", required=True)
     s.add_argument("--symbols", required=True); s.set_defaults(fn=cmd_symbols)
     s = sub.add_parser("trace"); s.add_argument("--state", required=True); s.add_argument("--commit", required=True)

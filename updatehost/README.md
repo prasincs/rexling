@@ -50,6 +50,11 @@ through tsnet and serves HTTPS with a Tailscale certificate; the first start pri
 set `TS_AUTHKEY`. The node key lives in `--tailnet-state` (default: the user config dir). The log has
 method, path and status only, no client addresses.
 
+In a container (`--any-interface`), the server listens on every interface of the container's own
+network. With Apple `container` that network is a host-only vmnet: the LAN cannot reach it, but
+other processes on the Mac and other containers can, whatever the published port says. Run the
+binary directly with `--listen 127.0.0.1:PORT` if that matters.
+
 `Containerfile` (context: this directory) runs `go vet` and the tests, then builds static binaries for
 macOS and Linux (`--target bin`) and a scratch image holding only the binary (`--target image`). Go is
 pinned by version and checksum. Rexling's `selfhost/rebuild.sh` refuses to build if updatehost's

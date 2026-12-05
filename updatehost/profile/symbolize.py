@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -47,34 +48,48 @@ class Source:
         self.server = server.rstrip("/") + "/" if server else None
         self.state = Path(state) if state else None
 
-    def get(self, rel, dst=None):
+    def get(self, rel, dst=None, check=None):
         if self.state:
             p = self.state / rel
             if not p.is_file():
                 return None
             if dst is None:
                 return p.read_bytes()
+            if check:
+                check(p)
             return p
         url = urllib.parse.urljoin(self.server, rel)
+        tmp = None
         try:
             with urllib.request.urlopen(url, timeout=60) as r:
                 if dst is None:
-                    return r.read(MAX_BYTES + 1)[:MAX_BYTES]
+                    data = r.read(MAX_BYTES + 1)
+                    if len(data) > MAX_BYTES:
+                        die(f"{rel} is larger than {MAX_BYTES} bytes")
+                    return data
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                tmp = dst.with_name(dst.name + ".part")
+                fd, tmp = tempfile.mkstemp(dir=dst.parent, prefix=".part-")
                 n = 0
-                with open(tmp, "wb") as f:
+                with os.fdopen(fd, "wb") as f:
                     while chunk := r.read(1 << 20):
                         n += len(chunk)
                         if n > MAX_BYTES:
                             die(f"{rel} is larger than {MAX_BYTES} bytes")
                         f.write(chunk)
+                if check:
+                    check(Path(tmp))
                 os.replace(tmp, dst)
+                tmp = None
                 return dst
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
-            raise
+            die(f"{url}: HTTP {e.code}")
+        except (urllib.error.URLError, OSError) as e:
+            die(f"{url}: {getattr(e, 'reason', e)}")
+        finally:
+            if tmp:
+                os.unlink(tmp)
 
 
 def find_commit(src, trace, commit):
@@ -93,8 +108,41 @@ def find_commit(src, trace, commit):
         die("the channel has no releases.json")
     for r in json.loads(raw)["releases"]:
         if r.get("sha256") == sha:
+            if not HEX40.match(str(r.get("commit", ""))):
+                die("releases.json names a malformed commit for this APK")
             return r["commit"]
     die(f"the installed APK ({sha}) is not a release of this channel; pass --commit")
+
+
+def elf_build_id(path):
+    """The NT_GNU_BUILD_ID of a 64-bit little-endian ELF file, as hex, or None."""
+    with open(path, "rb") as f:
+        head = f.read(64)
+        if len(head) < 64 or head[:4] != b"\x7fELF" or head[4] != 2 or head[5] != 1:
+            return None
+        shoff, = struct.unpack_from("<Q", head, 0x28)
+        shentsize, shnum = struct.unpack_from("<HH", head, 0x3A)
+        if shentsize < 64 or shnum > 4096:
+            return None
+        f.seek(shoff)
+        table = f.read(shentsize * shnum)
+        for i in range(shnum):
+            sh_type, = struct.unpack_from("<I", table, i * shentsize + 4)
+            if sh_type != 7:  # SHT_NOTE
+                continue
+            off, size = struct.unpack_from("<QQ", table, i * shentsize + 0x18)
+            if size > 1 << 16:
+                continue
+            f.seek(off)
+            notes, pos = f.read(size), 0
+            while pos + 12 <= len(notes):
+                namesz, descsz, ntype = struct.unpack_from("<III", notes, pos)
+                name_end = pos + 12 + ((namesz + 3) & ~3)
+                desc = notes[name_end:name_end + descsz]
+                if ntype == 3 and notes[pos + 12:pos + 12 + namesz].rstrip(b"\0") == b"GNU":
+                    return desc.hex()
+                pos = name_end + ((descsz + 3) & ~3)
+    return None
 
 
 def fetch_symbols(src, commit, work):
@@ -113,8 +161,13 @@ def fetch_symbols(src, commit, work):
             abi, lib, bid = parts
             if not (SAFE.match(abi) and SAFE.match(lib) and BUILD_ID.match(bid)):
                 continue
+            def matches(p, bid=bid, lib=lib):
+                if elf_build_id(p) != bid:
+                    die(f"{lib}: the served file's ELF build ID is not {bid}")
             cached = CACHE / "native" / bid / lib
-            path = cached if cached.is_file() else src.get(f"symbols/native/{bid}/{lib}", cached)
+            if cached.is_file() and elf_build_id(cached) != bid:
+                cached.unlink()  # a bad earlier download
+            path = cached if cached.is_file() else src.get(f"symbols/native/{bid}/{lib}", cached, matches)
             if not path:
                 print(f"note: no symbols for {abi}/{lib} ({bid})", file=sys.stderr)
                 continue

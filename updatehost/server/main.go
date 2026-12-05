@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"syscall"
 	"time"
@@ -66,8 +67,9 @@ func version() string {
 	return v + " " + info.GoVersion
 }
 
-// checkListen refuses wildcard and malformed addresses, so the server is never exposed on every
-// interface by accident.
+// checkListen accepts only a literal IP address (or "localhost") that is not a wildcard, so the
+// server is never exposed on every interface by accident. Hostnames are refused: the resolver can
+// turn one into 0.0.0.0 (macOS resolves "0" that way).
 func checkListen(addr string) error {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -76,13 +78,28 @@ func checkListen(addr string) error {
 	if port == "" {
 		return fmt.Errorf("--listen %q: no port", addr)
 	}
-	if host == "" {
-		return fmt.Errorf("--listen %q: wildcard address; give loopback or one interface address", addr)
+	if host == "localhost" {
+		return nil
 	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return fmt.Errorf("--listen %q: give a literal IP address (loopback or one interface), not a hostname", addr)
+	}
+	if ip.IsUnspecified() {
 		return fmt.Errorf("--listen %q: wildcard address; give loopback or one interface address", addr)
 	}
 	return nil
+}
+
+// redactWriter drops client addresses from net/http's error log ("TLS handshake error from
+// 100.x.y.z:port", panics with the remote address).
+type redactWriter struct{}
+
+var addrPattern = regexp.MustCompile(`\bfrom \S+`)
+
+func (redactWriter) Write(b []byte) (int, error) {
+	os.Stderr.Write(addrPattern.ReplaceAll(b, []byte("from [client]")))
+	return len(b), nil
 }
 
 func newServer(h http.Handler) *http.Server {
@@ -92,7 +109,7 @@ func newServer(h http.Handler) *http.Server {
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    16 << 10,
-		ErrorLog:          log.New(os.Stderr, "http: ", log.LstdFlags|log.LUTC),
+		ErrorLog:          log.New(redactWriter{}, "http: ", log.LstdFlags|log.LUTC),
 	}
 }
 
@@ -131,9 +148,13 @@ func serve(args []string) error {
 		if err != nil {
 			return err
 		}
+		if tcp, ok := ln.Addr().(*net.TCPAddr); ok && tcp.IP.IsUnspecified() && !*anyInterface {
+			ln.Close()
+			return fmt.Errorf("--listen %q bound every interface; refusing", *listen)
+		}
 		s := newServer(h)
 		servers = append(servers, s)
-		log.Printf("serving %s on http://%s/", *dir, ln.Addr())
+		log.Printf("serving %s on %s", *dir, *listen)
 		go func() { errc <- s.Serve(ln) }()
 	}
 
@@ -141,7 +162,10 @@ func serve(args []string) error {
 		if err := os.MkdirAll(*tsState, 0o700); err != nil {
 			return err
 		}
-		ts := &tsnet.Server{Hostname: *tailnet, Dir: *tsState, Logf: func(string, ...any) {}, UserLogf: log.Printf}
+		// tsnet's user messages (the first-run login URL, state changes) go to stderr only; the
+		// access log never carries tailnet names or addresses.
+		ts := &tsnet.Server{Hostname: *tailnet, Dir: *tsState, Logf: func(string, ...any) {},
+			UserLogf: func(format string, args ...any) { fmt.Fprintf(os.Stderr, "tailscale: "+format+"\n", args...) }}
 		defer ts.Close()
 		if _, err := ts.Up(ctx); err != nil {
 			return fmt.Errorf("tailnet: %w", err)
@@ -153,10 +177,11 @@ func serve(args []string) error {
 		s := newServer(h)
 		servers = append(servers, s)
 		if domains := ts.CertDomains(); len(domains) > 0 {
-			log.Printf("serving %s on https://%s/", *dir, domains[0])
+			fmt.Fprintf(os.Stderr, "serving on https://%s/\n", domains[0])
 		} else {
-			log.Printf("serving %s on the tailnet as %s (enable HTTPS in the tailnet for a certificate)", *dir, *tailnet)
+			fmt.Fprintf(os.Stderr, "serving on the tailnet as %s (enable HTTPS in the tailnet for a certificate)\n", *tailnet)
 		}
+		log.Printf("serving %s on the tailnet", *dir)
 		go func() { errc <- s.Serve(ln) }()
 	}
 

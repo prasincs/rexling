@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -138,9 +139,27 @@ func TestCheckListen(t *testing.T) {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{":8088", "0.0.0.0:8088", "[::]:8088", "127.0.0.1", "127.0.0.1:"} {
+	for _, bad := range []string{":8088", "0.0.0.0:8088", "[::]:8088", "[::0]:8088", "[0:0:0:0:0:0:0:0]:8088",
+		"0:8088", "example.com:8088", "127.0.0.1", "127.0.0.1:"} {
 		if checkListen(bad) == nil {
 			t.Errorf("%s accepted", bad)
 		}
+	}
+}
+
+func TestLogQuotesPath(t *testing.T) {
+	h, _ := channel(t)
+	var line string
+	h.logf = func(format string, args ...any) { line = fmt.Sprintf(format, args...) }
+	do(h, "GET", "/x%0A2026/12/05%20GET%20/fake%20200")
+	if strings.Contains(line, "\n") {
+		t.Errorf("log line contains a raw newline: %q", line)
+	}
+}
+
+func TestRedactWriter(t *testing.T) {
+	got := addrPattern.ReplaceAllString("http: TLS handshake error from 100.64.1.2:51234: EOF", "from [client]")
+	if strings.Contains(got, "100.64") {
+		t.Errorf("address not redacted: %q", got)
 	}
 }

@@ -47,7 +47,12 @@ BIND_ADDR=$(env_get BIND_ADDR); BIND_ADDR=${BIND_ADDR:-127.0.0.1}
 HOST_PORT=$(env_get HOST_PORT); HOST_PORT=${HOST_PORT:-8080}
 APP_ID=$(env_get APP_ID); APP_ID=${APP_ID:-dev.shulhi.rex}
 SIGNING_CERT_SHA256=$(env_get SIGNING_CERT_SHA256)
-case "$BIND_ADDR" in 0.0.0.0|::|"[::]") echo "error: refusing BIND_ADDR=$BIND_ADDR (all interfaces)" >&2; exit 1;; esac
+# A literal, non-wildcard IP only ("0", "::0", hostnames that resolve to 0.0.0.0 are refused).
+python3 -c 'import ipaddress,sys
+a=ipaddress.ip_address(sys.argv[1].strip("[]"))
+sys.exit(1 if a.is_unspecified else 0)' "$BIND_ADDR" 2>/dev/null \
+  || { echo "error: BIND_ADDR=$BIND_ADDR must be a loopback or single-interface IP address, not a wildcard or hostname" >&2; exit 1; }
+[ -n "$SIGNING_CERT_SHA256" ] || { echo "error: SIGNING_CERT_SHA256 missing from $ENV_FILE (init-keystore.sh writes it); the channel pin must come from it" >&2; exit 1; }
 
 RUNTIME=${RUNTIME:-}
 if [ -z "$RUNTIME" ]; then
@@ -61,17 +66,19 @@ fi
 # adds symbols of every build in out/symbols/, then the new release (refused unless its signing
 # certificate matches the pin).
 publish_channel() {
-  pub="python3 $ROOT/updatehost/publish.py"
+  pub() { python3 "$ROOT/updatehost/publish.py" "$@"; }
   # Apple container exports into out.tar/<platform>/; Docker writes the files directly.
   dist=$(dirname "$(find "$OUT/dist" -name latest.json | head -1)")
-  pin=${SIGNING_CERT_SHA256:-$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["signing_cert_sha256"])' "$dist/latest.json")}
-  $pub init --state "$STATE" --package "$APP_ID" --cert-sha256 "$pin" --title Rexling >/dev/null
+  pub init --state "$STATE" --package "$APP_ID" --cert-sha256 "$SIGNING_CERT_SHA256" --title Rexling >/dev/null
+  # A dirty or profileable build reuses HEAD's commit with different bytes; only those may replace
+  # an already-published commit (clients may have cached the old files).
+  replace=; if [ "${ALLOW_DIRTY:-0}" = 1 ] || [ "${PROFILEABLE:-0}" = 1 ]; then replace=--replace; fi
   for dir in "$OUT"/symbols/*/; do
     c=$(basename "$dir"); case "$c" in *[!0-9a-f]*) continue;; esac; [ ${#c} -eq 40 ] || continue
-    $pub symbols --state "$STATE" --commit "$c" --symbols "$dir" >/dev/null
+    pub symbols --state "$STATE" --commit "$c" --symbols "$dir" >/dev/null
   done
   apk=$(cd "$dist" && ls *.apk | head -1)
-  $pub release --state "$STATE" --apk "$dist/$apk" --release-json "$dist/latest.json" \
+  pub release --state "$STATE" --apk "$dist/$apk" --release-json "$dist/latest.json" $replace \
     --symbols "$OUT/symbols/$(git -C "${CONTEXT:-$ROOT}" rev-parse HEAD)"
   chmod -R a+rX "$STATE"
 }

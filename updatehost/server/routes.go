@@ -84,8 +84,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hdr.Set("X-Content-Type-Options", "nosniff")
 	hdr.Set("Server", "updatehost")
 	status := h.serve(w, r)
-	// Path and status only: no client addresses in the log.
-	h.logf("%s %s %d", r.Method, r.URL.Path, status)
+	// Method, quoted path and status only: no client addresses, and the quoting keeps a request
+	// from forging log lines with encoded newlines.
+	h.logf("%s %q %d", r.Method, r.URL.Path, status)
 }
 
 func (h *handler) serve(w http.ResponseWriter, r *http.Request) int {

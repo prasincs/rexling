@@ -29,6 +29,9 @@ done
 [ -n "$pkg" ] || { echo "need -p PACKAGE" >&2; exit 2; }
 case "$pkg" in *[!A-Za-z0-9._]*) echo "bad package name" >&2; exit 2;; esac
 case "$dur" in ''|*[!0-9]*) echo "bad duration" >&2; exit 2;; esac
+dur=$(printf '%s' "$dur" | sed 's/^0*//')   # no octal surprises from leading zeros
+# duration_ms: 0 means "no limit" to perfetto; insist on 1..600 seconds.
+[ -n "$dur" ] && [ "$dur" -ge 1 ] && [ "$dur" -le 600 ] || { echo "duration must be 1..600 seconds" >&2; exit 2; }
 adb() { if [ -n "$serial" ]; then command adb -s "$serial" "$@"; else command adb "$@"; fi; }
 out=${out:-$pkg-$(date -u +%Y%m%dT%H%M%SZ).perfetto-trace}
 
