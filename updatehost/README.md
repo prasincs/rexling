@@ -108,6 +108,12 @@ profile/symbolize.py --trace startup.perfetto-trace --server http://127.0.0.1:80
 profile/symbolize.py --trace startup.perfetto-trace --state STATE --publish-state STATE
 ```
 
+`traceconv` is pinned to Perfetto v59.1 from github.com/google/perfetto/releases (SHA-256 of the
+release zips: mac-arm64 `91b2cb63c706526a2c067c219115f9f044fa8467459868757bae15c97906037f`,
+linux-amd64 `7deb8c2572c6ae7ec80cd719d388041079827b0c44a1659694d5d88faa4f501e`, linux-arm64
+`8f59e2cf7197c8de388ab4765a650eaf1774a405b1753c54a9741910b6f11350`). Rexling keeps it in
+`selfhost/out/tools/perfetto-v59.1/bin/`; point `--traceconv` or `$TRACECONV` there.
+
 `capture.sh` writes `T.perfetto-trace.json` next to the trace: package, installed APK SHA-256,
 version, device model, Android release, profileable or not. No serials, hostnames or addresses.
 `symbolize.py` matches the APK SHA-256 against `releases.json` to find the commit, fetches its R8
