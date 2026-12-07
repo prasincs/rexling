@@ -9,6 +9,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +25,20 @@ ABIS = {
 
 def run(command, **kwargs):
     subprocess.run([str(v) for v in command], check=True, **kwargs)
+
+
+def run_zig(command, attempts=3, **kwargs):
+    """Zig 0.17.0 intermittently segfaults (at 0xaaaaaaaaaaaaaaaa, its undefined-memory pattern)
+    building libghostty-vt from a cold cache on aarch64 Linux. Its output is deterministic, so a
+    build that died from a signal or abort is retried; compile errors (exit 1) are not."""
+    for attempt in range(1, attempts + 1):
+        result = subprocess.run([str(v) for v in command], **kwargs)
+        if result.returncode == 0:
+            return
+        crashed = result.returncode < 0 or result.returncode in (134, 139)
+        if not crashed or attempt == attempts:
+            raise subprocess.CalledProcessError(result.returncode, [str(v) for v in command])
+        print(f"zig crashed (exit {result.returncode}); retrying ({attempt + 1}/{attempts})", file=sys.stderr, flush=True)
 
 
 def download(url, expected, path):
@@ -88,7 +103,7 @@ def main():
 
     if args.host_test:
         prefix = ROOT / ".build/ghostty-host"
-        run([*zig_build, "--prefix", prefix], cwd=source_root, env={**env, **zig_env})
+        run_zig([*zig_build, "--prefix", prefix], cwd=source_root, env={**env, **zig_env})
         env["GHOSTTY_PREFIX"] = str(prefix)
         run([cargo, "test", "--locked", "--workspace", "--all-features", "--manifest-path", ROOT / "Cargo.toml"], cwd=ROOT, env=env)
         return
@@ -135,7 +150,7 @@ def main():
         abi_env["REXLING_NETWORK_PREFIX"] = str(network_prefix)
 
         prefix = ROOT / f".build/ghostty-{spec['suffix']}"
-        run([*zig_build, f"-Dtarget={spec['zig']}", "--prefix", prefix], cwd=source_root, env={**abi_env, **zig_env})
+        run_zig([*zig_build, f"-Dtarget={spec['zig']}", "--prefix", prefix], cwd=source_root, env={**abi_env, **zig_env})
         abi_env["GHOSTTY_PREFIX"] = str(prefix)
 
         run([rustup, "target", "add", target], env=abi_env)
