@@ -1,15 +1,13 @@
 # Rexling changelog
 
-Newest first. Each `## ` section is one release; the self-hosted update page shows the newest one
-as "What's new". Write for people using the app, in Rexling's own words.
+<!-- Newest first; one `## <date>` section per release (the update page shows the newest).
+One line per change: the fact, then the Rex feature it follows, if any:
+- <what changed>. [Rex iOS <version>](https://www.superlogical.com/rex/changelog?platform=ios#ios-<version>)
+No explanations, no adjectives. -->
 
-## 2026-12-07 — Faster reconnects
+## 2026-12-07
 
-- Reconnecting after the Chromebook or phone wakes is quicker: Rexling nudges its built-in
-  Tailscale only after you have been away for at least 30 seconds, and only when the network
-  actually changed, so a quick app switch no longer restarts the connection.
-- The first connection to a host warms the Tailscale path with a short ping, so the first dial
-  no longer waits several seconds for a relay handshake.
-- A retry that races an in-flight connection no longer starts a second one.
-- Self-hosted builds serve their symbols, so crash reports and profiles can be named frame by
-  frame.
+- Built-in Tailscale is nudged on resume only after ≥30 s away and only on a real network change.
+- First dial to a host warms the Tailscale path with a disco ping (≤500 ms hold).
+- A retry no longer starts a second connection while one is in flight.
+- Symbols (R8 map, unstripped native libraries) are served per build.

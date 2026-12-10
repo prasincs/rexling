@@ -561,14 +561,30 @@ def cmd_index(a):
 
 # --- page -----------------------------------------------------------------------------------
 
+LINK = re.compile(r"\[([^\]\n]{1,200})\]\((https://[A-Za-z0-9.\-]+/[^\s()<>\"']{0,500})\)")
+
+
+def inline(text):
+    """Escape text; turn [label](https://…) into a link (https only, no quotes or brackets)."""
+    out, pos = [], 0
+    for m in LINK.finditer(text):
+        out.append(html.escape(text[pos:m.start()], quote=True))
+        out.append(f'<a href="{html.escape(m.group(2), quote=True)}" rel="noreferrer">{html.escape(m.group(1), quote=True)}</a>')
+        pos = m.end()
+    out.append(html.escape(text[pos:], quote=True))
+    return "".join(out)
+
+
 def render_notes(text):
-    """Escaped, minimal Markdown: "- " lines become a list, "## " a heading, the rest paragraphs."""
+    """Minimal Markdown: "- " lines become a list, "#" lines headings, [label](https://…) links;
+    everything else is escaped. HTML comments are dropped."""
     e = lambda v: html.escape(str(v), quote=True)
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
     out, items = [], []
 
     def flush():
         if items:
-            out.append("<ul>" + "".join(f"<li>{e(i)}</li>" for i in items) + "</ul>")
+            out.append("<ul>" + "".join(f"<li>{inline(i)}</li>" for i in items) + "</ul>")
             items.clear()
     for line in text.splitlines():
         line = line.rstrip()
@@ -579,7 +595,7 @@ def render_notes(text):
         if line.startswith("#"):
             out.append(f"<h3>{e(line.lstrip('#').strip())}</h3>")
         elif line:
-            out.append(f"<p>{e(line)}</p>")
+            out.append(f"<p>{inline(line)}</p>")
     flush()
     return "\n".join(out)
 

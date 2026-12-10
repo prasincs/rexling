@@ -42,8 +42,10 @@ re-implements the behaviour a note describes, in its own code and its own words.
      Rexling's existing patterns before inventing new ones.
    - Add or extend unit tests; for connection or rendering changes, add a metric to
      `metrics/Instruments.kt` or `ConnectionMetrics.kt` when it is the only way to show the gain.
-   - Add a `## <date> — <title>` section at the top of `CHANGELOG.md` describing the change for
-     users (this becomes the preview's release notes).
+   - Add a line to a `## <date>` section at the top of `CHANGELOG.md` (it becomes the preview's
+     release notes). Facts only, one line, then the source:
+     `- <what changed>. [Rex iOS <version>](https://www.superlogical.com/rex/changelog?platform=ios#ios-<version>)`
+     No explanations, adjectives or Rex wording.
    - Commit (rule 2), then `NO_PULL=1 PREVIEW=1 ./selfhost/rebuild.sh` in the background. On
      failure, fix and retry; after three failures, stop and report.
 6. **Measure.** For speed items, say what to measure and the baseline (for example dial time,
