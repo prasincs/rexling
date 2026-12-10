@@ -186,6 +186,12 @@ func TestVariantKeys(t *testing.T) {
 	if w := do(h, "GET", "/releases/"+sha+"/App-1.apk"); w.Header().Get("Cache-Control") != immutable {
 		t.Errorf("clean release lost immutable")
 	}
+	pk := sha + "-preview"
+	os.MkdirAll(filepath.Join(dir, "releases", pk), 0o755)
+	os.WriteFile(filepath.Join(dir, "releases", pk, "App-1.apk"), []byte("x"), 0o644)
+	if w := do(h, "GET", "/releases/"+pk+"/App-1.apk"); w.Code != 200 || w.Header().Get("Cache-Control") != noCache {
+		t.Errorf("preview release: %d %q", w.Code, w.Header().Get("Cache-Control"))
+	}
 	if w := do(h, "GET", "/releases/"+sha+"-other/App-1.apk"); w.Code != 404 {
 		t.Errorf("unknown variant served: %d", w.Code)
 	}

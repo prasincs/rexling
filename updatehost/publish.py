@@ -16,8 +16,9 @@ The served tree (STATE) is plain files for any static server (updatehost/server 
   symbols/native/<elf-build-id>/<lib>.so        one unstripped library by ELF build ID
   traces/<key>/<name>.perfetto-trace            symbolized profiles of that release
 
-<key> is the full 40-hex commit SHA for a clean build, or <commit>-dirty / <commit>-profileable
-for a build of uncommitted edits or a profileable diagnostic build (--variant). A clean key is
+<key> is the full 40-hex commit SHA for a clean build, or <commit>-dirty / -profileable / -preview
+for a build of uncommitted edits, a profileable diagnostic build, or a build awaiting approval
+(--variant). A clean key is
 published once and served as immutable; a variant key may be republished, is served no-cache, and
 becomes latest.json only with --make-current.
 
@@ -53,8 +54,9 @@ import tempfile
 from pathlib import Path
 
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
-KEY = re.compile(r"^[0-9a-f]{40}(-(dirty|profileable))?$")
-VARIANTS = ("clean", "dirty", "profileable")
+KEY = re.compile(r"^[0-9a-f]{40}(-(dirty|profileable|preview))?$")
+VARIANTS = ("clean", "dirty", "profileable", "preview")
+MAX_NOTES = 32 << 10
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 BUILD_ID = re.compile(r"^[0-9a-f]{16,64}$")
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,200}$")
@@ -291,7 +293,7 @@ def add_symbols(state, key, src, replace=False):
     followed: such a file is skipped with a warning."""
     state, src = Path(state), Path(src)
     if not KEY.match(key):
-        die(f"key must be a full 40-hex commit SHA, optionally -dirty/-profileable, got {key!r}")
+        die(f"key must be a full 40-hex commit SHA, optionally -dirty/-profileable/-preview, got {key!r}")
     commit = key  # symbols are stored by release key
     added = []
 
@@ -405,6 +407,16 @@ def cmd_release(a):
     if not SAFE_NAME.match(apk.name) or not apk.name.endswith(".apk"):
         die(f"unsafe APK file name {apk.name!r}")
     key = commit if a.variant == "clean" else f"{commit}-{a.variant}"
+    notes = None
+    if a.notes:
+        try:
+            with open_regular(a.notes) as f:
+                raw = f.read(MAX_NOTES + 1)
+        except Refused as e:
+            die(str(e))
+        if len(raw) > MAX_NOTES:
+            die(f"{a.notes} is larger than {MAX_NOTES} bytes")
+        notes = raw.decode("utf-8", "replace").strip() or None
 
     with channel_lock(state):
         rel_dir = state / "releases" / key
@@ -476,6 +488,7 @@ def cmd_release(a):
                 "abis": meta.get("abis", []),
                 "min_sdk": meta.get("min_sdk"),
                 "current": current,
+                "notes": notes,
             }
             # Symbols before the release files: a problem there leaves the old release intact.
             if a.symbols:
@@ -524,7 +537,7 @@ def cmd_trace(a):
     state = Path(a.state)
     load_channel(state)
     if not KEY.match(a.key):
-        die("key must be a full 40-hex commit SHA, optionally -dirty/-profileable")
+        die("key must be a full 40-hex commit SHA, optionally -dirty/-profileable/-preview")
     src = Path(a.file)
     name = a.name or src.name
     if not name.endswith(".perfetto-trace"):
@@ -547,6 +560,29 @@ def cmd_index(a):
 
 
 # --- page -----------------------------------------------------------------------------------
+
+def render_notes(text):
+    """Escaped, minimal Markdown: "- " lines become a list, "## " a heading, the rest paragraphs."""
+    e = lambda v: html.escape(str(v), quote=True)
+    out, items = [], []
+
+    def flush():
+        if items:
+            out.append("<ul>" + "".join(f"<li>{e(i)}</li>" for i in items) + "</ul>")
+            items.clear()
+    for line in text.splitlines():
+        line = line.rstrip()
+        if line.startswith(("- ", "* ")):
+            items.append(line[2:].strip())
+            continue
+        flush()
+        if line.startswith("#"):
+            out.append(f"<h3>{e(line.lstrip('#').strip())}</h3>")
+        elif line:
+            out.append(f"<p>{e(line)}</p>")
+    flush()
+    return "\n".join(out)
+
 
 def write_index(state):
     state = Path(state)
@@ -579,6 +615,14 @@ def write_index(state):
         head = (f'<a class="dl" href="{e(cur["apk"])}" download>Download APK<small>{e(cur["apk"])}</small></a>\n'
                 f'<div class="card"><table>\n{table}\n</table>'
                 f'<p class="note">{links(entry_key(cur))}</p></div>\n')
+        if cur.get("notes"):
+            head += f'<div class="card"><h2>What\'s new</h2>\n{render_notes(cur["notes"])}</div>\n'
+    previews = [r for r in releases if r.get("variant") == "preview" and not is_current(r)]
+    if previews:
+        head += '<div class="card"><h2>Previews awaiting approval</h2>\n' + "\n".join(
+            f'<details><summary><a href="{e(r["url"])}">{e(r["version_name"])} · {e(entry_key(r)[:12])}</a> '
+            f'<small>{e(r["published_at"])}</small></summary>{render_notes(r.get("notes") or "")}</details>'
+            for r in previews) + "</div>\n"
     history = "\n".join(
         f'<tr><td><a href="{e(r["url"])}">{e(entry_key(r))}</a><br><small>{e(r["version_name"])} · build '
         f'{e(r["version_code"])} · {e(r["published_at"])}</small><br><small>{links(entry_key(r))}</small></td></tr>'
@@ -656,6 +700,7 @@ def main():
     s.add_argument("--replace", action="store_true",
                    help="republish a clean commit with different bytes (local channels only: clients may cache the old ones)")
     s.add_argument("--allow-rollback", action="store_true", help="publish a commit older than the current release")
+    s.add_argument("--notes", help="release notes (Markdown text, shown on the page and in release.json)")
     s.add_argument("--make-current", action="store_true",
                    help="make a dirty/profileable build latest.json and the root download (clean builds always are)")
     s.set_defaults(fn=cmd_release)

@@ -7,6 +7,8 @@
 #   NO_PULL=1 ./selfhost/rebuild.sh        # build the checkout as it is
 #   PROFILEABLE=1 ./selfhost/rebuild.sh    # diagnostic build that adb/Perfetto can CPU-profile, published
 #                                          # at releases/<commit>-profileable/ (MAKE_CURRENT=1: also latest)
+#   PREVIEW=1 ./selfhost/rebuild.sh        # build of a branch awaiting approval: releases/<commit>-preview/,
+#                                          # not the current download until rebuilt without PREVIEW
 #
 # Runtime: Docker/Podman Compose if available, otherwise Apple's `container` CLI (macOS).
 # Override with RUNTIME=compose|container.
@@ -79,6 +81,7 @@ publish_channel() {
   variant=clean
   case "$apk" in *-modified-*) variant=dirty;; esac
   [ "${ALLOW_DIRTY:-0}" = 1 ] && variant=dirty
+  [ "${PREVIEW:-0}" = 1 ] && variant=preview
   [ "${PROFILEABLE:-0}" = 1 ] && variant=profileable
   # Variants stay at their own URL; MAKE_CURRENT=1 also makes one the download for every device.
   current=; [ "${MAKE_CURRENT:-0}" = 1 ] && current=--make-current
@@ -88,10 +91,17 @@ publish_channel() {
   fi
   for dir in "$OUT"/symbols/*/; do
     c=$(basename "$dir")
-    printf '%s' "$c" | grep -Eq '^[0-9a-f]{40}(-(dirty|profileable))?$' || continue
+    printf '%s' "$c" | grep -Eq '^[0-9a-f]{40}(-(dirty|profileable|preview))?$' || continue
     pub symbols --state "$STATE" --key "$c" --symbols "$dir" >/dev/null
   done
+  # Release notes: the newest section of CHANGELOG.md (from its first "## " heading to the next).
+  notes="$OUT/release-notes.md"
+  python3 -c 'import re,sys
+t=open(sys.argv[1],encoding="utf-8").read() if len(sys.argv)>1 else ""
+m=re.search(r"^## .*?(?=^## |\Z)",t,re.M|re.S)
+sys.stdout.write(m.group(0).strip()+"\n" if m else "")' "${CONTEXT:-$ROOT}/CHANGELOG.md" > "$notes" 2>/dev/null || : > "$notes"
   pub release --state "$STATE" --apk "$dist/$apk" --release-json "$dist/latest.json" --variant "$variant" $current \
+    $( [ -s "$notes" ] && printf -- '--notes %s' "$notes" ) \
     --symbols "$OUT/symbols/$key"
   chmod -R a+rX "$STATE"
 }

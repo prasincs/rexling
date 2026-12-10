@@ -29,7 +29,7 @@ import urllib.request
 from pathlib import Path
 
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
-KEY = re.compile(r"^[0-9a-f]{40}(-(dirty|profileable))?$")
+KEY = re.compile(r"^[0-9a-f]{40}(-(dirty|profileable|preview))?$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 BUILD_ID = re.compile(r"^[0-9a-f]{16,64}$")
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,200}$")
@@ -96,7 +96,7 @@ class Source:
 def find_commit(src, trace, commit):
     if commit:
         if not KEY.match(commit):
-            die("--commit must be a release key: the full 40-hex SHA, optionally -dirty/-profileable")
+            die("--commit must be a release key: the full 40-hex SHA, optionally -dirty/-profileable/-preview")
         return commit
     side = Path(str(trace) + ".json")
     if not side.exists():
