@@ -1,6 +1,6 @@
 # Rexling testing APK
 
-Share `dist/Rexling-<date>-build<code>-<commit>-arm64-release.apk`. It supports ARM64 Android devices running Android 9 or newer.
+Share `dist/Rexling-<date>-build<code>-<commit>-arm64-release.apk`. It supports ARM64 Android devices running Android 10 or newer.
 
 Open the APK on the device and allow installation from that source when prompted. This optimized, non-debuggable test release uses the existing local development signing identity.
 

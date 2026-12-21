@@ -17,7 +17,7 @@ python3 scripts/test_jni.py
 python3 scripts/verify_apk.py --apk app/build/outputs/apk/release/app-release.apk --require-release
 ```
 
-The release APK is `app/build/outputs/apk/release/app-release.apk` (arm64, API 28+).
+The release APK is `app/build/outputs/apk/release/app-release.apk` (arm64, API 29+).
 Run `./scripts/gradle.sh :app:shareRelease` for a copy in `dist/` named
 `Rexling-<date>-build<code>-<commit>-arm64-release.apk`, with a SHA-256 checksum.
 Its identity matches **⋮ → About Rexling**; local edits add `-modified`.

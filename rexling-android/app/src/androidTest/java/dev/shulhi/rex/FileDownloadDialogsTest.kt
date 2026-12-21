@@ -1,7 +1,6 @@
 package dev.shulhi.rex
 
 import android.content.ContentValues
-import android.os.Build
 import android.provider.MediaStore
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsDisplayed
@@ -46,7 +45,6 @@ class FileDownloadDialogsTest {
         val args=InstrumentationRegistry.getArguments()
         val endpoint=args.getString("downloadServer")
         assumeNotNull(endpoint)
-        if(Build.VERSION.SDK_INT<Build.VERSION_CODES.Q) return
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val resolver=context.contentResolver
         val scope=CoroutineScope(Dispatchers.Main)

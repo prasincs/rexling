@@ -2,7 +2,6 @@ package dev.shulhi.rex.metrics
 
 import android.app.ActivityManager
 import android.content.Context
-import android.os.Build
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
@@ -138,8 +137,8 @@ object Metrics {
         endSession(if(finishing) SessionEnd.FINISH else SessionEnd.BACKGROUND)
     }
 
-    fun activityResumed() {synchronized(clockLock) {resumed=true;if(Build.VERSION.SDK_INT<29) topResumed=true};updateWindowState()}
-    fun activityPaused() {synchronized(clockLock) {resumed=false;if(Build.VERSION.SDK_INT<29) topResumed=false};updateWindowState()}
+    fun activityResumed() {synchronized(clockLock) {resumed=true};updateWindowState()}
+    fun activityPaused() {synchronized(clockLock) {resumed=false};updateWindowState()}
     fun topResumed(value: Boolean) {synchronized(clockLock) {topResumed=value};updateWindowState()}
     fun windowFocus(value: Boolean) {synchronized(clockLock) {focused=value};updateWindowState()}
 

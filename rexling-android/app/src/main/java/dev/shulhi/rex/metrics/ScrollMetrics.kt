@@ -1,6 +1,5 @@
 package dev.shulhi.rex.metrics
 
-import android.os.Build
 
 // Measurement adapted from mikeyobrien's "Instrument keystroke and scroll latency"
 // (shulhi/rexling#5, Apache-2.0). Summaries go to the metrics catalog instead of logcat.
@@ -140,9 +139,9 @@ internal class ScrollMetrics(
 internal object ScrollSink {
     private var traceCookie=0
     private val kindAttrs=ScrollKind.entries.map {k-> Attrs.of {put(Keys.SCROLL_KIND, k)}}
-    fun begin() {if(Build.VERSION.SDK_INT>=29) android.os.Trace.beginAsyncSection("Rexling.scroll",++traceCookie)}
+    fun begin() {android.os.Trace.beginAsyncSection("Rexling.scroll",++traceCookie)}
     fun record(summary: ScrollSummary) {
-        if(Build.VERSION.SDK_INT>=29) android.os.Trace.endAsyncSection("Rexling.scroll",traceCookie)
+        android.os.Trace.endAsyncSection("Rexling.scroll",traceCookie)
         val attrs=kindAttrs[(if(summary.flung) ScrollKind.FLING else ScrollKind.DRAG).ordinal]
         Catalog.scrollGestures.add()
         Catalog.scrollLines.add(summary.lines)

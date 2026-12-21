@@ -57,7 +57,7 @@ def main():
         ("Commit", info["commit"]),
         ("Commit date", info["commit_date"]),
         ("Built", info["built_at"]),
-        ("Target", " + ".join(info["abis"]) + " · Android 9 (API 28)+"),
+        ("Target", " + ".join(info["abis"]) + " · Android 10 (API 29)+"),
         ("Size", mib),
     ]
     table = "\n".join(f"<tr><th>{e(k)}</th><td>{e(v)}</td></tr>" for k, v in rows)

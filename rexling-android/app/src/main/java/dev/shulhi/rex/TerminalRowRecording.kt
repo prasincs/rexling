@@ -3,7 +3,6 @@ package dev.shulhi.rex
 import android.graphics.Canvas
 import android.graphics.Picture
 import android.graphics.RenderNode
-import android.os.Build
 import androidx.annotation.RequiresApi
 
 /** Retain hardware display lists rather than replaying Pictures into every frame. */
@@ -15,7 +14,7 @@ internal interface TerminalRowRecording {
 
     companion object {
         fun create(hardware: Boolean): TerminalRowRecording =
-            if(hardware && Build.VERSION.SDK_INT>=29) HardwareRow() else PictureRow()
+            if(hardware) HardwareRow() else PictureRow()
     }
 }
 

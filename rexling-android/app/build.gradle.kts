@@ -30,7 +30,7 @@ android {
     compileSdk { version = release(37) }
     defaultConfig {
         applicationId = "dev.shulhi.rex"
-        minSdk = 28
+        minSdk = 29
         targetSdk = 37
         versionCode = 179
         versionName = dateVersion

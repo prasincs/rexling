@@ -3,7 +3,7 @@
 Run commands below from the `rexling/` repository root unless noted otherwise.
 Android builds use macOS or x86_64 Linux (the Linux NDK toolchain is x86_64).
 The verified local environment is Apple Silicon macOS with Android Studio's JDK 25. The APK targets
-arm64-v8a Android 9/API 28 or newer; other Android ABIs are not built yet.
+arm64-v8a Android 10/API 29 or newer; other Android ABIs are not built yet.
 
 ## Prerequisites
 
