@@ -16,9 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 ANDROID = ROOT.parent / "rexling-android"
 # Android ABIs this helper can build. arm64-v8a keeps its historical .build paths.
 ABIS = {
-    "arm64-v8a": {"rust": "aarch64-linux-android", "zig": "aarch64-linux-android.28", "clang": "aarch64-linux-android28-clang",
+    "arm64-v8a": {"rust": "aarch64-linux-android", "zig": "aarch64-linux-android.29", "clang": "aarch64-linux-android29-clang",
                   "goarch": "arm64", "sysroot": "aarch64-linux-android", "suffix": "arm64"},
-    "x86_64": {"rust": "x86_64-linux-android", "zig": "x86_64-linux-android.28", "clang": "x86_64-linux-android28-clang",
+    "x86_64": {"rust": "x86_64-linux-android", "zig": "x86_64-linux-android.29", "clang": "x86_64-linux-android29-clang",
                "goarch": "amd64", "sysroot": "x86_64-linux-android", "suffix": "x86_64"},
 }
 

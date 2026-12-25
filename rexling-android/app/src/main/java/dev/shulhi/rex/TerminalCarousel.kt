@@ -65,10 +65,10 @@ internal class PaneSwipeBackdrop(val side: TabBarPosition) {
     var toast by remember {mutableStateOf(false)}
     var settlingTarget by remember {mutableStateOf<String?>(null)}
     LaunchedEffect(dragging || settling) {
-        if(android.os.Build.VERSION.SDK_INT>=29) android.os.Trace.setCounter("Rexlink.paneMotion",if(dragging || settling) 1L else 0L)
+        android.os.Trace.setCounter("Rexlink.paneMotion",if(dragging || settling) 1L else 0L)
     }
     DisposableEffect(Unit) {onDispose {
-        if(android.os.Build.VERSION.SDK_INT>=29) android.os.Trace.setCounter("Rexlink.paneMotion",0L)
+        android.os.Trace.setCounter("Rexlink.paneMotion",0L)
     }}
     val latestSelect by rememberUpdatedState(onSelect)
     val index=blocks.indexOfFirst {it.id==visualId}.coerceAtLeast(0)

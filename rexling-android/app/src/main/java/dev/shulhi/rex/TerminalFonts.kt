@@ -2,7 +2,6 @@ package dev.shulhi.rex
 
 import android.content.Context
 import android.content.res.Resources
-import android.os.Build
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
 import android.graphics.fonts.FontStyle
@@ -16,16 +15,15 @@ import kotlin.math.roundToInt
 data class TerminalMetrics(val cellWidth: Float, val cellHeight: Float, val baseline: Float)
 
 /** Nerd Font Mono keeps icon glyphs and text on the same fixed grid on every device. */
-class TerminalFonts(private val context: Context,private val compositeFallback: Boolean=Build.VERSION.SDK_INT>=29) {
+class TerminalFonts(private val context: Context,private val compositeFallback: Boolean=true) {
     companion object {
         /** Loads the terminal fonts (~11 MB) into their caches; call off the main thread at startup. */
         fun preload(context: Context) {
-            if(Build.VERSION.SDK_INT>=29) Api29.faces(context.resources)
-            else NERD.forEach(context.resources::getFont)
+            Api29.faces(context.resources)
         }
         private val NERD=listOf(R.font.jetbrains_nerd_regular,R.font.jetbrains_nerd_bold,R.font.jetbrains_nerd_italic,R.font.jetbrains_nerd_bold_italic)
     }
-    private val faces=StartupTrace.section("terminal fonts") {if(compositeFallback && Build.VERSION.SDK_INT>=29) Api29.faces(context.resources)
+    private val faces=StartupTrace.section("terminal fonts") {if(compositeFallback) Api29.faces(context.resources)
         else NERD.map(context.resources::getFont)}
     val regular: Typeface get()=faces[0]
     val bold: Typeface get()=faces[1]
@@ -36,10 +34,10 @@ class TerminalFonts(private val context: Context,private val compositeFallback: 
     private val fallback=object: LinkedHashMap<Pair<Int,String>,Typeface>(64,.75f,true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Int,String>,Typeface>?)=size>512
     }
-    /** Android 9 has no custom font chains; resolve missing non-ASCII cells explicitly. */
+    /** Without a composite font chain (compositeFallback false), resolve missing non-ASCII cells explicitly. */
     fun typefaceFor(style: Int,text: String): Typeface {
         val primary=faces[style and 3]
-        if(compositeFallback && Build.VERSION.SDK_INT>=29 || text.all {it in ' '..'~'}) return primary
+        if(compositeFallback || text.all {it in ' '..'~'}) return primary
         return fallback.getOrPut((style and 3) to text) {
             probe.typeface=primary
             if(probe.hasGlyph(text)) primary else {

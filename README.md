@@ -12,7 +12,7 @@ for everyday shell work, Neovim, Codex and Claude.
 
 ## Installation and build
 
-Rexling supports **Android 9 or newer on 64-bit ARM devices**. You need a running
+Rexling supports **Android 10 or newer on 64-bit ARM devices**. You need a running
 Rex server. Connect through your phone’s Tailscale VPN, optional built-in Tailscale,
 or SSH.
 

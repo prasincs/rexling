@@ -1,6 +1,5 @@
 package dev.shulhi.rex.metrics
 
-import android.os.Build
 import android.os.Trace
 import java.util.concurrent.atomic.AtomicReference
 
@@ -57,12 +56,12 @@ internal object LatencyProbe {
 
     private var nextCookie=0
     private fun beginTrace(): Int {
-        if(Build.VERSION.SDK_INT<29 || !Trace.isEnabled()) return 0
+        if(!Trace.isEnabled()) return 0
         val cookie=++nextCookie and 0x7fffffff
         Trace.beginAsyncSection("Rexling.keystroke", cookie)
         return cookie
     }
-    private fun endTrace(cookie: Int) {if(cookie!=0 && Build.VERSION.SDK_INT>=29) Trace.endAsyncSection("Rexling.keystroke", cookie)}
+    private fun endTrace(cookie: Int) {if(cookie!=0) Trace.endAsyncSection("Rexling.keystroke", cookie)}
 
     private class Pending(val received: Long, val inputs: Inputs, val route: Route) {@Volatile var drawEnd=0L}
 
