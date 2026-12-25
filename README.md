@@ -1,8 +1,9 @@
 # <img src="rexling-android/app/src/main/res/drawable-nodpi/rexlink_dinosaur.png" alt="Rexling app icon" width="40" height="40" align="absmiddle"> Rexling, prasincs fork
 
 An Android client for [Superlogical Rex](https://www.superlogical.com/rex), forked from
-[shulhi/rexling](https://github.com/shulhi/rexling). This fork adds Chromebook keyboard and mouse
-support, faster connections and pane switching, on-device diagnostics, and release builds you can
+[shulhi/rexling](https://github.com/shulhi/rexling), tuned for Chromebooks and foldable phones
+such as the Pixel 11 Pro Fold. This fork adds keyboard and mouse support, split panes that switch
+fast on a big screen, faster connections, on-device diagnostics, and release builds you can
 reproduce and verify yourself. Releases use the app id `io.imja.rexling`, so they install beside
 upstream Rexling rather than replacing it.
 
