@@ -80,6 +80,25 @@ ssh-keygen -Y verify -f /tmp/rexling.signers -I rexling -n rexling-apk \
 Back up `selfhost/keystore/` and `selfhost/.env` together. They are gitignored and kept out of the
 build context by `.dockerignore`. `git clean -fdx` deletes them.
 
+## Release and dev channels
+
+| Channel | App | Built by | Key | Served at |
+|---|---|---|---|---|
+| release | `io.imja.rexling` | GitHub Actions (`.github/workflows/release.yml`, on a `fork-*` tag, after the reproducibility gate) | CI-only key (`init-ci-keystore.sh`) | `127.0.0.1:8089` |
+| dev | `dev.shulhi.rex` | this Mac (`rebuild.sh`; `PREVIEW=1` canaries) | `selfhost/keystore` | `127.0.0.1:8088` |
+
+The two apps install side by side; neither updates the other. Devices run the release app;
+the dev app is for canaries and profiling.
+
+`scripts/fetch-release.sh` publishes the newest GitHub release to the release channel after
+checking its SHA-256, its build provenance attestation (`gh attestation verify`) and, through
+`publish.py`, that it is signed by the certificate committed in `.github/release-signing-cert.pem`.
+A LaunchAgent runs it daily at 07:20 (`launchd/io.imja.rexling.fetch-release.plist`; install and
+run-now commands are in the file; log: `out/fetch-release.log`).
+
+To check that CI built what the source says, rebuild a release locally and compare everything but
+the signature: `scripts/verify-release.sh <tag>`.
+
 ## Reaching it from the phone
 
 Leave `BIND_ADDR=127.0.0.1` and run `tailscale serve --bg --https=443 http://127.0.0.1:8080` on the

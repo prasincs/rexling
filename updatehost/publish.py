@@ -387,6 +387,28 @@ def pick_head(releases):
     return next((r for r in releases if is_current(r)), releases[0])
 
 
+def read_markdown(path):
+    """A short Markdown file (notes, an eval), at most MAX_NOTES bytes; None if empty."""
+    try:
+        with open_regular(path) as f:
+            raw = f.read(MAX_NOTES + 1)
+    except Refused as e:
+        die(str(e))
+    if len(raw) > MAX_NOTES:
+        die(f"{path} is larger than {MAX_NOTES} bytes")
+    return raw.decode("utf-8", "replace").strip() or None
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def save_releases(state, ch, releases):
+    write_json(Path(state) / "releases.json", {"schema": SCHEMA, "package": ch["package"],
+                                               "signing_cert_sha256": ch["cert_sha256"],
+                                               "releases": releases})
+
+
 def cmd_release(a):
     state = Path(a.state)
     ch = load_channel(state)
@@ -407,16 +429,7 @@ def cmd_release(a):
     if not SAFE_NAME.match(apk.name) or not apk.name.endswith(".apk"):
         die(f"unsafe APK file name {apk.name!r}")
     key = commit if a.variant == "clean" else f"{commit}-{a.variant}"
-    notes = None
-    if a.notes:
-        try:
-            with open_regular(a.notes) as f:
-                raw = f.read(MAX_NOTES + 1)
-        except Refused as e:
-            die(str(e))
-        if len(raw) > MAX_NOTES:
-            die(f"{a.notes} is larger than {MAX_NOTES} bytes")
-        notes = raw.decode("utf-8", "replace").strip() or None
+    notes = read_markdown(a.notes) if a.notes else None
 
     with channel_lock(state):
         rel_dir = state / "releases" / key
@@ -520,9 +533,7 @@ def cmd_release(a):
         head_dir = state / "releases" / entry_key(head)
         atomic_copy(head_dir / head["apk"], state / head["apk"])
         atomic_copy(head_dir / (head["apk"] + ".sha256"), state / (head["apk"] + ".sha256"))
-        write_json(state / "releases.json", {"schema": SCHEMA, "package": ch["package"],
-                                             "signing_cert_sha256": ch["cert_sha256"],
-                                             "releases": releases})
+        save_releases(state, ch, releases)
         write_json(state / "latest.json", head)
         write_index(state)
         cur_apk = head["apk"]
@@ -552,6 +563,41 @@ def cmd_trace(a):
             die(str(e))
         write_index(state)
     print(f"traces/{a.key}/{name}")
+
+
+REVIEW_STATUS = ("awaiting", "approved", "declined")
+RX_ID = re.compile(r"^RX-[0-9]{4}$")
+
+
+def cmd_review(a):
+    """Attach a canary review to a preview release: its RX entry, an eval (Markdown: what was
+    measured, suggestions, a recommendation) and the decision status. The decision itself is
+    made by a person; this only records it on the page."""
+    state = Path(a.state)
+    ch = load_channel(state)
+    if not (KEY.match(a.key) and a.key.endswith("-preview")):
+        die("review applies to preview releases only (<40-hex commit>-preview)")
+    if a.rx and not RX_ID.match(a.rx):
+        die("--rx must look like RX-0001")
+    ev = read_markdown(a.eval) if a.eval else None
+    with channel_lock(state):
+        releases = load_releases(state)
+        r = next((r for r in releases if entry_key(r) == a.key), None)
+        if r is None:
+            die(f"no release {a.key}")
+        if is_current(r):
+            die(f"{a.key} is the current release; a review is for a canary")
+        rv = dict(r.get("review") or {})
+        if a.rx:
+            rv["rx"] = a.rx
+        if ev is not None:
+            rv["eval"] = ev
+        rv["status"] = a.status or rv.get("status", "awaiting")
+        rv["updated_at"] = utc_now()
+        r["review"] = rv
+        save_releases(state, ch, releases)
+        write_index(state)
+    print(f"review {a.key}: {rv.get('rx', '-')} {rv['status']}")
 
 
 def cmd_index(a):
@@ -619,7 +665,7 @@ def write_index(state):
             out.append(f'<a href="traces/{commit}/{e(t.name)}">{e(t.stem)}</a>')
         return " · ".join(out)
 
-    head = ""
+    head = jump = ""
     if cur:
         rows = [("Version", f"{cur['version_name']} (build {cur['version_code']})"),
                 ("Commit", cur["commit"] + ("" if cur.get("variant", "clean") == "clean" else f" ({cur['variant']} build)")),
@@ -634,11 +680,41 @@ def write_index(state):
         if cur.get("notes"):
             head += f'<div class="card"><h2>What\'s new</h2>\n{render_notes(cur["notes"])}</div>\n'
     previews = [r for r in releases if r.get("variant") == "preview" and not is_current(r)]
-    if previews:
-        head += '<div class="card"><h2>Previews awaiting approval</h2>\n' + "\n".join(
-            f'<details><summary><a href="{e(r["url"])}">{e(r["version_name"])} · {e(entry_key(r)[:12])}</a> '
-            f'<small>{e(r["published_at"])}</small></summary>{render_notes(r.get("notes") or "")}</details>'
-            for r in previews) + "</div>\n"
+    status = lambda r: (r.get("review") or {}).get("status", "awaiting")
+    canary = next((r for r in previews if status(r) == "awaiting"), None)
+    if canary:
+        rv = canary.get("review") or {}
+        title = " · ".join(x for x in ("Canary", rv.get("rx")) if x)
+        switch = ""
+        if cur and cur is not canary:
+            if canary["version_code"] == cur["version_code"]:
+                switch = (f"Same package and build number ({cur['version_code']}) as stable: install either APK "
+                          "over the other to switch; app data stays.")
+            elif canary["version_code"] > cur["version_code"]:
+                switch = (f"Build {canary['version_code']} is newer than stable ({cur['version_code']}): going "
+                          "back to stable needs an uninstall, which clears app data.")
+            else:
+                switch = (f"Build {canary['version_code']} is older than stable ({cur['version_code']}): "
+                          "Android refuses it over stable without an uninstall.")
+        jump = f'<p class="sub"><a href="#canary">{e(title)} awaiting decision ↓</a></p>\n'
+        head += (f'<div class="card canary" id="canary"><h2>{e(title)} <span class="badge">awaiting decision</span></h2>\n'
+                 f'<a class="dl alt" href="{e(canary["url"])}" download>Download canary'
+                 f'<small>{e(entry_key(canary)[:12])} · {e(canary["published_at"])}</small></a>\n'
+                 f'<p class="note">SHA-256 <code class="i">{e(canary["sha256"])}</code></p>'
+                 + (f'<p class="note">{e(switch)}</p>' if switch else "")
+                 + (f'<h3>Changes</h3>\n{render_notes(canary["notes"])}' if canary.get("notes") else "")
+                 + (f'<h3>Eval</h3>\n{render_notes(rv["eval"])}' if rv.get("eval") else
+                    '<p class="note">No eval posted yet.</p>')
+                 + f'<p class="note">{links(entry_key(canary))}</p></div>\n')
+        head = jump + head
+    rest = [r for r in previews if r is not canary]
+    if rest:
+        head += '<div class="card"><h2>Earlier canaries</h2>\n' + "\n".join(
+            f'<details><summary><a href="{e(r["url"])}">'
+            f'{e(" · ".join(x for x in ((r.get("review") or {}).get("rx"), entry_key(r)[:12]) if x))}</a> '
+            f'<span class="badge {e(status(r))}">{e(status(r))}</span> <small>{e(r["published_at"])}</small></summary>'
+            f'{render_notes(r.get("notes") or "")}{render_notes((r.get("review") or {}).get("eval") or "")}</details>'
+            for r in rest) + "</div>\n"
     history = "\n".join(
         f'<tr><td><a href="{e(r["url"])}">{e(entry_key(r))}</a><br><small>{e(r["version_name"])} · build '
         f'{e(r["version_code"])} · {e(r["published_at"])}</small><br><small>{links(entry_key(r))}</small></td></tr>'
@@ -667,6 +743,10 @@ h1 {{ font-size:1.6rem; margin:0 0 4px; }} h2 {{ font-size:1rem; margin:0 0 8px;
 .dl {{ display:block; text-align:center; text-decoration:none; background:var(--accent); color:var(--accent-fg);
        font-weight:700; font-size:1.2rem; padding:18px 16px; border-radius:14px; }}
 .dl small {{ display:block; font-weight:500; font-size:.85rem; opacity:.85; overflow-wrap:anywhere; }}
+.dl.alt {{ background:transparent; color:var(--accent); border:2px solid var(--accent); font-size:1.05rem; padding:14px 16px; margin:4px 0 8px; }}
+.badge {{ font-size:.75rem; font-weight:600; border:1px solid var(--line); border-radius:999px; padding:1px 8px; color:var(--muted); vertical-align:middle; }}
+.badge.approved {{ color:#1a7f37; border-color:#1a7f37; }} .badge.declined {{ color:#cf222e; border-color:#cf222e; }}
+.card.canary {{ border-color:var(--accent); }} h3 {{ font-size:.95rem; margin:14px 0 4px; }}
 .card {{ background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-top:20px; }}
 table {{ width:100%; border-collapse:collapse; }}
 th {{ text-align:left; color:var(--muted); font-weight:500; padding:6px 12px 6px 0; vertical-align:top; white-space:nowrap; }}
@@ -724,6 +804,10 @@ def main():
     s.add_argument("--symbols", required=True); s.set_defaults(fn=cmd_symbols)
     s = sub.add_parser("trace"); s.add_argument("--state", required=True); s.add_argument("--key", required=True)
     s.add_argument("--file", required=True); s.add_argument("--name"); s.set_defaults(fn=cmd_trace)
+    s = sub.add_parser("review", help="record a canary's RX entry, eval and decision on the page")
+    s.add_argument("--state", required=True); s.add_argument("--key", required=True)
+    s.add_argument("--rx"); s.add_argument("--eval", help="Markdown: measured, suggestions, recommendation")
+    s.add_argument("--status", choices=REVIEW_STATUS); s.set_defaults(fn=cmd_review)
     s = sub.add_parser("index"); s.add_argument("--state", required=True); s.set_defaults(fn=cmd_index)
     a = p.parse_args()
     a.fn(a)

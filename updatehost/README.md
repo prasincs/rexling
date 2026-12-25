@@ -1,7 +1,7 @@
 # updatehost
 
 A self-hosted update channel for one Android app: static files, a small Go server that serves only
-an allowlist of paths read-only (optionally on your tailnet with its own HTTPS name), and a
+an allowlist of paths read-only (standard library only, no third-party modules), and a
 publisher that refuses any APK not signed with the channel's pinned certificate. It also serves the
 build's symbols (R8 mapping, unstripped native libraries by ELF build ID) and symbolized Perfetto
 profiles, so a trace recorded on a device can be named frame by frame without uploading anything
@@ -12,7 +12,7 @@ Nothing here is specific to Rexling; `selfhost/rebuild.sh` is one caller.
 ```
 updatehost/
   publish.py          init | release | symbols | trace | index   (Python 3 stdlib)
-  go.mod, Containerfile   Go module (tailscale.com = rexling-network's) and its build
+  go.mod, Containerfile   Go module (no requirements) and its build
   server/             `updatehost serve`: allowlisted paths, GET/HEAD only, files opened via os.Root
   profile/
     capture.sh        adb + on-device perfetto: record a trace, note the installed APK's SHA-256
@@ -26,7 +26,7 @@ updatehost/
 python3 publish.py init    --state STATE --package com.example.app --cert-sha256 <64 hex> --title Example
 python3 publish.py release --state STATE --apk app-release.apk --release-json release.json [--symbols DIR]
 updatehost serve --dir STATE --listen 127.0.0.1:8088
-updatehost serve --dir STATE --listen "" --tailnet updates   # https://updates.<tailnet>.ts.net/
+tailscale serve --bg --https=443 http://127.0.0.1:8088      # optional: HTTPS on your tailnet, via the host
 ```
 
 `release.json` needs `package`, `version_code`, `version_name` and the full 40-hex `commit`; it may
@@ -43,13 +43,27 @@ carry `sha256` (checked), `commit_date`, `built_at`, `abis`, `min_sdk`, `signing
 
 Changing the pin is deliberate: `init` refuses to overwrite a different one.
 
+### Canary
+
+A `--variant preview` release is the canary: the page shows the newest one awaiting a decision in its
+own card with a separate download, its notes and its eval, and whether it can be installed over
+stable and back (same build number: yes, app data kept). `review` records that on the page:
+
+```sh
+python3 publish.py review --state STATE --key <commit>-preview --rx RX-0001 --eval eval.md
+python3 publish.py review --state STATE --key <commit>-preview --status approved   # or declined
+```
+
+The eval is short Markdown (≤ 32 KB, same subset as notes). The decision is a person's; `review` only
+records it. Decided canaries move to "Earlier canaries". Republishing a preview key drops its review.
+
 ### Server
 
 `updatehost serve` refuses wildcard listen addresses (use loopback or one interface address; inside a
-container, `--any-interface` with the port published on loopback). `--tailnet NAME` joins the tailnet
-through tsnet and serves HTTPS with a Tailscale certificate; the first start prints a login URL, or
-set `TS_AUTHKEY`. The node key lives in `--tailnet-state` (default: the user config dir). The log has
-method, path and status only, no client addresses.
+container, `--any-interface` with the port published on loopback). It speaks plain HTTP; for HTTPS
+on a tailnet, the host's `tailscale serve` terminates TLS with a Tailscale certificate and proxies to
+the loopback port, so the server needs no Tailscale code or node key of its own. The log has method,
+path and status only, no client addresses.
 
 In a container (`--any-interface`), the server listens on every interface of the container's own
 network. With Apple `container` that network is a host-only vmnet: the LAN cannot reach it, but
@@ -58,12 +72,12 @@ binary directly with `--listen 127.0.0.1:PORT` if that matters.
 
 `Containerfile` (context: this directory) runs `go vet` and the tests, then builds static binaries for
 macOS and Linux (`--target bin`) and a scratch image holding only the binary (`--target image`). Go is
-pinned by version and checksum. Rexling's `selfhost/rebuild.sh` refuses to build if updatehost's
-`tailscale.com` differs from rexling-network's.
+pinned by version and checksum. The build, and Rexling's `selfhost/rebuild.sh`, refuse a `go.mod`
+with requirements: the server stays standard library only.
 
 ### Served tree
 
-`<key>` is the full 40-hex commit SHA of a clean build, or `<commit>-dirty` / `<commit>-profileable`
+`<key>` is the full 40-hex commit SHA of a clean build, or `<commit>-dirty` / `-profileable` / `-preview`
 (`release --variant`). A clean key is published once and served `immutable`; a variant key can be
 republished and is served `no-cache`, and never touches the clean release of that commit.
 

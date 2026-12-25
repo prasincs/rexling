@@ -5,6 +5,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import json
 import sys
 from pathlib import Path
 
@@ -130,16 +131,37 @@ def main():
                         (diffs / f"{level}__{name}.txt").write_text(f"diff failed: {e!r}\n")
             (diffs / f"{level}.list").write_text("\n".join(f"{n}: {w}" for n, w in bad) + "\n")
 
+    # The verdict is the signed APK (L5): what a user installs. Lower levels are diagnostics.
+    signed = {r[0]: r[2] for r in rows}.get("L5-signed", "not built")
+    hashes = [sha(d / "signed.apk") if (d / "signed.apk").exists() else None
+              for d in (r1 / "art" / "L5-signed", r2 / "art" / "L5-signed")]
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from apk_content_digest import digest as content_digest
+    contents = [content_digest(d / "signed.apk") if (d / "signed.apk").exists() else None
+                for d in (r1 / "art" / "L5-signed", r2 / "art" / "L5-signed")]
+    verdict = {"signed_apk": "identical" if signed == "identical" else ("not built" if signed == "not built" else "different"),
+               "signed_apk_sha256": hashes, "content_sha256": contents,
+               "content": "identical" if contents[0] and contents[0] == contents[1] else "different",
+               "lowest_differing_level": first_bad, "notes": notes,
+               "levels": [{"level": l, "result": r, "artifacts": c} for l, _, r, c in rows]}
+    (report / "verdict.json").write_text(json.dumps(verdict, indent=2) + "\n")
     with (report / "summary.md").open("w") as f:
         f.write("# Rexling reproducibility check (bottom-up)\n\n")
-        f.write("Two clean builds of one commit; round 2 varies TZ, umask and parallelism and re-downloads every dependency.\n\n")
+        f.write(f"**Signed APK: {verdict['signed_apk']}**"
+                + (f" (`{hashes[0]}`)" if verdict["signed_apk"] == "identical" else "") + "\n\n")
+        f.write(f"APK content without the signature: **{verdict['content']}**"
+                + (f" (`{contents[0]}`, compare with CI or any other build of this commit using "
+                   "`selfhost/scripts/apk_content_digest.py`)" if verdict["content"] == "identical" else "") + "\n\n")
+        f.write("Two clean builds of one commit; round 2 varies TZ, umask, locale and parallelism and re-downloads every dependency.\n\n")
         for note in notes: f.write(f"**{note}**\n\n")
         f.write("| Level | Targets | Result | Artifacts |\n|---|---|---|---|\n")
         for level, desc, result, count in rows:
             f.write(f"| {level} | {desc} | {result} | {count} |\n")
         f.write("\n")
         if first_bad:
-            f.write(f"Lowest differing level: **{first_bad}**. Fix that first; higher levels inherit it. Diffs: `diffs/`.\n")
+            f.write(f"Lowest differing level: **{first_bad}**"
+                    + (" (intermediates only; they do not reach the signed APK)" if verdict["signed_apk"] == "identical" else
+                       ". Fix that first; higher levels inherit it") + ". Diffs: `diffs/`.\n")
         elif not notes:
             f.write("All levels identical.\n")
 

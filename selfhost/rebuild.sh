@@ -23,6 +23,7 @@ STATE="$OUT/channel"   # the updatehost tree the server mounts read-only (update
 NAME=rexling-selfhost
 BUILDER_CPUS=${BUILDER_CPUS:-12}
 BUILDER_MEMORY_GIB=${BUILDER_MEMORY_GIB:-16}
+BUILDER_CACHE_MIB=${BUILDER_CACHE_MIB:-20000}
 
 cd "$ROOT"
 log() { printf '\n==> %s\n' "$*"; }
@@ -106,10 +107,8 @@ sys.stdout.write(m.group(0).strip()+"\n" if m else "")' "${CONTEXT:-$ROOT}/CHANG
   chmod -R a+rX "$STATE"
 }
 
-# updatehost is its own Go module but must use rexling-network's tailscale.com.
-tsver() { grep -Eo '(^|[[:space:]])tailscale\.com v[^[:space:]]+' "$1" | awk '{print $NF}'; }
-a=$(tsver "$ROOT/rexling-network/go.mod"); b=$(tsver "$ROOT/updatehost/go.mod")
-[ -n "$a" ] && [ "$a" = "$b" ] || { echo "error: updatehost uses tailscale.com $b, rexling-network $a" >&2; exit 1; }
+# updatehost is standard library only; tailnet HTTPS comes from the host's `tailscale serve`.
+! grep -q '^require' "$ROOT/updatehost/go.mod" || { echo "error: updatehost/go.mod has requirements; it must stay standard library only" >&2; exit 1; }
 
 # 3-4. Build and restart
 if [ "$RUNTIME" = compose ]; then
@@ -154,7 +153,19 @@ print(c.get("cpus",0), c.get("memoryInBytes",0)//1073741824)' 2>/dev/null || ech
   # total more than ~4.4 KB with a context this size. Send only what signing needs: the keystore
   # and a minimal alias/password file, written to a private temp dir and removed on exit.
   SECRETS=$(mktemp -d); chmod 700 "$SECRETS"
-  SNAP=$(mktemp -d); trap 'rm -rf "$SECRETS" "$SNAP"' EXIT INT TERM
+  SNAP=$(mktemp -d)
+  prune_builder() {
+    [ "${BUILDER_CACHE_MIB:-20000}" -gt 0 ] 2>/dev/null || return 0
+    container exec buildkit buildctl prune --keep-storage "$BUILDER_CACHE_MIB" >/dev/null 2>&1 || true
+  }
+  cleanup() {
+    trap - EXIT INT TERM
+    rm -rf "$SECRETS" "$SNAP"
+    prune_builder
+  }
+  trap cleanup EXIT
+  trap 'cleanup; exit 130' INT
+  trap 'cleanup; exit 143' TERM
   ( umask 077; for k in KEY_ALIAS KEYSTORE_PASSWORD KEY_PASSWORD; do printf '%s=%s\n' "$k" "$(env_get $k)"; done ) > "$SECRETS/signing.env"
   # Apple container 1.5 sends the Dockerfile and the secrets in one request and drops the build
   # ("Stream unexpectedly closed") above roughly 14 KB together (11.2 KB + 2.8 KB worked, 12.8 KB +
@@ -248,6 +259,9 @@ log "ready"
 echo "Download page: $BASE/"
 echo "APK:           $BASE/$apk"
 echo "SHA-256:       $sha"
+# Same digest CI publishes for releases: equal for any build of this commit with the same app id,
+# whatever key signed it (selfhost/scripts/apk_content_digest.py, verify-release.sh).
+echo "Content:       $(python3 "$ROOT/selfhost/scripts/apk_content_digest.py" "$OUT/$apk") (no signature; app id $APP_ID)"
 echo "Signing cert:  $(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["signing_cert_sha256"])' "$OUT/latest.json")"
 if [ "$BIND_ADDR" = 127.0.0.1 ]; then
   echo "Phone access:  tailscale serve --bg --https=443 http://127.0.0.1:$HOST_PORT   (then https://<this-host>.<tailnet>.ts.net/)"

@@ -117,14 +117,18 @@ EOF
 
 round() { # N
   n=$1; d=$R/round$n
-  mkdir -p "$d/home/.android"
-  cp "$R/debug.keystore" "$d/home/.android/debug.keystore"
+  # Both rounds build with the same HOME and cache paths, as two real builds would; the caches
+  # are wiped between rounds so every dependency is downloaded and every object rebuilt again.
+  # (Per-round paths ended up in debug info and so in lld's build ID.)
+  w=$R/work
+  rm -rf "$w"; mkdir -p "$d" "$w/home/.android"
+  cp "$R/debug.keystore" "$w/home/.android/debug.keystore"
   clean_tree
   (
-    export HOME=$d/home GRADLE_USER_HOME=$d/gradle
-    export GOMODCACHE=$d/go/mod GOCACHE=$d/go/build ZIG_GLOBAL_CACHE_DIR=$d/zig
+    export HOME=$w/home GRADLE_USER_HOME=$w/gradle
+    export GOMODCACHE=$w/go/mod GOCACHE=$w/go/build ZIG_GLOBAL_CACHE_DIR=$w/zig
     # Cargo's registry lives under CARGO_HOME; keep the toolchain proxies on PATH from /opt/cargo.
-    export CARGO_HOME=$d/cargo
+    export CARGO_HOME=$w/cargo
     if [ "$n" = 1 ]; then
       umask 022; export TZ=UTC LC_ALL=C.UTF-8; workers=""
     else

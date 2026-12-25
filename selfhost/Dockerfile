@@ -87,7 +87,7 @@ RUN set -eu; curl -fsSL --retry 3 -o /tmp/clt.zip "$CMDLINE_TOOLS_URL"; \
     mkdir -p "$ANDROID_HOME/cmdline-tools"; unzip -q /tmp/clt.zip -d /tmp/clt; \
     mv /tmp/clt/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"; rm -rf /tmp/clt /tmp/clt.zip; \
     yes | sdkmanager --licenses >/dev/null; \
-    sdkmanager --install "$ANDROID_PLATFORM" "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION" >/dev/null; \
+    sdkmanager --install "$ANDROID_PLATFORM" "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION" "platform-tools" >/dev/null; \
     sdkmanager --list_installed; \
     "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version | head -n 1; \
     zipalign 2>&1 | head -n 1 || true
@@ -170,6 +170,12 @@ RUN echo "repro run ${REPRO_NONCE}" && sh /src/selfhost/scripts/repro-check.sh
 
 FROM scratch AS repro-report
 COPY --from=repro /repro/report/ /
+
+############################################################################################
+# Pre-signed build artifacts + metrics (`--target unsigned --output type=local,...`); no secrets.
+FROM scratch AS unsigned
+COPY --from=builder /out/unsigned/ /
+COPY --from=builder /out/symbols/ /symbols/
 
 ############################################################################################
 # R8 mapping and unstripped native libraries for the build (`--target symbols --output type=local,...`); not part of any image.

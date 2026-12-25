@@ -1,15 +1,14 @@
 // updatehost serves a channel directory written by publish.py: read-only, GET/HEAD only, and only
 // the allowlisted paths in routes.go.
 //
-//	updatehost serve --dir STATE [--listen 127.0.0.1:8088] [--tailnet NAME [--tailnet-state DIR]]
+//	updatehost serve --dir STATE [--listen 127.0.0.1:8088]
 //	updatehost version
 //
 // --listen refuses wildcard addresses (0.0.0.0, ::): use loopback or one specific interface
 // address. Inside a container, whose own address is not known in advance, --any-interface allows
-// a wildcard; publish the container port on loopback only (rebuild.sh: -p 127.0.0.1:8088:8080). --tailnet also joins your tailnet as NAME through tsnet and serves HTTPS at
-// https://NAME.<tailnet>.ts.net/ with a certificate from Tailscale (the tailnet needs HTTPS
-// enabled). The first start prints a login URL, or set TS_AUTHKEY. Pass --listen "" to serve
-// only on the tailnet.
+// a wildcard; publish the container port on loopback only (rebuild.sh: -p 127.0.0.1:8088:8080).
+// For HTTPS on a tailnet, put the host's Tailscale in front of the loopback port:
+// `tailscale serve --bg --https=443 http://127.0.0.1:8088`. Standard library only.
 package main
 
 import (
@@ -22,13 +21,10 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"regexp"
 	"runtime/debug"
 	"syscall"
 	"time"
-
-	"tailscale.com/tsnet"
 )
 
 func main() {
@@ -49,7 +45,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: updatehost serve --dir STATE [--listen ADDR] [--tailnet NAME [--tailnet-state DIR]] | updatehost version")
+	fmt.Fprintln(os.Stderr, "usage: updatehost serve --dir STATE [--listen ADDR] [--any-interface] | updatehost version")
 	os.Exit(2)
 }
 
@@ -58,13 +54,7 @@ func version() string {
 	if !ok {
 		return "updatehost (unknown)"
 	}
-	v := "updatehost " + info.Main.Version
-	for _, d := range info.Deps {
-		if d.Path == "tailscale.com" {
-			v += " tailscale.com@" + d.Version
-		}
-	}
-	return v + " " + info.GoVersion
+	return "updatehost " + info.Main.Version + " " + info.GoVersion
 }
 
 // checkListen accepts only a literal IP address (or "localhost") that is not a wildcard, so the
@@ -114,9 +104,8 @@ func (redactWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// interactive reports whether stderr is a terminal. Addresses, the tailnet name and tsnet's
-// login URL are shown only there: under a container runtime, compose or launchd, stderr is the
-// same stream as the access log.
+// interactive reports whether stderr is a terminal. The listen address is shown only there: under
+// a container runtime, compose or launchd, stderr is the same stream as the access log.
 func interactive() bool {
 	fi, err := os.Stderr.Stat()
 	return err == nil && fi.Mode()&os.ModeCharDevice != 0
@@ -142,20 +131,14 @@ func newServer(h http.Handler) *http.Server {
 func serve(args []string) error {
 	fl := flag.NewFlagSet("serve", flag.ExitOnError)
 	dir := fl.String("dir", "", "channel directory written by publish.py (required)")
-	listen := fl.String("listen", "127.0.0.1:8088", `address to listen on ("" for tailnet only)`)
-	tailnet := fl.String("tailnet", "", "also serve HTTPS on the tailnet as this machine name")
-	stateDefault := ""
-	if d, err := os.UserConfigDir(); err == nil {
-		stateDefault = filepath.Join(d, "updatehost", "tsnet")
-	}
+	listen := fl.String("listen", "127.0.0.1:8088", "address to listen on")
 	anyInterface := fl.Bool("any-interface", false, "allow a wildcard --listen (inside a container only)")
-	tsState := fl.String("tailnet-state", stateDefault, "tsnet state directory (node key; keep private)")
 	fl.Parse(args)
 	if *dir == "" {
 		return errors.New("--dir is required")
 	}
-	if *listen == "" && *tailnet == "" {
-		return errors.New("nothing to serve on: give --listen and/or --tailnet")
+	if *listen == "" {
+		return errors.New("--listen is required")
 	}
 	h, err := newHandler(*dir)
 	if err != nil {
@@ -163,61 +146,26 @@ func serve(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	errc := make(chan error, 2)
-	var servers []*http.Server
-
-	if *listen != "" {
-		if err := checkListen(*listen); err != nil && !*anyInterface {
-			return err
-		}
-		ln, err := net.Listen("tcp", *listen)
-		if err != nil {
-			return err
-		}
-		if tcp, ok := ln.Addr().(*net.TCPAddr); ok && tcp.IP.IsUnspecified() && !*anyInterface {
-			ln.Close()
-			return fmt.Errorf("--listen %q bound every interface; refusing", *listen)
-		}
-		s := newServer(h)
-		servers = append(servers, s)
-		where := "an interface address"
-		if tcp, ok := ln.Addr().(*net.TCPAddr); ok && tcp.IP.IsLoopback() {
-			where = "loopback"
-		}
-		say("listening on %s", *listen)
-		log.Printf("serving %s on %s", *dir, where)
-		go func() { errc <- s.Serve(ln) }()
+	errc := make(chan error, 1)
+	if err := checkListen(*listen); err != nil && !*anyInterface {
+		return err
 	}
-
-	if *tailnet != "" {
-		if err := os.MkdirAll(*tsState, 0o700); err != nil {
-			return err
-		}
-		// tsnet's user messages (the first-run login URL, state changes) go to stderr only; the
-		// access log never carries tailnet names or addresses.
-		ts := &tsnet.Server{Hostname: *tailnet, Dir: *tsState, Logf: func(string, ...any) {},
-			UserLogf: func(format string, args ...any) { say("tailscale: "+format, args...) }}
-		if !interactive() && os.Getenv("TS_AUTHKEY") == "" {
-			log.Printf("tailnet: not a terminal, so no login URL will be shown; set TS_AUTHKEY for the first start")
-		}
-		defer ts.Close()
-		if _, err := ts.Up(ctx); err != nil {
-			return fmt.Errorf("tailnet: %w", err)
-		}
-		ln, err := ts.ListenTLS("tcp", ":443")
-		if err != nil {
-			return fmt.Errorf("tailnet: %w", err)
-		}
-		s := newServer(h)
-		servers = append(servers, s)
-		if domains := ts.CertDomains(); len(domains) > 0 {
-			say("serving on https://%s/", domains[0])
-		} else {
-			say("serving on the tailnet as %s (enable HTTPS in the tailnet for a certificate)", *tailnet)
-		}
-		log.Printf("serving %s on the tailnet", *dir)
-		go func() { errc <- s.Serve(ln) }()
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
 	}
+	if tcp, ok := ln.Addr().(*net.TCPAddr); ok && tcp.IP.IsUnspecified() && !*anyInterface {
+		ln.Close()
+		return fmt.Errorf("--listen %q bound every interface; refusing", *listen)
+	}
+	s := newServer(h)
+	where := "an interface address"
+	if tcp, ok := ln.Addr().(*net.TCPAddr); ok && tcp.IP.IsLoopback() {
+		where = "loopback"
+	}
+	say("listening on %s", *listen)
+	log.Printf("serving %s on %s", *dir, where)
+	go func() { errc <- s.Serve(ln) }()
 
 	select {
 	case <-ctx.Done():
@@ -228,8 +176,5 @@ func serve(args []string) error {
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	for _, s := range servers {
-		s.Shutdown(shutdown)
-	}
-	return nil
+	return s.Shutdown(shutdown)
 }

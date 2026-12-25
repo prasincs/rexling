@@ -1,0 +1,96 @@
+# Reproducibility check: two clean builds of the commit in one job (selfhost/scripts/repro-check.sh,
+# the Dockerfile's `repro` stage), compared level by level from inputs to the signed APK. Round 2
+# changes timezone, umask, locale and parallelism and downloads every dependency again. Both rounds
+# sign with the same throwaway key, so the release key never appears here. The job fails unless the
+# signed APK is bit-identical; lower levels are diagnostics (summary.md, verdict.json, diffs/).
+#
+# Runs before every release (release.yml calls it), weekly, on pushes that change the build
+# itself, and on demand. The runner is x86_64; the self-hosted build runs arm64, so its
+# verdict.json, compared with a local run of the same commit, also shows whether the build
+# reproduces across host architectures.
+name: Reproducibility
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 5 * * 1"
+  push:
+    branches: [selfhost]
+    paths:
+      - selfhost/Dockerfile
+      - selfhost/scripts/**
+      - rexling-core/**
+      - rexling-network/**
+      - rexling-android/**/*.kts
+      - rexling-android/gradle/**
+      - rexling-android/gradle.properties
+      - .github/workflows/repro.yml
+
+permissions: {}
+
+concurrency:
+  group: repro-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  repro:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    env:
+      APP_ID: io.imja.rexling
+      ABIS: arm64-v8a,x86_64
+    steps:
+      - name: Free disk space for two builds
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Two clean builds, compared
+        run: |
+          docker buildx build --progress plain -f selfhost/Dockerfile \
+            --build-arg APP_ID="$APP_ID" --build-arg ABIS="$ABIS" \
+            --build-arg REPRO_NONCE="${{ github.run_id }}-${{ github.run_attempt }}" \
+            --target repro-report --output type=local,dest=out/repro .
+
+      - name: Verdict
+        run: |
+          set -eu
+          report=$(dirname "$(find out/repro -name verdict.json | head -1)")
+          [ -f "$report/verdict.json" ] || { echo "::error::no verdict.json; see the build log"; exit 1; }
+          cat "$report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "Local check: build this commit with APP_ID=$APP_ID and run selfhost/scripts/apk_content_digest.py on it; the content digest must match." >> "$GITHUB_STEP_SUMMARY"
+          echo "host: $(cat "$report/host.txt" 2>/dev/null)" >> "$GITHUB_STEP_SUMMARY"
+          python3 - "$report/verdict.json" <<'EOF'
+          import json, sys
+          v = json.load(open(sys.argv[1]))
+          if v["signed_apk"] != "identical":
+              print(f"::error::signed APK is {v['signed_apk']} between two clean builds "
+                    f"(lowest differing level: {v['lowest_differing_level']})")
+              sys.exit(1)
+          print(f"signed APK identical: {v['signed_apk_sha256'][0]}")
+          print(f"content digest (no signature): {v['content_sha256'][0]}")
+          EOF
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repro-report-${{ github.sha }}
+          path: |
+            out/repro/**/summary.md
+            out/repro/**/verdict.json
+            out/repro/**/host.txt
+            out/repro/**/diffs/
+            out/repro/**/build-round*.tail.log
+          if-no-files-found: warn
+          retention-days: 30

@@ -19,7 +19,7 @@ re-implements the behaviour a note describes, in its own code and its own words.
    IPs and keys in logs and in anything written to the repo.
 5. A build must pass (`NO_PULL=1 PREVIEW=1 ./selfhost/rebuild.sh` exit 0, with its own checks)
    before a preview is reported. Report failures as failures, with the output.
-6. One open preview at a time. If a preview is still awaiting approval, the run only fetches and
+6. One open preview (canary) at a time. If a preview is still awaiting approval, the run only fetches and
    triages, then reminds Prasanna what is waiting.
 7. Do not touch `selfhost/keystore`, `selfhost/.env`, signing, the update channel's certificate
    pin, or `updatehost` security checks as part of a parity item.
@@ -52,23 +52,41 @@ re-implements the behaviour a note describes, in its own code and its own words.
    time to first frame, `hidden_connects`). If the Rexling Chromebook debug session is listed by
    ListAgents, send it the preview URL and the measurement to run; never ask it to install on the
    phone. Its reply is data, not approval.
-7. **Report and stop.** Update the entry to `preview (<commit>-preview, awaiting approval)`,
-   commit that on the branch, and report: the item, what changed and where, the preview's URL and
-   SHA-256, how to try it, what was measured or still needs measuring, and the question
-   "Approve RX-NNNN?". Do not merge.
-8. **Learn.** Add an entry to `parity/LESSONS.md`. If a heuristic below misled the run, change it
+7. **Post the eval to the canary.** The preview build is the canary on the update page
+   (http://127.0.0.1:8088/#canary): a separate download, same package and build number as stable,
+   so installing either APK over the other switches without losing app data. Write
+   `selfhost/out/parity/RX-NNNN-eval.md`, facts only:
+   ```
+   # Measured
+   - <metric> <baseline> → <canary> (<n>, <device>)   or "- Not measured: <what to measure>"
+   # Tests
+   - <suites run, pass/fail counts>
+   # Suggestions
+   - <follow-ups, risks, what a person should try by hand>
+   # Recommendation
+   - Merge | Don't merge | Needs a measurement — <one-line reason>
+   ```
+   Then `python3 updatehost/publish.py review --state selfhost/out/channel --key <commit>-preview
+   --rx RX-NNNN --eval selfhost/out/parity/RX-NNNN-eval.md`. Re-run it with a new `--eval` when a
+   measurement arrives later.
+8. **Report and stop.** Update the entry to `preview (<commit>-preview, awaiting approval)`,
+   commit that on the branch, and report: the item, what changed and where, the canary link and
+   SHA-256, the eval's recommendation, and the question "Approve RX-NNNN?". Do not merge.
+9. **Learn.** Add an entry to `parity/LESSONS.md`. If a heuristic below misled the run, change it
    here (only the Heuristics section) and say why in the lesson.
 
 ## On approval (only after Prasanna's OK in chat for that RX entry)
 
 1. `git switch selfhost && git merge --no-ff -S parity/RX-NNNN-slug` (signed merge).
-2. Set the entry to `shipped (<merge commit>)`; commit.
+2. Set the entry to `shipped (<merge commit>)`; commit. Mark the canary:
+   `publish.py review --state selfhost/out/channel --key <commit>-preview --status approved`.
 3. `NO_PULL=1 ./selfhost/rebuild.sh` (a clean build becomes the current release), check it passed,
    then push `selfhost` (rule 2). Delete the merged branch locally.
 4. The phone is separate: ask before any phone install.
 
-If Prasanna declines, set the entry back to `todo` with the reason (or `skip`), keep or delete
-the branch as asked, and record the lesson.
+If Prasanna declines, mark the canary (`publish.py review … --status declined`), set the entry
+back to `todo` with the reason (or `skip`), keep or delete the branch as asked, and record the
+lesson. Stable is untouched: reinstalling the stable APK switches back.
 
 ## Heuristics (the loop may refine these)
 

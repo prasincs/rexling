@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Daily: publish the newest CI release to the local release channel (selfhost/scripts/fetch-release.sh).
+     Install: sed "s#__ROOT__#$HOME/rexling#g" selfhost/launchd/io.imja.rexling.fetch-release.plist > ~/Library/LaunchAgents/io.imja.rexling.fetch-release.plist
+              launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.imja.rexling.fetch-release.plist
+     Run now: launchctl kickstart gui/$(id -u)/io.imja.rexling.fetch-release -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>io.imja.rexling.fetch-release</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/sh</string><string>__ROOT__/selfhost/scripts/fetch-release.sh</string></array>
+  <key>StartCalendarInterval</key><dict><key>Hour</key><integer>7</integer><key>Minute</key><integer>20</integer></dict>
+  <key>StandardOutPath</key><string>__ROOT__/selfhost/out/fetch-release.log</string>
+  <key>StandardErrorPath</key><string>__ROOT__/selfhost/out/fetch-release.log</string>
+  <key>ProcessType</key><string>Background</string>
+</dict>
+</plist>

@@ -1,0 +1,43 @@
+# Tiny local signer image: JDK 25 + Android build-tools (zipalign, apksigner) + cmdline-tools
+# (apkanalyzer for verify_apk.py) + Python 3. No NDK, Rust, Go, Zig, or Gradle.
+#
+# Built once on the Mac so the release keystore never leaves the machine.
+ARG BUILDER_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM --platform=$BUILDPLATFORM ${BUILDER_IMAGE}
+ARG BUILDARCH
+
+ARG JDK_VERSION=25.0.5.1_2
+ARG JDK_SHA256_AMD64=760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0
+ARG JDK_SHA256_ARM64=c37879e0d08eeb1baa69fcbb7758cd455b7b1c0ceab1e2a136ccb1713c530984
+ARG CMDLINE_TOOLS_URL=https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip
+ARG CMDLINE_TOOLS_SHA256=0877a1d048fe4a24efe2eff536ca4223f7adeb58648bb81909d33c446918cfa8
+ARG ANDROID_BUILD_TOOLS=36.0.0
+
+ENV JAVA_HOME=/opt/jdk \
+    ANDROID_HOME=/opt/android-sdk \
+    BUILD_TOOLS=/opt/android-sdk/build-tools/${ANDROID_BUILD_TOOLS} \
+    PATH=/opt/jdk/bin:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/build-tools/${ANDROID_BUILD_TOOLS}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    LANG=C.UTF-8
+
+RUN set -eu; \
+    if [ "$BUILDARCH" = arm64 ]; then dpkg --add-architecture amd64; amd64="libc6:amd64 libgcc-s1:amd64 libstdc++6:amd64 zlib1g:amd64"; else amd64=; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl python3 unzip $amd64; \
+    rm -rf /var/lib/apt/lists/*
+
+RUN set -eu; case "$BUILDARCH" in \
+      amd64) a=x64; sum=$JDK_SHA256_AMD64;; arm64) a=aarch64; sum=$JDK_SHA256_ARM64;; *) echo "unsupported $BUILDARCH"; exit 1;; esac; \
+    v=$JDK_VERSION; tag="jdk-$(echo "$v" | sed 's/_/%2B/')"; \
+    curl -fsSL --retry 3 -o /tmp/jdk.tgz \
+      "https://github.com/adoptium/temurin25-binaries/releases/download/$tag/OpenJDK25U-jdk_${a}_linux_hotspot_$v.tar.gz"; \
+    echo "$sum  /tmp/jdk.tgz" | sha256sum -c -; \
+    mkdir -p /opt/jdk; tar -xzf /tmp/jdk.tgz -C /opt/jdk --strip-components=1; rm /tmp/jdk.tgz
+
+RUN set -eu; curl -fsSL --retry 3 -o /tmp/clt.zip "$CMDLINE_TOOLS_URL"; \
+    echo "$CMDLINE_TOOLS_SHA256  /tmp/clt.zip" | sha256sum -c -; \
+    mkdir -p "$ANDROID_HOME/cmdline-tools"; unzip -q /tmp/clt.zip -d /tmp/clt; \
+    mv /tmp/clt/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"; rm -rf /tmp/clt /tmp/clt.zip; \
+    yes | sdkmanager --licenses >/dev/null; \
+    sdkmanager --install "build-tools;$ANDROID_BUILD_TOOLS" >/dev/null
+
+WORKDIR /work
