@@ -252,6 +252,7 @@ internal fun MultiPaneLayout(
                 .clip(shape).background(Color(palette.background))
                 .drawWithContent {
                     drawContent()
+                    if(active) PaneSwitchTrace.border(pane.id)
                     if(dropPosition!=null) {
                         val preview=dropPosition.preview(size)
                         val edge=1.5.dp.toPx()
@@ -310,6 +311,7 @@ internal fun MultiPaneLayout(
                         view.textSp=fontSize
                         view.setTerminalPaddingDp(12,8,if(floating) 8 else bottomPaddingDp)
                         view.interactive=live
+                        view.selectable=active
                         view.onFocusTap=focusPane
                         view.keepAwakeMode=if(live) keepAwake else KeepScreenAwake.SYSTEM
                         view.keyboardSuggestions=programs[pane.id]?.kind!=ProgramKind.NEOVIM

@@ -104,7 +104,15 @@ impl PendingCall {
 struct WaitingCall {
     method: String,
     sender: oneshot::Sender<Result<Value>>,
+    sent: std::time::Instant,
+    sent_ms: u64,
+    /// A Perfetto slice is open for this request (only while a trace records).
+    traced: bool,
 }
+
+/// Round trips kept for diagnostics: (method, milliseconds from send to the reply being read).
+/// Method names are protocol constants; no payloads, hosts or IDs are kept.
+const RPC_TIMINGS: usize = 64;
 
 pub struct Control {
     ws: Ws,
@@ -113,6 +121,7 @@ pub struct Control {
     next_id: u64,
     pending: BTreeMap<String, WaitingCall>,
     pub events: VecDeque<Value>,
+    pub rpc_timings: VecDeque<(String, u32, u64)>,
     last_seq: u64,
     trace: Trace,
 }
@@ -179,6 +188,7 @@ impl Control {
             welcome,
             next_id: 1,
             pending: BTreeMap::new(),
+            rpc_timings: VecDeque::new(),
             events: VecDeque::new(),
             last_seq: 0,
             trace,
@@ -224,6 +234,14 @@ impl Control {
                     .as_str()
                     .context("response has no request ID")?;
                 let waiting = self.pending.remove(id).context("unexpected response ID")?;
+                if waiting.traced {
+                    crate::systrace::end_rpc(&waiting.method, id.parse().unwrap_or(0));
+                }
+                if self.rpc_timings.len() >= RPC_TIMINGS {
+                    self.rpc_timings.pop_front();
+                }
+                let ms = waiting.sent.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                self.rpc_timings.push_back((waiting.method.clone(), ms, waiting.sent_ms));
                 let result = if let Some(error) = message.get("error").filter(|e| !e.is_null()) {
                     Err(RpcError {
                         method: waiting.method,
@@ -272,6 +290,9 @@ impl Control {
             WaitingCall {
                 method: method.into(),
                 sender,
+                sent: std::time::Instant::now(),
+                sent_ms: crate::systrace::monotonic_ms(),
+                traced: crate::systrace::begin_rpc(method, self.next_id - 1),
             },
         );
         if let Err(error) =
@@ -282,7 +303,7 @@ impl Control {
                     result.context("WebSocket request send failed; outcome is unknown")
                 })
         {
-            self.pending.remove(&id);
+            self.end_unanswered(&id);
             return Err(error);
         }
         Ok(PendingCall {
@@ -311,8 +332,16 @@ impl Control {
                 }
             }
         };
-        self.pending.remove(&id);
+        self.end_unanswered(&id);
         result
+    }
+    /// Forgets a request that got no reply, closing its trace slice.
+    fn end_unanswered(&mut self, id: &str) {
+        if let Some(waiting) = self.pending.remove(id)
+            && waiting.traced
+        {
+            crate::systrace::end_rpc(&waiting.method, id.parse().unwrap_or(0));
+        }
     }
     pub async fn attach(&mut self, session: &str) -> Result<Value> {
         self.call("session.attach", json!({"session_id":session}))

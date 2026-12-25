@@ -25,7 +25,8 @@ internal class RexConnection(application: Application, private val scope: Corout
         private set
     var paneFrames by mutableStateOf<Map<String,TerminalScreen>>(emptyMap())
         private set
-    private val clipboard=application.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    // Looked up on first use: the binder lookup can stall the main thread at startup (252 ms seen on ChromeOS).
+    private val clipboard by lazy {application.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager}
     var hasSemanticPrompts by mutableStateOf(false)
         private set
     private val clipboardDelivery=TerminalClipboardDelivery {text->clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Terminal",text))}
@@ -113,6 +114,7 @@ internal class RexConnection(application: Application, private val scope: Corout
                 displayedTarget=frame.target;displayedToken=frame.token
                 if(boundTarget==frame.target) boundView?.get()?.let {view->if(view.isAttachedToWindow) view.presentFrame(frame.screen,frame.token)}
                 mutableTerminal.value=frame.screen
+                PaneSwitchTrace.frame(state.value.selectedBlock)
                 mutableDisplayLayout.value=TerminalDisplayLayout(frame.target,true,frame.screen.columns,frame.screen.rows,frame.screen.scroll.below>0)
             } finally {android.os.Trace.endSection()}
             LatencyProbe.presented(true)
@@ -296,12 +298,15 @@ internal class RexConnection(application: Application, private val scope: Corout
                                 if(old.controlled!=next.controlled || old.selectedBlock!=next.selectedBlock || old.phase!=next.phase) cancelKeyRepeats()
                                 if(!next.controlled || old.selectedBlock!=next.selectedBlock) resetModifiers()
                                 publishActivityState(next)
+                                if(!navigationRequest.pending) PaneSwitchTrace.confirmed(next.selectedBlock)
+                                PaneSwitchTrace.rpc(this@RexConnection,next.rpc,next.switchMarks)
                                 queueDisplay(next,received)
                                 hasSemanticPrompts=next.screen?.hasSemanticPrompt==true
                                 hasScreen=next.screen!=null
                                 screenDimensions=next.screen?.let {it.columns to it.rows}
 
                                 openPreferredTerminal();rememberCurrentTerminal();claimActivePane()
+                                flushQueuedInput()
                             }
                         } catch (error: Exception) {
                             withContext(Dispatchers.Main.immediate) {
@@ -443,6 +448,7 @@ internal class RexConnection(application: Application, private val scope: Corout
         restoreWorkspace=false
         workspace.remember(current.selectedSession,current.windows,id)
         if(grid!=null) lastSize=grid
+        PaneSwitchTrace.select(this@RexConnection,id,navigationRequest.id.toLong())
         command("block", "id" to id, "navigationId" to navigationRequest.id,"keepTiled" to keepTiled,
             "restoreMinimized" to restoreMinimized)
     }
@@ -635,8 +641,34 @@ internal class RexConnection(application: Application, private val scope: Corout
         resetModifiers()
         try {view.flushComposingText()} finally {controlModifier=control;altModifier=alt;shiftState=shift}
     }
+    /** Keys typed while a pane switch is in flight, for the pane being switched to. */
+    private data class QueuedInput(val block: String,val text: String,val at: Long)
+    private val queuedInput=ArrayDeque<QueuedInput>()
+    private fun flushQueuedInput() {
+        if(queuedInput.isEmpty()) return
+        val current=state.value
+        val now=System.nanoTime()
+        // A switch that went elsewhere, or input older than 2 s, is dropped rather than typed late.
+        queuedInput.removeAll {it.block!=current.selectedBlock && it.block!=navigationRequest.block || now-it.at>2_000_000_000L}
+        if(navigationRequest.pending || !current.controlled || current.creating || !visible) return
+        while(queuedInput.isNotEmpty()) {
+            val item=queuedInput.removeFirst()
+            command("input","text" to item.text,"session" to current.selectedSession,"block" to current.selectedBlock,
+                "navigationId" to current.navigationId,"connectionEpoch" to current.connectionEpoch)
+        }
+    }
     fun type(text: String) {
         val started=System.nanoTime()
+        val switchingTo=navigationRequest.block
+        if (visible && !state.value.creating && text.isNotEmpty() && navigationRequest.pending && navigationRequest.session==null && switchingTo!=null) {
+            // Within a pane switch: keep the keys for the new pane instead of dropping them.
+            if(queuedInput.size<256) {
+                flushImeComposition()
+                queuedInput.addLast(QueuedInput(switchingTo,TerminalInput.modified(text,controlModifier,altModifier,shiftModifier),started))
+                controlModifier=false;altModifier=false;shiftState=shiftState.consume();keyboardRequest=""
+            }
+            return
+        }
         if (!visible || !state.value.controlled || state.value.creating || navigationRequest.pending || text.isEmpty()) return
         boundView?.get()?.keyboardPan?.followCursor()
         flushImeComposition()

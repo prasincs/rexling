@@ -47,6 +47,11 @@ data class ProgramResumeStatus(val state: String,val program: String,val reason:
 
 data class UndoTerminalClose(val serial: Long,val tab: Boolean)
 
+/** A control round trip; [sent] is on the monotonic clock (SystemClock.uptimeMillis). */
+data class RpcTiming(val serial: Long,val method: String,val ms: Int,val sent: Long=0)
+/** Engine milestones of pane switch [navigation], each on the monotonic clock. */
+data class SwitchMarks(val navigation: Long=0,val marks: List<Pair<String,Long>> = emptyList())
+
 data class AppState(
     val terminalProgress: Map<String,TerminalProgress> = emptyMap(),
     val programs: Map<String, ProgramIdentity> = emptyMap(),
@@ -66,6 +71,9 @@ data class AppState(
     val dialFailures: Int = 0, val networkOnline: Boolean = true,
     /** The last successful connect's timing in ms: control, total, dial, upgrade, opens (metrics only). */
     val lastConnect: Map<String, Long> = emptyMap(),
+    /** Recent control round trips from core (diagnostics only): serial, method, milliseconds. */
+    internal val rpc: List<RpcTiming> = emptyList(),
+    internal val switchMarks: SwitchMarks = SwitchMarks(),
     val supportsProgramResume: Boolean=false,val programResume: ProgramResumeStatus?=null,
     val supportsUndoClose: Boolean=false,val undoClose: UndoTerminalClose?=null,
     val sessions: List<SessionItem> = emptyList(), val windows: List<WindowItem> = emptyList(),
@@ -103,6 +111,8 @@ data class AppState(
                 clipboardWrite=root.optJSONObject("clipboard")?.let {TerminalClipboardWrite(it.optLong("serial"),it.optString("text"),it.optString("block"),it.optLong("connection"),it.optLong("navigation"),it.optBoolean("local"))},
                 endpoint = root.optString("endpoint"), identity = root.optString("identity"),
                 errorSource = root.optString("errorSource"), errorKind = root.optString("errorKind"), dialFailures = root.optInt("dialFailures"), lastConnect = root.optJSONObject("lastConnect")?.let {o-> o.keys().asSequence().associateWith {o.optLong(it)}}.orEmpty(), networkOnline = root.optBoolean("networkOnline", true),
+                rpc=root.optJSONArray("rpc")?.let {a->(0 until a.length()).mapNotNull {i->a.optJSONObject(i)?.let {RpcTiming(it.optLong("n"),it.optString("m"),it.optInt("ms"),it.optLong("s"))}}}.orEmpty(),
+                switchMarks=root.optJSONObject("switchMarks")?.let {s->SwitchMarks(s.optLong("nav"),s.optJSONArray("marks")?.let {a->(0 until a.length()).mapNotNull {i->a.optJSONObject(i)?.let {it.optString("p") to it.optLong("t")}}}.orEmpty())} ?: SwitchMarks(),
                 serverVersion=root.optString("serverVersion"),
                 error = root.optString("error"), notice = root.optString("notice"),
                 supportsProgramResume=root.optBoolean("supportsProgramResume"),

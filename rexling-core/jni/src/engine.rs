@@ -419,6 +419,11 @@ struct Actor {
     error_kind: &'static str,
     // Failed dials since the last successful connect (metrics: failures inside one reconnect).
     dial_failures: u32,
+    /// Recent control round trips, numbered, for the app's pane-switch diagnostics.
+    rpc_log: VecDeque<Value>,
+    rpc_serial: u64,
+    /// Milestones of the latest pane switch on the monotonic clock (diagnostics; RexPane).
+    switch_marks: Vec<(&'static str,u64)>,
     // Timing of the connect in flight / the last successful one (metrics).
     dial_started: Option<tokio::time::Instant>,
     control_ms: u64,
@@ -507,6 +512,9 @@ impl Actor {
             error_source: "",
             error_kind: "",
             dial_failures: 0,
+            rpc_log: VecDeque::new(),
+            rpc_serial: 0,
+            switch_marks: Vec::new(),
             dial_started: None,
             control_ms: 0,
             last_connect: Value::Null,
@@ -588,6 +596,15 @@ impl Actor {
             // Metrics fields, set separately: one more key in the macro above exceeds its recursion limit.
             state["dialFailures"]=json!(self.dial_failures);state["networkOnline"]=json!(self.network_online);
             state["lastConnect"]=self.last_connect.clone();
+            if let Some(control)=self.control.as_mut() {
+                for (method,ms,sent) in control.rpc_timings.drain(..) {
+                    self.rpc_serial+=1;
+                    if self.rpc_log.len()>=32 {self.rpc_log.pop_front();}
+                    self.rpc_log.push_back(json!({"n":self.rpc_serial,"m":method,"ms":ms,"s":sent}));
+                }
+            }
+            state["rpc"]=json!(self.rpc_log);
+            state["switchMarks"]=json!({"nav":self.navigation_id,"marks":self.switch_marks.iter().map(|(p,t)|json!({"p":p,"t":t})).collect::<Vec<_>>()});
             shared.json=state.to_string();
             shared
                 .pending_previews
@@ -1827,6 +1844,7 @@ impl Actor {
             }
             "block" => {
                 self.navigation_id = value["navigationId"].as_u64().unwrap_or(0);
+                self.switch_marks.clear();self.mark("cmd");
                 let block = value["id"]
                     .as_str()
                     .context("block ID required")?
@@ -2183,14 +2201,36 @@ impl Actor {
             return Ok(());
         }
         self.open_block_stream(block.clone(), keep_tiled).await?;
+        self.mark("stream");
+        // A pane handed over from the split-view mirrors already has a live screen: show and
+        // acknowledge the switch now, before the view and focus round trips (each one an RTT to
+        // the server, ~150 ms to a distant peer).
+        if self.render_now() {
+            if self.owned_blocks.contains(&block) && self.visible && !self.paused {self.controlled=true;}
+            self.mark("early-render");
+            self.publish();
+        } else {self.mark("no-early-render");}
         self.refresh_view().await?;
+        self.mark("view");
         if self.controlled && self.selected_block == block {
             // Returning to an owned pane skips take_selected, so restore its keyboard focus here.
             self.focus_selected().await?;
+            self.mark("focus");
         }
         Ok(())
     }
+    fn mark(&mut self,phase:&'static str) {
+        if self.switch_marks.len()<16 {self.switch_marks.push((phase,rex_core::systrace::monotonic_ms()));}
+    }
 
+    /// Renders the selected pane's screen immediately when its replica is already live.
+    fn render_now(&mut self) -> bool {
+        let Some(replica)=self.replica.as_mut().filter(|r|r.ready()) else {return false};
+        match replica.terminal().and_then(|t|if t.render_ready()? {t.frame().map(Some)} else {Ok(None)}) {
+            Ok(Some(frame))=>{self.screen=Some(Arc::new(frame));true}
+            _=>false,
+        }
+    }
     async fn open_block_stream(&mut self, block: String, keep_tiled: bool) -> Result<()> {
         let minimized = minimized_pane(&self.windows, &self.selected_block).is_some();
         let window=pane_window(&self.windows,&self.selected_block);
@@ -2292,7 +2332,12 @@ impl Actor {
     }
     async fn take_selected(&mut self) -> Result<()> {
         ensure!(!self.selected_block.is_empty(),"Choose a terminal first");
+        self.mark("take");
         self.control.as_mut().context("not connected")?.call("session.own_block",json!({"session_id":self.selected_session,"block_ids":[self.selected_block],"mode":"take"})).await?;
+        // Owned now: let typing start without waiting for the view round trip that follows.
+        self.owned_blocks.insert(self.selected_block.clone());
+        self.mark("owned");
+        self.controlled=true;self.publish();
         self.refresh_view().await?;
         self.focus_selected().await
     }
@@ -2301,7 +2346,9 @@ impl Actor {
         self.apply_theme().await?;
         // A focus notification makes programs re-query even if set_theme was
         // deduplicated because the canonical terminal already had these colors.
-        self.control.as_mut().context("not connected")?.call("block.event",json!({"session_id":self.selected_session,"block_id":self.selected_block,
+        // Sent without waiting for the reply: input that follows travels behind it on the same
+        // ordered connection, so the reply would only delay the first keys by an RTT.
+        let _=self.control.as_mut().context("not connected")?.start_call("block.event",json!({"session_id":self.selected_session,"block_id":self.selected_block,
             "event":{"type":"focus","payload":{"action":"in"}}})).await?;
         self.notice="You control this terminal".into();self.publish();Ok(())
     }

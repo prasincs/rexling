@@ -398,7 +398,10 @@ impl Mirror {
     }
 
     pub fn due(&self) -> Option<Instant> {
-        let now = Instant::now();
+        self.due_at(Instant::now())
+    }
+
+    fn due_at(&self, now: Instant) -> Option<Instant> {
         // Keep consuming streams and applying terminal updates at their usual pace.
         let interval = if self.obscured {
             OBSCURED_FRAME_INTERVAL
@@ -427,7 +430,7 @@ impl Mirror {
 
     pub fn frames(&mut self) -> Vec<(String, Arc<Frame>)> {
         let now = Instant::now();
-        if self.due().is_none_or(|at| at > now) {
+        if self.due_at(now).is_none_or(|at| at > now) {
             return Vec::new();
         }
         self.drawn_at = Some(now);

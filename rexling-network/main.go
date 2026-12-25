@@ -231,7 +231,7 @@ func dialNetwork(ctx context.Context, builtIn bool, address string) (net.Conn, e
 		if err != nil {
 			return nil, err
 		}
-		warmPeer(ctx, server, address)
+		warmPeer(ctx, server, address, true)
 		return server.Dial(ctx, "tcp", address)
 	}
 	return (&net.Dialer{KeepAlive: 20 * time.Second}).DialContext(ctx, "tcp", address)
@@ -505,15 +505,24 @@ func dialProbe(ctx context.Context, endpoint string, options probeOptions) (net.
 // warmed holds the peers already pinged since the node started or the app woke.
 var warmed = struct {
 	sync.Mutex
-	peers map[netip.Addr]bool
-}{peers: map[netip.Addr]bool{}}
+	peers  map[netip.Addr]*warmth
+	routes bool
+}{peers: map[netip.Addr]*warmth{}}
+
+// warmth is one peer's warm-up: its disco ping (answered closes when a pong arrives) and whether
+// a dial has already been held for it.
+type warmth struct {
+	answered chan struct{}
+	pinging  bool
+	held     bool
+}
 
 // warmPeer disco-pings a peer before the first dial to it. On a cold start (or after sleep) the
 // first WireGuard handshake can go out through a DERP region that is still connecting and be
 // lost; WireGuard then waits 5 s before retrying. The ping connects the peer's DERP region and
 // starts path discovery first, so the dial's handshake has a route. Bounded; failures are ignored
 // and the dial proceeds as before.
-func warmPeer(ctx context.Context, server *tsnet.Server, address string) {
+func warmPeer(ctx context.Context, server *tsnet.Server, address string, hold bool) {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return
@@ -544,36 +553,61 @@ func warmPeer(ctx context.Context, server *tsnet.Server, address string) {
 			return
 		}
 	}
-	// Once per peer per start or wake, answered or not: later dials (redials, pane data) go
-	// straight through.
+	// One ping per peer per start or wake, and one held dial, answered or not: later dials
+	// (redials, pane data) go straight through. A background warm-up (hold false) starts the ping
+	// but leaves the hold to the first real dial, which then waits on that same ping.
 	warmed.Lock()
-	done := warmed.peers[ip]
-	warmed.peers[ip] = true
-	warmed.Unlock()
-	if done {
-		return
+	w := warmed.peers[ip]
+	if w == nil {
+		w = &warmth{answered: make(chan struct{})}
+		warmed.peers[ip] = w
 	}
+	holdNow := hold && !w.held
+	if holdNow {
+		w.held = true
+	}
+	// Ping unless a ping is under way or answered. A background ping that went unanswered (the
+	// relay was still connecting) is retried by the first real dial.
+	start := !w.pinging && !isClosed(w.answered) && (holdNow || !hold && !w.held)
+	if start {
+		w.pinging = true
+	}
+	warmed.Unlock()
 	// Ping in the background and hold the dial only briefly: what helps is the peer's DERP
 	// region connecting or a direct path appearing (both within a few hundred ms), not the pong,
 	// which may never come (disco to a peer can go unanswered while WireGuard over DERP works).
-	answered := make(chan struct{})
-	go func() {
-		for attempt := 0; attempt < 2; attempt++ {
-			ping, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-			result, err := local.Ping(ping, ip, tailcfg.PingDisco)
-			cancel()
-			if err == nil && result != nil && result.Err == "" {
-				close(answered)
-				return
+	if start {
+		go func() {
+			defer func() { warmed.Lock(); w.pinging = false; warmed.Unlock() }()
+			for attempt := 0; attempt < 2; attempt++ {
+				ping, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+				result, err := local.Ping(ping, ip, tailcfg.PingDisco)
+				cancel()
+				if err == nil && result != nil && result.Err == "" {
+					close(w.answered)
+					return
+				}
 			}
-		}
-	}()
-	hold := time.NewTimer(warmHold)
-	defer hold.Stop()
+		}()
+	}
+	if !holdNow {
+		return
+	}
+	timer := time.NewTimer(warmHold)
+	defer timer.Stop()
 	select {
-	case <-answered:
-	case <-hold.C:
+	case <-w.answered:
+	case <-timer.C:
 	case <-ctx.Done():
+	}
+}
+
+func isClosed(c chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -582,8 +616,41 @@ const warmHold = 500 * time.Millisecond
 
 func forgetWarmPeers() {
 	warmed.Lock()
-	warmed.peers = map[netip.Addr]bool{}
+	warmed.peers = map[netip.Addr]*warmth{}
+	warmed.routes = false
 	warmed.Unlock()
+}
+
+// warmRoutes disco-pings, in the background, every server routed over the built-in node, once
+// per start or wake, as soon as the node is Running. Without it only the first server dialed is
+// warm: switching to a pane on another server sent its first handshake down a cold path
+// (733 ms on a Chromebook). Nothing waits on these pings.
+func warmRoutes(server *tsnet.Server) {
+	warmed.Lock()
+	done := warmed.routes
+	warmed.routes = true
+	warmed.Unlock()
+	if done {
+		return
+	}
+	state.Lock()
+	config := state.config
+	state.Unlock()
+	for endpoint := range config.Routes {
+		if !config.builtInFor(endpoint) {
+			continue
+		}
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		address := serverAddress(u)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			warmPeer(ctx, server, address, false)
+		}()
+	}
 }
 
 // nudgeTailscale makes a running built-in node re-check the network (netmon event) and, with a
@@ -640,6 +707,9 @@ func status() map[string]any {
 			value["error"] = err.Error()
 		} else {
 			value["tailscale"] = current
+			if current.BackendState == "Running" {
+				warmRoutes(server)
+			}
 		}
 	}
 	return value
