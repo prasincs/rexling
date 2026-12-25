@@ -1,9 +1,43 @@
-# <img src="rexling-android/app/src/main/res/drawable-nodpi/rexlink_dinosaur.png" alt="Rexling app icon" width="40" height="40" align="absmiddle"> Rexling
+# <img src="rexling-android/app/src/main/res/drawable-nodpi/rexlink_dinosaur.png" alt="Rexling app icon" width="40" height="40" align="absmiddle"> Rexling, prasincs fork
+
+An Android client for [Superlogical Rex](https://www.superlogical.com/rex), forked from
+[shulhi/rexling](https://github.com/shulhi/rexling). This fork adds Chromebook keyboard and mouse
+support, faster connections and pane switching, on-device diagnostics, and release builds you can
+reproduce and verify yourself. Releases use the app id `io.imja.rexling`, so they install beside
+upstream Rexling rather than replacing it.
+
+<img src="docs/images/fork-hero.png" alt="Rexling, prasincs fork: keyboard and mouse input, faster reconnects, reproducible APK, pinned self-hosted updates" width="720">
+
+## What this fork adds
+
+- **Desktop terminal behavior on a Chromebook.** Ctrl and Alt shortcuts from hardware keyboards,
+  modified Enter keys sent as real key events, Ctrl+Space as NUL, Ctrl+Shift+C and Ctrl+Shift+V.
+  ChromeOS clipboard history (Launcher+V) pastes the item you pick.
+- **Mouse and touchpad.** Drag to select, double click for a word, triple click for a line,
+  Shift+click to extend, right click for Copy/Paste. Shift+drag selects in tmux or vim with mouse
+  mode on. Touchpad and trackball scrolling move through scrollback.
+- **Split panes.** A click focuses a pane when the button goes down. The pane shows its live
+  mirror right away, without waiting for Rex. Keys typed during a switch go to the new pane.
+- **Faster connections.** Cold first dial over built-in Tailscale: 5.5 s → under 0.4 s.
+  Reconnects fire at their backoff deadline. Startup work moved off the main thread
+  (Chromebook cold start to first frame: 353–444 ms → 289–298 ms).
+- **Reproducible, verifiable releases.** One containerized build with pinned, checksummed
+  toolchains. Two clean builds of a commit give a bit-identical signed APK, and CI blocks any
+  release where they differ. Each release publishes a content digest that excludes the
+  signature, so you can rebuild a tag and compare.
+- **Self-hosted updates.** A small Go update server, and a publisher that accepts only APKs
+  signed with one pinned certificate and refuses rollbacks. Canary builds come with release notes
+  and test results.
+- **Profiling and diagnostics on the device.** Every build publishes symbols for Perfetto. Each
+  request to Rex appears as a `Rexling.rpc.<method>` trace slice. Metrics store only durations,
+  enums and counts, and nothing is uploaded.
+
+Full list, with measurements: [FORK.md](FORK.md). Changes by date: [CHANGELOG.md](CHANGELOG.md).
 
 ## Overview
 
 Rexling is an unofficial native Android client for Superlogical Rex.
-Access your terminal sessions from your phone or tablet, with touch controls
+Access your terminal sessions from your phone, tablet or Chromebook, with touch controls
 for everyday shell work, Neovim, Codex and Claude.
 
 | Light theme | Dark theme |
@@ -18,8 +52,10 @@ or SSH.
 
 ### Install an APK
 
-Download an APK from [GitHub Releases](https://github.com/shulhi/rexling/releases),
-open it on your phone, and allow installation when Android asks. Open Rexling
+Download an APK from this fork's [GitHub Releases](https://github.com/prasincs/rexling/releases)
+(tags `fork-*`), open it on your device, and allow installation when Android asks. Each release
+includes a SHA-256 checksum, a build provenance attestation and a content digest
+([verify a release](selfhost/README.md)). Open Rexling
 and enter your Rex server’s private HTTPS URL or `ssh://user@host`. On Android 17+, allow local
 network access when prompted.
 
@@ -29,16 +65,19 @@ Install Android Studio, the Android SDK/NDK, Rust, Go, Python and curl. Exact ve
 and setup instructions are in [BUILDING.md](BUILDING.md).
 
 ```sh
-git clone https://github.com/shulhi/rexling.git
+git clone https://github.com/prasincs/rexling.git
 cd rexling
 ./rexling-android/scripts/gradle.sh :app:shareRelease
 ```
+
+To build the same container image that produces this fork's releases, and publish the APK to a
+local update page, use `./selfhost/rebuild.sh` ([selfhost/README.md](selfhost/README.md)).
 
 The build downloads the pinned native dependencies and produces an APK and
 SHA-256 checksum in `rexling-android/dist/`. Open `rexling-android/` in Android
 Studio to work on the app.
 
-## Features
+## Features (from upstream)
 
 - **Connection options** — SSH with encrypted key storage or keyless Tailscale SSH,
   optional built-in Tailscale and custom Headscale control servers. [Connection setup](docs/connections.md)
@@ -77,7 +116,9 @@ See the [Android guide](rexling-android/README.md) for more details.
 
 ## Project status and license
 
-Rexling is an independent, unofficial client maintained on a **best-effort basis**.
+Rexling is an independent, unofficial client maintained on a **best-effort basis**. This fork
+is maintained separately from [shulhi/rexling](https://github.com/shulhi/rexling); report
+problems with fork-only features here, not upstream.
 Compatibility with future Rex versions and ongoing support are not guaranteed.
 The app is provided **AS IS**, under the terms of the license.
 
