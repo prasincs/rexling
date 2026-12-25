@@ -41,9 +41,27 @@ Rexling is an unofficial native Android client for Superlogical Rex.
 Access your terminal sessions from your phone, tablet or Chromebook, with touch controls
 for everyday shell work, Neovim, Codex and Claude.
 
+### Fold cover display
+
+| Light · Keyboard open | Dark · Keyboard closed |
+| :---: | :---: |
+| <img src="docs/images/rexlink-android.png" alt="Codex in Rexling on the Fold cover display in light theme with the keyboard open" width="340"> | <img src="docs/images/rexlink-android-dark.png" alt="Codex in Rexling on the Fold cover display in dark theme with the keyboard closed" width="340"> |
+
+### Unfolded portrait
+
+The expanded sidebar shows sessions and tabs alongside the terminal.
+
 | Light theme | Dark theme |
 | :---: | :---: |
-| <img src="docs/images/rexlink-android.png" alt="Rexling in light theme" width="340"> | <img src="docs/images/rexlink-android-dark.png" alt="Rexling in dark theme" width="340"> |
+| <img src="docs/images/rexlink-android-unfolded-portrait-light.png" alt="Codex and the expanded sidebar on the unfolded Fold in portrait and light theme" width="340"> | <img src="docs/images/rexlink-android-unfolded-portrait-dark.png" alt="Codex and the expanded sidebar on the unfolded Fold in portrait and dark theme" width="340"> |
+
+### Unfolded landscape
+
+Three tiled panes with the sidebar collapsed to the icon rail.
+
+| Light theme | Dark theme |
+| :---: | :---: |
+| <img src="docs/images/rexlink-android-unfolded-landscape-light.png" alt="Three terminal panes on the unfolded Fold in landscape and light theme" width="420"> | <img src="docs/images/rexlink-android-unfolded-landscape-dark.png" alt="Three terminal panes on the unfolded Fold in landscape and dark theme" width="420"> |
 
 ## Installation and build
 

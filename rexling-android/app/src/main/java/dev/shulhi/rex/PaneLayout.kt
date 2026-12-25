@@ -47,6 +47,41 @@ data class PanePlacement(val id: String,val x: Float,val y: Float,val width: Flo
     }
 }
 
+internal enum class PaneMoveDirection(val label: String,val icon: ChromeIcon,val horizontal: Boolean,val towardStart: Boolean) {
+    LEFT("Move pane left",ChromeIcon.LEFT,true,true),
+    RIGHT("Move pane right",ChromeIcon.RIGHT,true,false),
+    UP("Move pane up",ChromeIcon.UP,false,true),
+    DOWN("Move pane down",ChromeIcon.DOWN,false,false),
+}
+
+internal fun WindowItem.paneMoveTargets(id: String): Map<PaneMoveDirection,String> {
+    if(zoomed.isNotBlank()) return emptyMap()
+    val paneIds=blocks.map {it.id}.toSet()
+    val tiled=layout.filter {!it.floating && !it.minimized && it.id in paneIds}
+    val source=tiled.firstOrNull {it.id==id} ?: return emptyMap()
+    val tolerance=1e-4f
+    return buildMap {
+        for(direction in PaneMoveDirection.entries) {
+            val horizontal=direction.horizontal
+            fun start(pane: PanePlacement)=if(horizontal) pane.x else pane.y
+            fun end(pane: PanePlacement)=start(pane)+if(horizontal) pane.width else pane.height
+            fun crossStart(pane: PanePlacement)=if(horizontal) pane.y else pane.x
+            fun crossSize(pane: PanePlacement)=if(horizontal) pane.height else pane.width
+            fun overlap(pane: PanePlacement)=minOf(crossStart(source)+crossSize(source),crossStart(pane)+crossSize(pane))-
+                maxOf(crossStart(source),crossStart(pane))
+            fun center(pane: PanePlacement)=crossStart(pane)+crossSize(pane)/2f
+            val edge=if(direction.towardStart) start(source) else end(source)
+            // In an uneven split, a side can touch several panes. Prefer the one sharing the most edge.
+            val target=tiled.asSequence().filter {pane->
+                val oppositeEdge=if(direction.towardStart) end(pane) else start(pane)
+                pane.id!=id && kotlin.math.abs(edge-oppositeEdge)<=tolerance && overlap(pane)>tolerance
+            }.minWithOrNull(compareByDescending<PanePlacement> {overlap(it)}
+                .thenBy {kotlin.math.abs(center(source)-center(it))}.thenBy {crossStart(it)})
+            if(target!=null) put(direction,target.id)
+        }
+    }
+}
+
 /**
  * A border between tiled panes that can be dragged: [horizontal] splits are side by side (a vertical
  * border), others stacked. [ratio] is the share of the split's rect ([x], [y], [width], [height], in

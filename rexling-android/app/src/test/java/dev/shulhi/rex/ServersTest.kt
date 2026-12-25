@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ServersTest {
+    @Test fun addressQrCodesUseTheSameNormalizationAsManualSetup() {
+        assertEquals("https://studio.tail1234.ts.net",scannedServerAddress("  HTTPS://Studio.tail1234.ts.net:443/\n"))
+        assertEquals("http://192.0.2.10:7297",scannedServerAddress("http://192.0.2.10:7297"))
+        assertEquals("https://[fd7a:115c:a1e0::1]:7297",scannedServerAddress("https://[fd7a:115c:a1e0::1]:7297/"))
+    }
+
+    @Test fun addressQrCodesRejectTokensAndOtherPayloads() {
+        for(payload in listOf(
+            "rex://pair?token=example", "ssh://user@server", "https://user@server",
+            "https://server/pair", "https://server/?token=example", "https://server/#fragment",
+            "http://server:65536", "https://host with spaces", "WIFI:T:WPA;S:home;;",
+        )) assertNull(payload,scannedServerAddress(payload))
+    }
+
     @Test fun sshURLsKeepUserAndOptionalSocketWithoutAllowingPasswords() {
         assertEquals("ssh://alice@host:2222/tmp/rex%20socket",ServerProfile.normalizeEndpoint("ssh://alice@HOST:2222/tmp/rex%20socket"))
         assertEquals("ssh://alice@host",ServerProfile.normalizeEndpoint("ssh://alice@host"))

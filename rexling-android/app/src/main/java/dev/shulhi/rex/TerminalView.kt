@@ -11,6 +11,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.text.InputType
 import android.view.ActionMode
 import android.view.Menu
@@ -18,6 +20,7 @@ import android.view.MenuItem
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import androidx.core.view.doOnNextLayout
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.VelocityTracker
@@ -31,9 +34,10 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.max
 
-internal enum class TerminalLinkAction { OPEN, COPY_ADDRESS, SHARE }
+internal enum class TerminalLinkAction { OPEN, FORWARD, COPY_ADDRESS, SHARE }
 
 class TerminalView(context: Context) : View(context) {
+    private val cursorThickness: Float get() = max(1f, resources.displayMetrics.density * 1.5f)
     private var cursorLit=true
     private fun cursorCanBlink(): Boolean = screen?.let {it.cursorBlinking && it.cursorX!=null && it.cursorY!=null && it.scroll.below==0L}==true && interactive && isAttachedToWindow && isShown && hasWindowFocus()
     private val cursorTick=object: Runnable {
@@ -62,14 +66,55 @@ class TerminalView(context: Context) : View(context) {
     internal var selectable = false
         set(value) {if(field!=value) {field=value;if(!value && !interactive) clearSelection()}}
     private val canSelect: Boolean get()=interactive || selectable
+    private enum class SelectionTouchMode { NONE, HANDLE, SCROLL_OR_CLEAR, SCROLLING }
     private var selection: TerminalSelection?=null
     private var selectionMode: ActionMode?=null
     private var selectionLink: TerminalLink?=null
+    private var selectionLinkLine=0L
     private var selectionInputTarget: String?=null
     private var selectionTouch=false
+    private var selectionTouchMode=SelectionTouchMode.NONE
     private var moveSelectionAnchor=false
+    private var selectionDragX=0f
+    private var selectionDragY=0f
+    private var selectionPressX=0f
+    private var selectionPressY=0f
+    private var selectionScrollTarget: Long?=null
+    private var selectionScrollPixels=0f
+    private var selectionWheelDirection=0
+    private var selectionWheelUntil=0L
+    private var selectionAutoScrollLastMs=0L
+    private var selectionAutoScrollAccumulator=0f
+    private var selectionAutoScrolling=false
+    private val visibleSelectionRect=android.graphics.Rect()
+    private val selectionAutoScrollTick=object: Runnable {
+        override fun run() {
+            val current=selection
+            if(!selectionAutoScrolling || current==null || selectionTouchMode!=SelectionTouchMode.HANDLE) {
+                stopSelectionAutoScroll();return
+            }
+            val (direction,depth)=selectionEdgeScroll(selectionDragY)
+            if(direction==0 || !canScrollSelection(direction)) {
+                stopSelectionAutoScroll();return
+            }
+            val now=android.os.SystemClock.uptimeMillis()
+            val dt=(now-selectionAutoScrollLastMs).coerceIn(1L,100L)
+            selectionAutoScrollLastMs=now
+            val appScroll=usesSelectionWheel(current.frame)
+            val rate=if(appScroll) 4f+depth.coerceIn(0f,3f)*4f else 6f+depth.coerceIn(0f,3f)*14f
+            selectionAutoScrollAccumulator+=direction*rate*dt/1000f
+            val maxStep=if(appScroll) 1 else maxOf(1,current.frame.rows/3)
+            val step=selectionAutoScrollAccumulator.toInt().coerceIn(-maxStep,maxStep)
+            if(step!=0) {
+                selectionAutoScrollAccumulator-=step
+                scrollSelection(step)
+            }
+            postOnAnimation(this)
+        }
+    }
     private var pressedLink: TerminalLink?=null
     internal var onOpenLink: (String)->Unit={openWebLink(it)}
+    internal var onForwardLink: ((ForwardLink)->Unit)?=null
     internal var onShareLink: (String)->Unit={shareWebLink(it)}
     private var pressX=0f
     private var pressY=0f
@@ -85,6 +130,8 @@ class TerminalView(context: Context) : View(context) {
     private var startX=0f
     private var startY=0f
     private var dragging=false
+    private var draggingApplicationHorizontally = false
+    private var horizontalWheelSteps = 0
     private var scrolling=false
     private var lastScrollY=0f
     private var scrollPixels=0f
@@ -95,10 +142,29 @@ class TerminalView(context: Context) : View(context) {
     internal var onImage: (Uri,()->Unit)->Boolean = {_,release->release();false}
     internal var onPaste: ()->Boolean = {false}
     var onInput: (String) -> Unit = {}
+    internal var onImeSubmit: (() -> Unit)? = null
     internal var onInputConnectionReady: ()->Unit = {}
     var onScroll: (Int) -> Unit = {}
+    internal var onHorizontalWheel: ((Int, Int, Int, Int, Int) -> Unit)? = null
+    internal var reservePaneSwipeEdges = false
     var onWheel: (Int,Int,Int,Int,Int) -> Unit = {lines,_,_,_,_->onScroll(lines)}
     internal var keyboardPan: TerminalImePanState?=null
+    private data class ResizePreview(val frame: TerminalScreen,val top: Int,val until: Long)
+    private var resizePreview: ResizePreview?=null
+    internal var keyboardViewportFitted=false
+        set(value) {
+            if(field==value) return
+            field=value
+            val previous=screen
+            val previewTimeout=350L
+            resizePreview=if(controlled && height>0 && selection==null && previous!=null &&
+                previous.images.isEmpty() && previous.hasText()) {
+                ResizePreview(previous,keyboardPan?.headerBottomPx ?: 0,android.os.SystemClock.uptimeMillis()+previewTimeout)
+            } else null
+            if(resizePreview!=null) postInvalidateDelayed(previewTimeout)
+        }
+    internal var preferTranscriptScroll=false
+    private var dragViewportFromHeader=false
     var onActivate: (Boolean) -> Unit = {}
     var onMouseClick: (Int,Int,Int,Int) -> Unit = {_,_,_,_->}
     internal var onSemanticCopy: ((TerminalScreen,Int,Int,Boolean)->Boolean)?=null
@@ -124,21 +190,48 @@ class TerminalView(context: Context) : View(context) {
     internal val keyboardFocus: TerminalKeyboardFocus? get() {
         val frame=screen ?: return null
         if(frame.scroll.below>0) return null
-        val row=inputCursorRow(frame)?.takeIf {it in 0 until frame.rows} ?: return null
+        val cursor=inputCursorRow(frame)?.takeIf {it in 0 until frame.rows}
+        if(cursor==null && !frame.alternateScreen && !frame.applicationScroll) return null
         val lastText=frame.lines.indexOfLast {cells->cells.any {cell->cell.width>0 && cell.text.any {it!='\u0000' && !it.isWhitespace()}}}
+        // Some menus leave a hidden input anchor well below their rendered content.
+        val parked=frame.cursorY==null && cursor!=null && lastText>=0 && cursor>lastText+1 &&
+            !frame.isSemanticInputRow(cursor) && frame.lines[cursor].none {it.x==frame.cursorAnchorX && it.attributes and 8!=0}
+        val row=if(parked) lastText else cursor ?: lastText.takeIf {it>=0} ?: return null
         val bottom=insetTop+(row+1)*cellHeight+insetBottom
         return TerminalKeyboardFocus(insetTop+row*cellHeight,bottom,
-            max(bottom,insetTop+(lastText+1)*cellHeight+insetBottom))
+            max(bottom,insetTop+(lastText+1)*cellHeight+insetBottom),fullScreen=frame.alternateScreen)
     }
     private fun reportCursorViewport() {onKeyboardFocus?.invoke(keyboardFocus)}
     private var frameTraceToken: String?=null
     internal fun presentFrame(value: TerminalScreen?,token: String?=null) {setScreen(value,true);frameTraceToken=token}
     private fun setScreen(value: TerminalScreen?,onDisplayFrame: Boolean) {
         if(currentScreen===value) return
+        if(value==null) resizePreview=null
         if(value!=null && value!=currentScreen) awake.activity()
         val resetCursor=currentScreen?.let {it.cursorX!=value?.cursorX || it.cursorY!=value?.cursorY || it.cursorStyle!=value?.cursorStyle || it.cursorBlinking!=value?.cursorBlinking || it.scroll.below!=value?.scroll?.below} ?: true
         val columns=currentScreen?.columns;val rows=currentScreen?.rows;currentScreen=value;frameTraceToken=null
-        if(columns!=value?.columns || rows!=value?.rows) {scrollMotion.reset();configureRendering()}
+        if(columns!=value?.columns || rows!=value?.rows) scrollMotion.reset()
+        val activeSelection=selection
+        if(activeSelection!=null && value!=null) {
+            var updated=false
+            if(selectionScrollTarget!=null && activeSelection.updateFrame(value)) {
+                val target=selectionScrollTarget
+                if(target!=null && (value.scroll.offset==target ||
+                    (target<value.scroll.offset && value.scroll.offset==0L) ||
+                    (target>value.scroll.offset && value.scroll.offset>=value.scroll.available))) {
+                    selectionScrollTarget=null
+                }
+                updated=true
+            } else if(selectionWheelDirection!=0 && android.os.SystemClock.uptimeMillis()<=selectionWheelUntil &&
+                activeSelection.updateApplicationFrame(value,selectionWheelDirection)) {
+                updated=true
+            }
+            if(updated) {
+                if(selectionTouchMode==SelectionTouchMode.HANDLE) updateSelectionAt(selectionDragX,selectionDragY)
+                else updateSelectionLink()
+                selectionMode?.invalidateContentRect()
+            }
+        }
         reportCursorViewport()
         if(resetCursor) refreshCursorBlink()
         if(onDisplayFrame) invalidate() else postInvalidateOnAnimation()
@@ -160,6 +253,8 @@ class TerminalView(context: Context) : View(context) {
         }
     var textSp: Float = 10f
         set(value) { if (field != value) { field = value; metrics(); invalidate() } }
+    internal var typography=TerminalTypography()
+        set(value) { if(field!=value) {field=value;metrics();invalidate()} }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val backgroundPaint = Paint() // Cell fills must meet without antialiased seams.
     private val textColors = TerminalTextColors()
@@ -192,14 +287,14 @@ class TerminalView(context: Context) : View(context) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Int,String>,Float>?)=size>4096
     }
     internal var recordedRowCount=0;private set
-    private fun clearRows() {recordedOffset=null;recordedApplicationLines=null;recorded.forEach {it?.recording?.release()};recorded=arrayOfNulls(0);rowGeometry=""}
+    private fun clearRows() {
+        recordedOffset=null;recordedApplicationLines=null;applicationHeaderRows=emptyList()
+        recorded.forEach {it?.recording?.release()};recorded=arrayOfNulls(0);rowGeometry=""
+    }
     private fun advance(text: String,style: Int): Float=advances.getOrPut(style to text){paint.measureText(text)}
     private var cellWidth = 1f
     private var cellHeight = 1f
     private var baseline = 0f
-    private var desiredCellWidth=1f
-    private var desiredCellHeight=1f
-    private var desiredTextSize=1f
     private var dimensions = 0 to 0
     private var composing = ""
     private var imeEditable: android.text.Editable?=null
@@ -209,16 +304,43 @@ class TerminalView(context: Context) : View(context) {
     private var insetHorizontal = 0f
     private var insetTop = 0f
     private var insetBottom = 0f
+    private var headerGutter=0
+    private var applicationHeaderRows: List<List<TerminalCell>> = emptyList()
+    private var applicationHeaderVisible=false
+    internal var onApplicationHeaderScrollback: ((Boolean)->Unit)?=null
+    internal var drawUnderHeader=false
+        set(value) {
+            if(field==value) return
+            field=value
+            if(!value) applicationHeaderRows=emptyList()
+            invalidate()
+        }
+    private var headerLayoutPending=false
+    internal var scrollbackBottomExtension = 0f
+        set(value) {if(field!=value) {field=value;invalidate()}}
     private val contentWidth: Float get() = (width - insetHorizontal * 2).coerceAtLeast(1f)
     private val contentHeight: Float get() = (height - insetTop - insetBottom).coerceAtLeast(1f)
-    fun setTerminalPaddingDp(horizontal: Int, top: Int, bottom: Int) {
+    fun setTerminalPaddingDp(horizontal: Int, top: Int, bottom: Int,headerGutter: Int=0) {
         val density = resources.displayMetrics.density
         val h = (horizontal * density).roundToInt().toFloat()
-        val t = (top * density).roundToInt().toFloat()
+        val t = (top * density).roundToInt().toFloat()+headerGutter
         val b = (bottom * density).roundToInt().toFloat()
+        if(this.headerGutter!=headerGutter) {
+            this.headerGutter=headerGutter
+            if(!headerLayoutPending) {
+                headerLayoutPending=true
+                // Padding and view height change together. Report only the final grid.
+                doOnNextLayout {
+                    headerLayoutPending=false
+                    reportDimensions()
+                    reportCursorViewport()
+                }
+            }
+            requestLayout()
+        }
         if (h == insetHorizontal && t == insetTop && b == insetBottom) return
         insetHorizontal = h; insetTop = t; insetBottom = b
-        configureRendering();clearRows();reportDimensions();reportCursorViewport(); invalidate()
+        clearRows();reportDimensions();reportCursorViewport(); invalidate()
     }
     private val paneGesture = PaneGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat(), 48f * resources.displayMetrics.density)
 
@@ -229,29 +351,23 @@ class TerminalView(context: Context) : View(context) {
     }
     private fun metrics() {
         clearRows();advances.clear()
-        val grid = fonts.configure(paint, textSp)
-        desiredCellWidth=grid.cellWidth;desiredCellHeight=grid.cellHeight;desiredTextSize=paint.textSize
-        configureRendering();reportDimensions();reportCursorViewport()
-    }
-    private fun configureRendering() {
-        // Keep the user's font fixed. Reflow comes from the canonical PTY resize.
-        val fitted=desiredCellWidth
-        val size=desiredTextSize
-        if(cellWidth==fitted && paint.textSize==size) return
-        cellWidth=fitted;paint.textSize=size;paint.typeface=fonts.regular;paint.textScaleX=1f
-        paint.textScaleX=fitted/paint.measureText("M").coerceAtLeast(.01f)
-        val metrics=paint.fontMetrics;cellHeight=ceil(metrics.descent-metrics.ascent).coerceAtLeast(1f);baseline=-metrics.ascent
-        clearRows();advances.clear()
+        val grid=fonts.configure(paint,textSp,typography)
+        cellWidth=grid.cellWidth
+        cellHeight=grid.cellHeight
+        baseline=grid.baseline
+        reportDimensions();reportCursorViewport()
     }
     private fun reportDimensions(force: Boolean=false) {
-        // Resize uses the requested font grid, never the temporary read-only fit.
-        val next = max(1, floor(contentWidth / desiredCellWidth).toInt()) to max(1, floor(contentHeight / desiredCellHeight).toInt())
+        if(headerLayoutPending) return
+        // Both drawing and PTY resize use the font's grid.
+        val next = max(1, floor(contentWidth / cellWidth).toInt()) to max(1, floor(contentHeight / cellHeight).toInt())
         if (width > 0 && height > 0 && (force || next != dimensions)) { dimensions = next; onDimensions(next.first, next.second) }
     }
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {scrollMotion.reset();clearSelection();configureRendering();reportDimensions();reportCursorViewport()}
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {scrollMotion.reset();clearSelection();reportDimensions();reportCursorViewport()}
     override fun onDraw(canvas: Canvas) {
         val frame = selection?.frame ?: screen ?: return
         val drawStart=System.nanoTime()
+        if(drawResizePreview(canvas,frame)) return
         val saved = canvas.save()
         canvas.clipRect(0, 0, width, height)
         canvas.drawColor(palette.background)
@@ -276,10 +392,27 @@ class TerminalView(context: Context) : View(context) {
             }
         } else null
         val slide=slideFor(frame)
-        if(slide!=0f) {canvas.save();canvas.clipRect(0f,insetTop,width.toFloat(),height-insetBottom);canvas.translate(0f,-slide)}
+        val inScrollback=frame.scroll.below>0L && selection==null && frame.images.isEmpty()
+        val headerHistory=if(drawUnderHeader && selection==null && frame.images.isEmpty()) {
+            if(frame.scrollsInApplication) applicationHeaderRows else frame.above
+        } else emptyList()
+        val showApplicationHeader=frame.scrollsInApplication && headerHistory.isNotEmpty()
+        if(applicationHeaderVisible!=showApplicationHeader) {
+            applicationHeaderVisible=showApplicationHeader
+            onApplicationHeaderScrollback?.invoke(showApplicationHeader)
+        }
+        val extendTop=drawUnderHeader && (inScrollback || showApplicationHeader)
+        val extendBottom=inScrollback && scrollbackBottomExtension>0f
+        val drawingTop=if(extendTop) 0f else insetTop
+        val drawingBottom=height-insetBottom+if(extendBottom) minOf(insetBottom,scrollbackBottomExtension) else 0f
+        val clipScrollableRows=slide!=0f || extendTop || extendBottom
+        if(clipScrollableRows) {canvas.save();canvas.clipRect(0f,drawingTop,width.toFloat(),drawingBottom);canvas.translate(0f,-slide)}
         if(frame.images.isEmpty()) {
-        if(slide<0f) frame.above.forEachIndexed {i,row->drawLooseRow(canvas,row,visibleColumns,insetTop-(frame.above.size-i)*cellHeight)}
-        if(slide>0f) frame.below.forEachIndexed {i,row->drawLooseRow(canvas,row,visibleColumns,insetTop+(visibleRows+i)*cellHeight)}
+        val preceding=if(extendTop) headerHistory else frame.above
+        if(slide<0f || extendTop) preceding.forEachIndexed {i,row->
+            drawLooseRow(canvas,row,visibleColumns,insetTop-(preceding.size-i)*cellHeight)
+        }
+        if(slide>0f && !extendBottom) frame.below.forEachIndexed {i,row->drawLooseRow(canvas,row,visibleColumns,insetTop+(visibleRows+i)*cellHeight)}
         for(y in 0 until visibleRows) {
             val cells=frame.lines[y]
             val cursor=paddingCursor.takeIf {y==anchorRow}
@@ -300,8 +433,28 @@ class TerminalView(context: Context) : View(context) {
                 }
                 row=RecordedRow(cells,recording,links,cursor?.x);recorded[y]=row;recordedRowCount++
             }
-            canvas.save();canvas.translate(0f,if(y==0) 0f else insetTop+y*cellHeight)
+            canvas.save()
+            if(y==0 && (extendTop || headerGutter>0)) {
+                val firstRowTop=if(extendTop) insetTop else headerGutter.toFloat()
+                canvas.clipRect(0f,firstRowTop,width.toFloat(),height.toFloat())
+            }
+            canvas.translate(0f,if(y==0) 0f else insetTop+y*cellHeight)
             row.recording.draw(canvas);canvas.restore()
+        }
+        if(extendBottom) {
+            // Use the rows already carried for smooth scrolling. The PTY size and
+            // hit-testing still stop above the overlay, where the live prompt rests.
+            var y=visibleRows
+            var top=insetTop+y*cellHeight
+            val limit=drawingBottom+slide
+            backgroundPaint.color=palette.background
+            if(top<limit) canvas.drawRect(0f,top,width.toFloat(),limit,backgroundPaint)
+            while(top<limit) {
+                val row=frame.lines.getOrNull(y) ?: frame.below.getOrNull(y-frame.rows) ?: break
+                drawLooseRow(canvas,row,visibleColumns,top)
+                y++
+                top=insetTop+y*cellHeight
+            }
         }
         } else {
             fun images(layer: Int)=terminalImages.draw(canvas,frame,layer,insetHorizontal,insetTop,width-insetHorizontal,height-insetBottom,cellWidth,cellHeight)
@@ -310,7 +463,9 @@ class TerminalView(context: Context) : View(context) {
                     val origin=if(y==0) 0f else insetTop+y*cellHeight
                     val top=if(y==0) insetTop else 0f
                     val bottom=if(y==visibleRows-1) height-origin else top+cellHeight
-                    val save=canvas.save();canvas.translate(0f,origin)
+                    val save=canvas.save()
+                    if(y==0 && headerGutter>0) canvas.clipRect(0f,headerGutter.toFloat(),width.toFloat(),height.toFloat())
+                    canvas.translate(0f,origin)
                     drawRow(canvas,frame.lines[y],visibleColumns,top,bottom,pass,paddingCursor.takeIf {y==anchorRow})
                     if(pass==2) {
                         canvas.save();canvas.clipRect(insetHorizontal,top,width-insetHorizontal,top+cellHeight)
@@ -323,7 +478,7 @@ class TerminalView(context: Context) : View(context) {
             }
             images(0);rows(1);images(1);rows(2);images(2)
         }
-        if(slide!=0f) canvas.restore()
+        if(clipScrollableRows) canvas.restore()
         canvas.save()
         canvas.clipRect(insetHorizontal,insetTop,width-insetHorizontal,height-insetBottom)
         canvas.translate(insetHorizontal,insetTop-slide)
@@ -333,7 +488,7 @@ class TerminalView(context: Context) : View(context) {
             val cursorWidth=max(1,cell?.width ?: 1)*cellWidth
             backgroundPaint.color=palette.accent
             if(cursorLit) {
-                val thickness=max(1f,resources.displayMetrics.density*1.5f)
+                val thickness=cursorThickness
                 when(frame.cursorStyle) {
                     0->canvas.drawRect(x,y,x+thickness,y+cellHeight,backgroundPaint)
                     2->canvas.drawRect(x,y+cellHeight-thickness,x+cursorWidth,y+cellHeight,backgroundPaint)
@@ -374,6 +529,29 @@ class TerminalView(context: Context) : View(context) {
         dev.shulhi.rex.metrics.LatencyProbe.drawn(drawStart,System.nanoTime())
         if(scrollMetrics.isActive) scrollMetrics.drawn(frame.scroll.offset,slideClamped)
     }
+    private fun TerminalScreen.hasText(): Boolean =
+        lines.any {row->row.any {it.width>0 && it.text.any {ch->ch!='\u0000' && !ch.isWhitespace()}}}
+
+    private fun drawResizePreview(canvas: Canvas,frame: TerminalScreen): Boolean {
+        val preview=resizePreview ?: return false
+        if(android.os.SystemClock.uptimeMillis()>=preview.until || !controlled || selection!=null ||
+            (frame!==preview.frame && frame.columns==dimensions.first && frame.rows==dimensions.second &&
+                (frame.images.isNotEmpty() || frame.hasText()))) {
+            resizePreview=null
+            return false
+        }
+        val saved=canvas.save()
+        canvas.clipRect(0,0,width,height)
+        canvas.drawColor(palette.background)
+        val columns=minOf(preview.frame.columns,ceil(contentWidth/cellWidth).toInt())
+        val first=floor((preview.top-insetTop)/cellHeight).toInt().coerceAtLeast(0)
+        val end=ceil((preview.top+height-insetTop)/cellHeight).toInt().coerceAtMost(preview.frame.lines.size)
+        for(row in first until end) {
+            drawLooseRow(canvas,preview.frame.lines[row],columns,insetTop+row*cellHeight-preview.top)
+        }
+        canvas.restoreToCount(saved)
+        return true
+    }
     /** Rows compare by content only; a row that moved is the same drawing. */
     private fun sameCells(a: List<TerminalCell>,b: List<TerminalCell>): Boolean {
         if(a===b) return true
@@ -392,7 +570,14 @@ class TerminalView(context: Context) : View(context) {
         val previous=recordedOffset
         val previousApplicationLines=recordedApplicationLines
         recordedOffset=frame.scroll.offset
-        recordedApplicationLines=frame.lines.takeIf {frame.applicationScroll && frame.scroll.below==0L && frame.images.isEmpty()}
+        recordedApplicationLines=frame.lines.takeIf {frame.scrollsInApplication && frame.images.isEmpty()}
+        if(drawUnderHeader && previousApplicationLines!==recordedApplicationLines) {
+            val next=recordedApplicationLines
+            applicationHeaderRows=if(previousApplicationLines!=null && next!=null &&
+                android.os.SystemClock.uptimeMillis()<reuseApplicationRowsUntil) {
+                movedHeaderRows(previousApplicationLines,next)
+            } else emptyList()
+        }
         if(previous==null || recorded.size!=visibleRows || visibleRows<4) return
         val distance=frame.scroll.offset-previous
         if(distance==0L) {
@@ -412,6 +597,18 @@ class TerminalView(context: Context) : View(context) {
         next[0]=recorded[0];next[visibleRows-1]=recorded[visibleRows-1];used[0]=true;used[visibleRows-1]=true
         for(y in recorded.indices) if(!used[y]) recorded[y]?.recording?.release()
         recorded=next
+    }
+    // Only use rows that we can verify moved out of the program's top edge after a wheel event.
+    private fun movedHeaderRows(previous: List<List<TerminalCell>>,next: List<List<TerminalCell>>): List<List<TerminalCell>> {
+        if(previous.size!=next.size || previous.size<8) return emptyList()
+        if((0..3).all {sameCells(previous[it],next[it])}) return applicationHeaderRows
+        for(shift in 1..4) {
+            if((0..3).all {sameCells(previous[it+shift],next[it])} && next.take(4).any {row->
+                    row.any {cell->cell.text.isNotBlank()}
+                }) return (applicationHeaderRows+previous.take(shift)).takeLast(4)
+            if((0..3).all {sameCells(previous[it],next[it+shift])}) return applicationHeaderRows.dropLast(shift)
+        }
+        return emptyList()
     }
     /** A full-screen program moves content without changing Ghostty's history offset. */
     private fun reuseApplicationRows(frame: TerminalScreen,visibleRows: Int) {
@@ -532,11 +729,11 @@ class TerminalView(context: Context) : View(context) {
     private fun sendWheel(lines: Int,col: Int,row: Int) {
         // The program may return several frames over the network for one gesture.
         reuseApplicationRowsUntil=android.os.SystemClock.uptimeMillis()+500
-        onWheel(lines,col,row,desiredCellWidth.roundToInt(),desiredCellHeight.roundToInt())
+        onWheel(lines,col,row,cellWidth.roundToInt(),cellHeight.roundToInt())
     }
     internal fun scrollByPixels(pixels: Float) {
         val frame=screen ?: return
-        if(frame.applicationScroll && frame.scroll.below==0L) {
+        if(frame.scrollsInApplication) {
             scrollMotion.reset()
             scrollPixels+=pixels
             val lines=(scrollPixels/cellHeight).toInt()
@@ -549,13 +746,57 @@ class TerminalView(context: Context) : View(context) {
     }
     private fun dragScroll(pixels: Float) {
         val frame=screen ?: return
-        // Scrollback can reveal earlier text on its own. Application wheel events cannot expose
-        // the clipped part of this terminal view, so give the local viewport first use of the drag.
-        val remaining=if(pixels>0 || frame.scroll.offset==0L || (frame.applicationScroll && frame.scroll.below==0L))
-            keyboardPan?.consumeDrag(pixels) ?: pixels else pixels
+        val pan=keyboardPan
+        if(dragViewportFromHeader && pan!=null) {
+            pan.consumeDrag(pixels)
+            draggedKeyboardViewport=true
+            return
+        }
+        val transcript=pan!=null && preferTranscriptScroll && (
+            frame.scroll.available>0 || frame.scrollsInApplication && hasTranscriptPrompt(frame)
+        )
+        // Menus and editors may need a drag to reveal rows clipped by the keyboard.
+        val remaining=if(pan!=null && !transcript && (pixels>0 || frame.scroll.offset==0L || frame.scrollsInApplication))
+            pan.consumeDrag(pixels) else pixels
         if(remaining!=pixels) draggedKeyboardViewport=true
         if(remaining!=0f) scrollByPixels(remaining)
     }
+    private fun hasTranscriptPrompt(frame: TerminalScreen): Boolean {
+        if(!frame.alternateScreen || frame.cursorY!=null) return true
+        // An alternate-screen startup menu can leave its hidden input anchor far below its content.
+        val anchor=frame.cursorAnchorY ?: return false
+        return (anchor-1..anchor+2).any {row->
+            frame.lines.getOrNull(row)?.any {it.width>0 && it.text.isNotBlank()}==true
+        }
+    }
+    internal fun launchCursor(): LaunchCursor? {
+        if (!interactive || !isAttachedToWindow || !isShown || selection != null) return null
+        val frame = screen ?: return null
+        // A TUI can hide its cursor while still reporting the insertion cell.
+        val column = frame.cursorX ?: frame.cursorAnchorX ?: return null
+        val row = frame.cursorY ?: frame.cursorAnchorY ?: return null
+        if (frame.scroll.below != 0L) return null
+
+        val cell = frame.lines.getOrNull(row)?.firstOrNull { it.x == column && it.width > 0 }
+        val left = insetHorizontal + column * cellWidth
+        val top = insetTop + row * cellHeight - slideFor(frame)
+        val bounds = RectF(left, top, left + max(1, cell?.width ?: 1) * cellWidth, top + cellHeight)
+        when (frame.cursorStyle) {
+            0 -> bounds.right = bounds.left + cursorThickness
+            2 -> bounds.top = bounds.bottom - cursorThickness
+        }
+        val visible = Rect()
+        if (!getLocalVisibleRect(visible) ||
+            !bounds.intersect(insetHorizontal, insetTop, width - insetHorizontal, height - insetBottom) ||
+            !bounds.intersect(visible.left.toFloat(), visible.top.toFloat(), visible.right.toFloat(), visible.bottom.toFloat())
+        ) return null
+
+        val location = IntArray(2)
+        getLocationOnScreen(location)
+        bounds.offset(location[0].toFloat(), location[1].toFloat())
+        return LaunchCursor(bounds, palette.accent)
+    }
+
     internal val scrollTranslation: Float get()=screen?.let {slideFor(it)} ?: 0f
     private fun slideFor(frame: TerminalScreen): Float {
         // Image placements outside the viewport are not yet available. Keep their
@@ -631,13 +872,17 @@ class TerminalView(context: Context) : View(context) {
             if(event.actionMasked==MotionEvent.ACTION_BUTTON_PRESS) contextClick(event.x,event.y)
             return true
         }
-        if(selection!=null && event.actionMasked==MotionEvent.ACTION_SCROLL) return true
+        if(selection!=null && event.actionMasked==MotionEvent.ACTION_SCROLL) {
+            val lines=(-event.getAxisValue(MotionEvent.AXIS_VSCROLL)*3).roundToInt()
+            if(lines!=0) scrollSelection(lines)
+            return true
+        }
         if(acceptsPointer && event.actionMasked==MotionEvent.ACTION_SCROLL) {
             val lines=wheelLines(event.getAxisValue(MotionEvent.AXIS_VSCROLL))
             if(lines!=0) {
                 scrollMotion.reset()
-                if(screen?.applicationScroll==true && screen?.scroll?.below==0L && event.metaState and KeyEvent.META_SHIFT_ON==0)
-                    sendWheel(lines,((event.x-insetHorizontal)/desiredCellWidth).toInt(),((event.y-insetTop)/desiredCellHeight).toInt())
+                if(screen?.scrollsInApplication==true && event.metaState and KeyEvent.META_SHIFT_ON==0)
+                    sendWheel(lines,((event.x-insetHorizontal)/cellWidth).toInt(),((event.y-insetTop)/cellHeight).toInt())
                 else onScroll(lines)
                 return true
             }
@@ -692,6 +937,11 @@ class TerminalView(context: Context) : View(context) {
         val url=selectionLink?.url?.let(TerminalLinks::openableUrl) ?: return false
         when(action) {
             TerminalLinkAction.OPEN->onOpenLink(url)
+            TerminalLinkAction.FORWARD->{
+                if(selectionInputTarget!=imageInputTarget()) return false
+                val forward=onForwardLink ?: return false
+                forward(ForwardLink.parse(url) ?: return false)
+            }
             TerminalLinkAction.COPY_ADDRESS->(context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                 .setPrimaryClip(ClipData.newPlainText("Terminal link",url))
             TerminalLinkAction.SHARE->onShareLink(url)
@@ -711,12 +961,16 @@ class TerminalView(context: Context) : View(context) {
         if(selectionTouch || selection!=null) return selectionEvent(event)
         if(event.actionMasked==MotionEvent.ACTION_DOWN) {
             touchVelocity?.recycle();touchVelocity=VelocityTracker.obtain();draggedKeyboardViewport=false
+            draggingApplicationHorizontally=false
+            horizontalWheelSteps=0
+            val edgeHeight=32f*resources.displayMetrics.density
+            dragViewportFromHeader=!fromMouse && preferTranscriptScroll && keyboardPan?.canDragFromHeaderEdge(event.y,edgeHeight)==true
         }
         val sample=MotionEvent.obtain(event)
         sample.offsetLocation(event.rawX-event.x,event.rawY-event.y)
         touchVelocity?.addMovement(sample);sample.recycle()
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {suppressScrollTap=!scrollFling.isFinished || scrollTranslation!=0f;scrollFling.abortAnimation();scrollMotion.reset();invalidate();rememberPress(event.x,event.y);pressX=event.x;pressY=event.y;removeCallbacks(longPress);postDelayed(longPress,ViewConfiguration.getLongPressTimeout().toLong());wheelCol=((event.x-insetHorizontal)/desiredCellWidth).toInt();wheelRow=((event.y-insetTop)/desiredCellHeight).toInt();scrollFling.abortAnimation();startX=event.rawX;startY=event.rawY;lastScrollY=event.rawY;scrollPixels=0f;scrollMotion.reset();scrolling=false;dragging=false;paneGesture.begin(event.x, event.y)}
+            MotionEvent.ACTION_DOWN -> {suppressScrollTap=!scrollFling.isFinished || scrollTranslation!=0f;scrollFling.abortAnimation();scrollMotion.reset();invalidate();rememberPress(event.x,event.y);pressX=event.x;pressY=event.y;removeCallbacks(longPress);postDelayed(longPress,ViewConfiguration.getLongPressTimeout().toLong());wheelCol=((event.x-insetHorizontal)/cellWidth).toInt();wheelRow=((event.y-insetTop)/cellHeight).toInt();scrollFling.abortAnimation();startX=event.rawX;startY=event.rawY;lastScrollY=event.rawY;scrollPixels=0f;scrollMotion.reset();scrolling=false;dragging=false;paneGesture.begin(event.x, event.y)}
             MotionEvent.ACTION_MOVE -> {
                 if (event.pointerCount != 1) { removeCallbacks(longPress);paneGesture.cancel();onPaneDrag?.invoke(0f,false);dragging=false;scrolling=false }
                 else {
@@ -724,17 +978,40 @@ class TerminalView(context: Context) : View(context) {
                     val dx=event.rawX-startX;val dy=event.rawY-startY
                     val slop=ViewConfiguration.get(context).scaledTouchSlop
                     if(kotlin.math.abs(dx)>slop || kotlin.math.abs(dy)>slop) removeCallbacks(longPress)
-                    if(!scrolling && kotlin.math.abs(dx)>slop && kotlin.math.abs(dx)>kotlin.math.abs(dy)*1.5f) dragging=true
-                    if(!dragging && kotlin.math.abs(dy)>slop && kotlin.math.abs(dy)>kotlin.math.abs(dx)*1.5f) {
-                        if(!scrolling) {scrollMetrics.begin();ScrollSink.begin()}
-                        scrolling=true;paneGesture.cancel()
+                    val applicationWheel = onHorizontalWheel.takeIf {
+                        !fromMouse && screen?.let { it.mouseTracking && it.scrollsInApplication } == true
                     }
-                    if(scrolling) {scrollMetrics.touchMoved(event.eventTime*1_000_000);dragScroll(lastScrollY-event.rawY);lastScrollY=event.rawY}
+                    if (!scrolling && !dragging && !draggingApplicationHorizontally) {
+                        if (kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.5f) {
+                            if (applicationWheel == null || startsInPaneSwipeEdge()) dragging = true
+                            else {
+                                draggingApplicationHorizontally = true
+                                paneGesture.cancel()
+                            }
+                        } else if (kotlin.math.abs(dy) > slop && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.5f) {
+                            scrollMetrics.begin();ScrollSink.begin()
+                            scrolling = true
+                            paneGesture.cancel()
+                        }
+                    }
+                    if (draggingApplicationHorizontally && applicationWheel != null) {
+                        // Hunk pans several columns per Shift-wheel tick. Keep partial movement
+                        // until it reaches a tick and send steps in the direction content moves.
+                        val steps = (-dx / (4 * cellWidth.coerceAtLeast(1f))).toInt()
+                        val delta = (steps - horizontalWheelSteps).coerceIn(-32, 32)
+                        if (delta != 0) {
+                            horizontalWheelSteps += delta
+                            applicationWheel(delta, wheelCol, wheelRow, cellWidth.roundToInt(), cellHeight.roundToInt())
+                        }
+                    } else if(scrolling) {scrollMetrics.touchMoved(event.eventTime*1_000_000);dragScroll(lastScrollY-event.rawY);lastScrollY=event.rawY}
                     else if(dragging) onPaneDrag?.invoke(dx,true)
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {scrollMetrics.end();scrollFling.abortAnimation();scrollMotion.reset();invalidate();pressedLink=null;removeCallbacks(longPress);paneGesture.cancel();onPaneDrag?.invoke(0f,false);dragging=false;scrolling=false}
-            MotionEvent.ACTION_UP -> if(scrolling) {
+            MotionEvent.ACTION_UP -> if (draggingApplicationHorizontally) {
+                draggingApplicationHorizontally = false
+                paneGesture.cancel()
+            } else if(scrolling) {
                 touchVelocity?.computeCurrentVelocity(1000)
                 val velocity=-(touchVelocity?.yVelocity ?: 0f).toInt()
                 val frame=screen
@@ -763,6 +1040,12 @@ class TerminalView(context: Context) : View(context) {
         if(event.actionMasked==MotionEvent.ACTION_UP || event.actionMasked==MotionEvent.ACTION_CANCEL) {pressedLink=null;removeCallbacks(longPress);touchVelocity?.recycle();touchVelocity=null}
         return true
     }
+    private fun startsInPaneSwipeEdge(): Boolean =
+        reservePaneSwipeEdges && (
+            pressX < insetHorizontal || pressX >= width-insetHorizontal ||
+                pressY < insetTop+cellHeight || pressY >= height-insetBottom-cellHeight
+            )
+
     private fun terminalTap(x: Float,y: Float,showKeyboard: Boolean) {
         val frame=screen
         if(pressedMouse && pressedControlled && !controlled) return
@@ -788,8 +1071,9 @@ class TerminalView(context: Context) : View(context) {
     }
     internal fun copySemanticSelection(output: Boolean): Boolean {
         val selected=selection ?: return false
-        if(!selected.frame.hasSemanticPrompt || selectionInputTarget!=imageInputTarget()) return false
-        if(onSemanticCopy?.invoke(selected.frame,selected.first.column,selected.first.row,output)!=true) return false
+        val row=selected.viewportRow(selected.first)
+        if(!selected.frame.hasSemanticPrompt || selectionInputTarget!=imageInputTarget() || row !in selected.selectableRows) return false
+        if(onSemanticCopy?.invoke(selected.frame,selected.first.column,row,output)!=true) return false
         selectionMode?.finish();return true
     }
     private class MouseDrag(val x: Float,val y: Float,var selecting: Boolean,val forwarded: Boolean=false)
@@ -859,7 +1143,7 @@ class TerminalView(context: Context) : View(context) {
                 val drag=mouseDrag ?: return false
                 mouseDrag=null
                 if(!drag.selecting) return false
-                selectionTouch=false;touchVelocity?.recycle();touchVelocity=null
+                selectionTouch=false;selectionTouchMode=SelectionTouchMode.NONE;touchVelocity?.recycle();touchVelocity=null
                 if(event.actionMasked==MotionEvent.ACTION_UP && selection!=null) showSelectionMenu()
                 return true
             }
@@ -867,36 +1151,177 @@ class TerminalView(context: Context) : View(context) {
         return secondaryGesture || mouseDrag?.selecting==true
     }
 
+    private fun selectionVisibleBounds(): Pair<Float,Float> {
+        val visible=isAttachedToWindow && getLocalVisibleRect(visibleSelectionRect) && !visibleSelectionRect.isEmpty
+        val headerBottom=keyboardPan?.headerBottomPx?.toFloat() ?: 0f
+        val top=if(visible) maxOf(insetTop,visibleSelectionRect.top.toFloat(),headerBottom) else insetTop
+        val bottom=if(visible) minOf(height-insetBottom,visibleSelectionRect.bottom.toFloat()) else height-insetBottom
+        return top to bottom
+    }
+    private fun selectionEdgeScroll(y: Float): Pair<Int,Float> {
+        val (visTop,visBottom)=selectionVisibleBounds()
+        val span=(visBottom-visTop).coerceAtLeast(1f)
+        val zone=maxOf(cellHeight*2.5f,48f*resources.displayMetrics.density).coerceAtMost(span/4f)
+        return when {
+            y<visTop+zone -> -1 to ((visTop+zone)-y)/zone
+            y>visBottom-zone -> 1 to (y-(visBottom-zone))/zone
+            else -> 0 to 0f
+        }
+    }
+    private fun usesSelectionWheel(frame: TerminalScreen): Boolean =
+        selectionScrollTarget==null && frame.scrollsInApplication
+
+    private fun canScrollSelection(direction: Int): Boolean {
+        val frame=selection?.frame ?: return false
+        val (visTop,visBottom)=selectionVisibleBounds()
+        if(direction<0 && visTop>insetTop+1f && keyboardPan!=null) return true
+        if(direction>0 && visBottom<height-insetBottom-1f && keyboardPan!=null) return true
+        if(usesSelectionWheel(frame)) return true
+        val currentOffset=selectionScrollTarget ?: frame.scroll.offset
+        return if(direction<0) currentOffset>0L else currentOffset<frame.scroll.available
+    }
+    private fun scrollSelection(lines: Int,pan: Boolean=true) {
+        val current=selection ?: return
+        if(lines==0) return
+        val frame=current.frame
+        val pixels=lines*cellHeight
+        val remainingPixels=if(pan && (lines>0 || frame.scroll.offset==0L || usesSelectionWheel(frame)))
+            keyboardPan?.consumeDrag(pixels) ?: pixels else pixels
+        if(remainingPixels!=pixels && selectionTouchMode==SelectionTouchMode.HANDLE) updateSelectionAt(selectionDragX,selectionDragY)
+        val remainingLines=(remainingPixels/cellHeight).roundToInt()
+        if(remainingLines==0) return
+        if(usesSelectionWheel(frame)) {
+            selectionWheelDirection=if(remainingLines<0) -1 else 1
+            selectionWheelUntil=android.os.SystemClock.uptimeMillis()+600L
+            sendWheel(remainingLines.coerceIn(-3,3),frame.columns/2,frame.rows/2)
+            return
+        }
+        val maxStep=maxOf(1,frame.rows-1)
+        val clamped=remainingLines.coerceIn(-maxStep,maxStep)
+        val from=(selectionScrollTarget ?: frame.scroll.offset).coerceIn(0,frame.scroll.available)
+        val next=(from+clamped).coerceIn(0,frame.scroll.available)
+        val actual=(next-from).toInt()
+        if(actual!=0) {
+            selectionScrollTarget=next
+            onScroll(actual)
+        }
+    }
+    private fun scrollSelectionPixels(pixels: Float) {
+        val frame=selection?.frame ?: return
+        val remaining=if(pixels>0 || frame.scroll.offset==0L || usesSelectionWheel(frame))
+            keyboardPan?.consumeDrag(pixels) ?: pixels else pixels
+        if(remaining==0f || (frame.scroll.available==0L && !usesSelectionWheel(frame))) return
+        selectionScrollPixels+=remaining
+        val lines=(selectionScrollPixels/cellHeight).toInt()
+        if(lines!=0) {
+            selectionScrollPixels-=lines*cellHeight
+            scrollSelection(lines,pan=false)
+        }
+    }
+    private fun stopSelectionAutoScroll() {
+        selectionAutoScrolling=false
+        selectionAutoScrollAccumulator=0f
+        removeCallbacks(selectionAutoScrollTick)
+    }
+    private fun updateSelectionAutoScroll() {
+        if(selection==null || selectionTouchMode!=SelectionTouchMode.HANDLE) {stopSelectionAutoScroll();return}
+        val (direction,depth)=selectionEdgeScroll(selectionDragY)
+        if(direction==0 || !canScrollSelection(direction)) {stopSelectionAutoScroll();return}
+        if(!selectionAutoScrolling) {
+            selectionAutoScrolling=true
+            selectionAutoScrollLastMs=android.os.SystemClock.uptimeMillis()
+            selectionAutoScrollAccumulator=if(depth>=0.85f) direction*0.9f else 0f
+            postOnAnimation(selectionAutoScrollTick)
+        }
+    }
+    private fun updateSelectionLink() {
+        val current=selection ?: return
+        val link=selectionLink ?: return
+        if(current.first>TerminalSelection.Point(link.end-1,selectionLinkLine) || current.last<TerminalSelection.Point(link.start,selectionLinkLine)) {
+            selectionLink=null;selectionMode?.invalidate()
+        }
+    }
+    private fun updateSelectionAt(x: Float,y: Float) {
+        val current=selection ?: return
+        val (visTop,visBottom)=selectionVisibleBounds()
+        val clampedY=y.coerceIn(visTop,maxOf(visTop,visBottom-1f))
+        val col=floor((x-insetHorizontal)/cellWidth).toInt()
+        val row=floor((clampedY-insetTop)/cellHeight).toInt()
+        current.move(col,row,moveSelectionAnchor)
+        updateSelectionLink()
+        selectionMode?.invalidateContentRect();invalidate()
+    }
     private fun clearSelection() {
         removeCallbacks(longPress)
-        selection=null;selectionLink=null;selectionInputTarget=null;selectionTouch=false
+        stopSelectionAutoScroll()
+        selection=null;selectionLink=null;selectionLinkLine=0L;selectionInputTarget=null
+        selectionTouch=false;selectionTouchMode=SelectionTouchMode.NONE
+        selectionScrollTarget=null;selectionScrollPixels=0f
+        selectionWheelDirection=0;selectionWheelUntil=0L
         val mode=selectionMode;selectionMode=null;mode?.finish();invalidate()
     }
     private fun selectionEvent(event: MotionEvent): Boolean {
         val current=selection
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                stopSelectionAutoScroll()
                 selectionTouch=true
                 if(current!=null) {
+                    val visibleRows=minOf(current.frame.rows,max(1,ceil(contentHeight/cellHeight).toInt()))
                     fun distance(point: TerminalSelection.Point,end: Boolean): Float {
+                        val row=current.viewportRow(point)
+                        if(row !in 0 until visibleRows || row !in current.selectableRows) return Float.POSITIVE_INFINITY
                         val x=insetHorizontal+(if(end) current.endColumn(point) else point.column)*cellWidth
-                        val y=insetTop+(point.row+1)*cellHeight
+                        val y=insetTop+(row+1)*cellHeight
                         return kotlin.math.hypot(event.x-x,event.y-y)
                     }
-                    val a=distance(current.anchor,false);val b=distance(current.extent,true)
-                    if(minOf(a,b)<=28*resources.displayMetrics.density) moveSelectionAnchor=a<b
-                    else {clearSelection();selectionTouch=true}
+                    val dFirst=distance(current.first,false);val dLast=distance(current.last,true)
+                    if(minOf(dFirst,dLast)<=36*resources.displayMetrics.density) {
+                        val firstIsAnchor=current.anchor<=current.extent
+                        moveSelectionAnchor=if(dFirst<dLast) firstIsAnchor else !firstIsAnchor
+                        selectionTouchMode=SelectionTouchMode.HANDLE
+                        selectionDragX=event.x;selectionDragY=event.y
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    } else {
+                        selectionTouchMode=SelectionTouchMode.SCROLL_OR_CLEAR
+                        selectionPressX=event.rawX;selectionPressY=event.rawY
+                        lastScrollY=event.rawY;selectionScrollPixels=0f
+                    }
                 }
             }
             MotionEvent.ACTION_MOVE -> if(current!=null && event.pointerCount==1) {
-                current.move(((event.x-insetHorizontal)/cellWidth).toInt(),((event.y-insetTop)/cellHeight).toInt(),moveSelectionAnchor)
-                val link=selectionLink
-                if(link!=null && (current.first>TerminalSelection.Point(link.end-1,link.row) || current.last<TerminalSelection.Point(link.start,link.row))) {
-                    selectionLink=null;selectionMode?.invalidate()
+                when(selectionTouchMode) {
+                    SelectionTouchMode.HANDLE -> {
+                        selectionDragX=event.x;selectionDragY=event.y
+                        updateSelectionAt(selectionDragX,selectionDragY)
+                        updateSelectionAutoScroll()
+                    }
+                    SelectionTouchMode.SCROLL_OR_CLEAR -> {
+                        val dx=event.rawX-selectionPressX;val dy=event.rawY-selectionPressY
+                        val slop=ViewConfiguration.get(context).scaledTouchSlop
+                        if(kotlin.math.abs(dy)>slop && kotlin.math.abs(dy)>=kotlin.math.abs(dx)) {
+                            selectionTouchMode=SelectionTouchMode.SCROLLING
+                            parent?.requestDisallowInterceptTouchEvent(true)
+                            scrollSelectionPixels(lastScrollY-event.rawY)
+                            lastScrollY=event.rawY
+                        }
+                    }
+                    SelectionTouchMode.SCROLLING -> {
+                        scrollSelectionPixels(lastScrollY-event.rawY)
+                        lastScrollY=event.rawY
+                    }
+                    SelectionTouchMode.NONE -> Unit
                 }
-                selectionMode?.invalidateContentRect();invalidate()
+            } else if(event.pointerCount!=1) {
+                stopSelectionAutoScroll()
             }
-            MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL -> {selectionTouch=false;touchVelocity?.recycle();touchVelocity=null}
+            MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL -> {
+                stopSelectionAutoScroll()
+                val shouldClear=event.actionMasked==MotionEvent.ACTION_UP && selectionTouchMode==SelectionTouchMode.SCROLL_OR_CLEAR
+                selectionTouchMode=SelectionTouchMode.NONE
+                selectionTouch=false;selectionScrollPixels=0f;touchVelocity?.recycle();touchVelocity=null
+                if(shouldClear) clearSelection()
+            }
         }
         return true
     }
@@ -914,13 +1339,15 @@ class TerminalView(context: Context) : View(context) {
         if(!canSelect) return false
         clearSelection()
         selectionLink=linkAt(x,y)
+        selectionLinkLine=selectionLink?.let {frame.scroll.offset+it.row} ?: 0L
         pressedLink=null
         removeCallbacks(longPress);paneGesture.cancel();dragging=false;scrolling=false;scrollFling.abortAnimation();onPaneDrag?.invoke(0f,false)
         selectionInputTarget=imageInputTarget()
         selection=TerminalSelection(frame,cellColumn(x),cellRow(y)).also {
             when(unit) {SelectUnit.WORD->it.word();SelectUnit.LINE->it.line();SelectUnit.CELL->Unit}
         }
-        selectionTouch=true;moveSelectionAnchor=false;parent?.requestDisallowInterceptTouchEvent(true)
+        selectionTouch=true;selectionTouchMode=SelectionTouchMode.HANDLE;moveSelectionAnchor=false
+        selectionDragX=x;selectionDragY=y;parent?.requestDisallowInterceptTouchEvent(true)
         invalidate();return true
     }
     override fun performLongClick(): Boolean {
@@ -962,6 +1389,8 @@ class TerminalView(context: Context) : View(context) {
                     val isFile=TerminalLinks.filePath(link.url)!=null
                     val openLabel=if(isFile) "Download file" else "Open link"
                     menu.add(0,0x524501,2,openLabel).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+                    if(onForwardLink!=null && ForwardLink.parse(link.url)!=null)
+                        menu.add(0,0x524506,3,"Forward via Rex").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
                     menu.add(0,0x524502,3,"Copy link address").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                     if(!isFile) menu.add(0,0x524503,4,"Share link").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
                 }
@@ -969,7 +1398,7 @@ class TerminalView(context: Context) : View(context) {
             }
             override fun onPrepareActionMode(mode: ActionMode,menu: Menu): Boolean {
                 menu.findItem(android.R.id.paste)?.isVisible=canPasteSelection()
-                for(id in listOf(0x524501,0x524502,0x524503)) menu.findItem(id)?.isVisible=selectionLink!=null
+                for(id in listOf(0x524501,0x524502,0x524503,0x524506)) menu.findItem(id)?.isVisible=selectionLink!=null
                 return true
             }
             override fun onActionItemClicked(mode: ActionMode,item: MenuItem): Boolean = when(item.itemId) {
@@ -981,33 +1410,57 @@ class TerminalView(context: Context) : View(context) {
                 android.R.id.selectAll -> {selection?.all();selectionLink=null;invalidate();mode.invalidate();mode.invalidateContentRect();true}
                 0x524504,0x524505 -> copySemanticSelection(item.itemId==0x524505)
                 0x524501 -> selectedLinkAction(TerminalLinkAction.OPEN)
+                0x524506 -> selectedLinkAction(TerminalLinkAction.FORWARD)
                 0x524502 -> selectedLinkAction(TerminalLinkAction.COPY_ADDRESS)
                 0x524503 -> selectedLinkAction(TerminalLinkAction.SHARE)
                 else -> false
             }
-            override fun onDestroyActionMode(mode: ActionMode) {if(selectionMode===mode) {selectionMode=null;selection=null;selectionLink=null;selectionInputTarget=null;invalidate()}}
+            override fun onDestroyActionMode(mode: ActionMode) {if(selectionMode===mode) {stopSelectionAutoScroll();selectionMode=null;selection=null;selectionLink=null;selectionLinkLine=0L;selectionInputTarget=null;selectionTouch=false;selectionTouchMode=SelectionTouchMode.NONE;selectionScrollTarget=null;selectionScrollPixels=0f;selectionWheelDirection=0;selectionWheelUntil=0L;invalidate()}}
             override fun onGetContentRect(mode: ActionMode,view: View,outRect: android.graphics.Rect) {
                 val selected=selection ?: return super.onGetContentRect(mode,view,outRect)
-                outRect.set((insetHorizontal+selected.first.column*cellWidth).toInt(),(insetTop+selected.first.row*cellHeight).toInt(),
-                    (insetHorizontal+selected.endColumn(selected.last)*cellWidth).toInt().coerceAtMost(width),
-                    (insetTop+(selected.last.row+1)*cellHeight).toInt().coerceAtMost(height))
+                val firstRow=selected.viewportRow(selected.first)
+                val lastRow=selected.viewportRow(selected.last)
+                val rows=selected.selectableRows
+                if(lastRow<rows.first || firstRow>rows.last) {
+                    val (visTop,_)=selectionVisibleBounds()
+                    outRect.set(insetHorizontal.toInt(),visTop.toInt(),
+                        (width-insetHorizontal).toInt().coerceAtLeast(insetHorizontal.toInt()+1),
+                        (visTop+cellHeight).toInt().coerceAtMost(height))
+                    return
+                }
+                val clampedFirst=firstRow.coerceIn(rows.first,rows.last)
+                val clampedLast=lastRow.coerceIn(rows.first,rows.last)
+                val leftCol=if(firstRow==clampedFirst) selected.first.column else 0
+                val rightCol=if(lastRow==clampedLast) selected.endColumn(selected.last) else selected.frame.columns
+                outRect.set((insetHorizontal+leftCol*cellWidth).toInt(),(insetTop+clampedFirst*cellHeight).toInt(),
+                    (insetHorizontal+rightCol*cellWidth).toInt().coerceAtMost(width),
+                    (insetTop+(clampedLast+1)*cellHeight).toInt().coerceAtMost(height))
             }
         },ActionMode.TYPE_FLOATING)
         invalidate()
     }
     private fun drawSelection(canvas: Canvas) {
         val selected=selection ?: return
+        val offset=selected.baseLine
+        val visibleRows=minOf(selected.frame.rows,max(1,ceil(contentHeight/cellHeight).toInt()))
+        val startRow=maxOf(selected.selectableRows.first.toLong(),selected.first.line-offset).toInt()
+        val endRow=minOf(visibleRows-1L,selected.selectableRows.last.toLong(),selected.last.line-offset).toInt()
         backgroundPaint.color=(palette.accent and 0xffffff) or (0x55 shl 24)
-        for(row in selected.first.row..selected.last.row) {
-            val left=if(row==selected.first.row) selected.first.column else 0
-            val right=if(row==selected.last.row) selected.endColumn(selected.last) else selected.frame.columns
-            canvas.drawRect(insetHorizontal+left*cellWidth,insetTop+row*cellHeight,
-                (insetHorizontal+right*cellWidth).coerceAtMost(width-insetHorizontal),insetTop+(row+1)*cellHeight,backgroundPaint)
+        if(startRow<=endRow) {
+            for(row in startRow..endRow) {
+                val line=offset+row
+                val left=if(line==selected.first.line) selected.first.column else 0
+                val right=if(line==selected.last.line) selected.endColumn(selected.last) else selected.frame.columns
+                canvas.drawRect(insetHorizontal+left*cellWidth,insetTop+row*cellHeight,
+                    (insetHorizontal+right*cellWidth).coerceAtMost(width-insetHorizontal),insetTop+(row+1)*cellHeight,backgroundPaint)
+            }
         }
         backgroundPaint.color=palette.accent
         for((point,end) in listOf(selected.first to false,selected.last to true)) {
+            val row=selected.viewportRow(point)
+            if(row !in 0 until visibleRows || row !in selected.selectableRows) continue
             val x=insetHorizontal+(if(end) selected.endColumn(point) else point.column)*cellWidth
-            val y=insetTop+(point.row+1)*cellHeight
+            val y=insetTop+(row+1)*cellHeight
             canvas.drawCircle(x,y,5*resources.displayMetrics.density,backgroundPaint)
         }
     }
@@ -1057,10 +1510,22 @@ class TerminalView(context: Context) : View(context) {
                     getComposingSpanStart(editor),getComposingSpanEnd(editor))
             }
             private fun submit(text: String,cursor: Int) {
-                val keys=TerminalInput.imeKeys(imeLine.edit(text,cursor),imeEnterSubmits)
+                val edit=imeLine.edit(text,cursor)
+                val keys=TerminalInput.imeKeys(edit,imeEnterSubmits)
                 if(keys.isNotEmpty()) {
                     deliveringImeInput=true
-                    try {onInput(keys)} finally {deliveringImeInput=false}
+                    try {
+                        val onSubmit = onImeSubmit.takeIf { imeEnterSubmits && edit == "\n" }
+                        if (onSubmit != null) onSubmit() else onInput(keys)
+                    } finally {deliveringImeInput=false}
+                }
+            }
+            private fun sendEnter() {
+                pendingCommit = false
+                val onSubmit = onImeSubmit
+                if (onSubmit != null) onSubmit() else {
+                    flush()
+                    onInput("\r")
                 }
             }
             fun flush() {
@@ -1113,6 +1578,10 @@ class TerminalView(context: Context) : View(context) {
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 if(!active()) return false
                 awake.activity();refreshCursorBlink()
+                if (imeEnterSubmits && text?.toString() == "\n") {
+                    sendEnter()
+                    return true
+                }
                 if(text!=null) {super.commitText(text,newCursorPosition);pendingCommit=true;commitPending()}
                 return true
             }
@@ -1163,12 +1632,21 @@ class TerminalView(context: Context) : View(context) {
                     }
                     edited();return true
                 }
+                if (imeEnterSubmits && event.hasNoModifiers() &&
+                    (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                    awake.activity();refreshCursorBlink()
+                    sendEnter()
+                    return true
+                }
                 if(editor.isNotEmpty()) flushComposingText(restartIme=false)
                 return onKeyDown(event.keyCode,event)
             }
             override fun performEditorAction(actionCode: Int): Boolean {
                 if(!active()) return false
-                batchDepth=0;finishComposingText();flush();onInput("\r");return true
+                if (imeEnterSubmits) sendEnter() else {
+                    batchDepth=0;finishComposingText();flush();onInput("\r")
+                }
+                return true
             }
         }
         flushImeEditor={connection.flush()}

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -33,6 +34,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.SystemClock
@@ -100,7 +103,7 @@ class KeyboardBarTest {
         val origin=root.fetchSemanticsNode().boundsInRoot.topLeft
         val shift=ui.onNodeWithContentDescription("Shift").fetchSemanticsNode().boundsInRoot.center-origin
         val arrow=ui.onNodeWithContentDescription("Arrow keys").fetchSemanticsNode().boundsInRoot.center-origin
-        root.performTouchInput {down(0,shift);down(1,arrow);moveTo(1,arrow+androidx.compose.ui.geometry.Offset(-40f,0f))}
+        root.performTouchInput {down(0,shift);down(1,arrow);moveTo(1,arrow+androidx.compose.ui.geometry.Offset(-55.dp.toPx(),0f))}
         ui.mainClock.advanceTimeBy(900)
         ui.runOnIdle {assertTrue(sent.size>=3);assertTrue(sent.all {it=="\u001b[1;2D"})}
         root.performTouchInput {up(1);up(0)};ui.mainClock.advanceTimeByFrame()
@@ -116,11 +119,13 @@ class KeyboardBarTest {
             repeat(3) {ui.mainClock.advanceTimeByFrame()};ui.waitForIdle()
         }
         send(MotionEvent.ACTION_DOWN,bounds.exactCenterX())
+        ui.onNodeWithContentDescription("Arrow joystick").assertDoesNotExist()
+        val rim=bounds.exactCenterX()+with(ui.density) {55.dp.toPx()}
+        send(MotionEvent.ACTION_MOVE,rim)
         ui.onNodeWithContentDescription("Arrow joystick").assertIsDisplayed()
-        send(MotionEvent.ACTION_MOVE,bounds.exactCenterX()+120f)
         ui.mainClock.advanceTimeBy(900)
         ui.runOnIdle {assertTrue(sent.size>=3);assertTrue(sent.all {it=="\u001b[C"})}
-        send(MotionEvent.ACTION_UP,bounds.exactCenterX()+120f)
+        send(MotionEvent.ACTION_UP,rim)
         val stopped=sent.size;ui.mainClock.advanceTimeBy(500)
         ui.runOnIdle {assertEquals(stopped,sent.size);assertEquals(0,keyboardToggles)}
         ui.onNodeWithContentDescription("Arrow joystick").assertDoesNotExist()
@@ -130,11 +135,11 @@ class KeyboardBarTest {
         val tabBefore=ui.onNodeWithContentDescription("Tab key").fetchSemanticsNode().boundsInRoot
         ui.onNodeWithContentDescription("Shift").performTouchInput {click()}
         val arrow=ui.onNodeWithContentDescription("Arrow keys")
-        arrow.performTouchInput {down(center);moveTo(center+androidx.compose.ui.geometry.Offset(40f,0f))}
+        arrow.performTouchInput {down(center);moveTo(center+androidx.compose.ui.geometry.Offset(24.dp.toPx(),0f))}
         ui.onNodeWithContentDescription("Arrow joystick").assertIsDisplayed()
         assertEquals(tabBefore,ui.onNodeWithContentDescription("Tab key").fetchSemanticsNode().boundsInRoot)
         ui.onNodeWithContentDescription("Shift").assertIsNotSelected()
-        arrow.performTouchInput {moveTo(center+androidx.compose.ui.geometry.Offset(0f,-40f));up()}
+        arrow.performTouchInput {moveTo(center+androidx.compose.ui.geometry.Offset(0f,-24.dp.toPx()));up()}
         ui.onNodeWithContentDescription("Arrow joystick").assertDoesNotExist()
         ui.runOnIdle {assertEquals(listOf("\u001b[1;2C","\u001b[A"),sent)}
     }
@@ -146,17 +151,17 @@ class KeyboardBarTest {
         }}}}
         ui.waitForIdle();ui.mainClock.autoAdvance=false
         val arrow=ui.onNodeWithContentDescription("Arrow keys")
-        arrow.performTouchInput {down(center);moveTo(center+androidx.compose.ui.geometry.Offset(40f,0f))}
+        arrow.performTouchInput {down(center);moveTo(center+androidx.compose.ui.geometry.Offset(55.dp.toPx(),0f))}
         ui.mainClock.advanceTimeBy(900)
-        ui.runOnIdle {assertTrue(sent.size>=3);assertEquals(listOf(HapticFeedbackType.SegmentTick),feedback)}
-        arrow.performTouchInput {moveTo(center+androidx.compose.ui.geometry.Offset(41f,0f))}
+        ui.runOnIdle {assertTrue(sent.size>=3);assertEquals(listOf(HapticFeedbackType.TextHandleMove),feedback)}
+        arrow.performTouchInput {moveTo(center+androidx.compose.ui.geometry.Offset(56.dp.toPx(),0f))}
         ui.runOnIdle {assertEquals(1,feedback.size)}
-        arrow.performTouchInput {moveTo(center+androidx.compose.ui.geometry.Offset(0f,-40f))}
-        ui.runOnIdle {assertEquals(listOf(HapticFeedbackType.SegmentTick,HapticFeedbackType.SegmentTick),feedback)}
+        arrow.performTouchInput {moveTo(center+androidx.compose.ui.geometry.Offset(0f,-24.dp.toPx()))}
+        ui.runOnIdle {assertEquals(listOf(HapticFeedbackType.TextHandleMove,HapticFeedbackType.TextHandleMove),feedback)}
         arrow.performTouchInput {moveTo(center)}
         val count=sent.size;ui.mainClock.advanceTimeBy(700)
         ui.runOnIdle {assertEquals(count,sent.size);assertEquals(2,feedback.size)}
-        arrow.performTouchInput {moveTo(center+androidx.compose.ui.geometry.Offset(40f,0f));up()}
+        arrow.performTouchInput {moveTo(center+androidx.compose.ui.geometry.Offset(24.dp.toPx(),0f));up()}
         ui.mainClock.advanceTimeBy(700)
         ui.runOnIdle {assertEquals(count+1,sent.size);assertEquals(3,feedback.size)}
     }
@@ -282,7 +287,9 @@ class KeyboardBarTest {
         val opening=listOf(72,160,248).map {inset->
             ui.runOnIdle {keyboardBottom=inset}
             val pixels=toolbarPixels()
-            assertEquals(pixels[0,0],pixels[0,pixels.height-1])
+            // Gboard's edge compensation affects only the bottom 6 dp.
+            val aboveKeyboardEdge=pixels.height-with(ui.density) {7.dp.roundToPx()}
+            assertEquals(pixels[0,0],pixels[0,aboveKeyboardEdge])
             pixels[0,0]
         }
         assertEquals(opening.size,opening.distinct().size)
@@ -314,6 +321,55 @@ class KeyboardBarTest {
         assertEquals(appSurface,toolbarColor())
         ui.runOnIdle {enabled=false;keyboardBottom=320;keyboardTarget=320}
         assertEquals(appSurface,toolbarColor())
+    }
+
+    @Test fun keyboardPopupFollowsAppThemeWhenTheToolbarMatchesALightKeyboard() {
+        assumeTrue(Build.VERSION.SDK_INT>=Build.VERSION_CODES.S)
+        var dark by mutableStateOf(false)
+        var appSurface=Color.Unspecified
+        var appInk=Color.Unspecified
+        var popupInk=Color.Unspecified
+        var toolbarSurface=Color.Unspecified
+        ui.setContent {
+            val configuration=Configuration(LocalConfiguration.current).apply {
+                uiMode=(uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_NO
+            }
+            CompositionLocalProvider(LocalConfiguration provides configuration,LocalGlassEffects provides false) {
+                RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
+                    val colors=MaterialTheme.colorScheme
+                    SideEffect {appSurface=colors.surface;appInk=colors.onSurface}
+                    val openKeyboard=WindowInsets(bottom=320)
+                    KeyboardToolbarTheme(true,ime=openKeyboard,source=openKeyboard,target=openKeyboard,
+                        navigation=WindowInsets(bottom=24)) {
+                        val surface=MaterialTheme.colorScheme.surface
+                        SideEffect {toolbarSurface=surface}
+                        Box(Modifier.size(240.dp,160.dp)) {
+                            Popup(properties=PopupProperties(focusable=false)) {
+                                KeyboardPopupPanel(Modifier.size(120.dp,60.dp).testTag("Keyboard popup theme")) {
+                                    val ink=LocalContentColor.current
+                                    SideEffect {popupInk=ink}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        fun popupSurface(): Color {
+            val pixels=ui.onNodeWithTag("Keyboard popup theme").captureToImage().toPixelMap()
+            return pixels[pixels.width/2,pixels.height/2]
+        }
+        val lightPopup=popupSurface()
+        assertEquals(appSurface,lightPopup)
+        val keyboard=ui.runOnIdle {dark=true;toolbarSurface}
+        val darkPopup=popupSurface()
+        assertNotEquals(lightPopup,darkPopup)
+        assertEquals(appSurface,darkPopup)
+        ui.runOnIdle {
+            assertEquals(keyboard,toolbarSurface)
+            assertNotEquals(toolbarSurface,appSurface)
+            assertEquals(appInk,popupInk)
+        }
     }
 
     @Test fun swipeRightRevealsChevronBeforeEscapeAndClosingRestoresTheRow() {
@@ -365,7 +421,7 @@ class KeyboardBarTest {
             KeyboardBar(true,true,false,false,false,true,{},{},{},{},{},{sent+=current},inputKey=current,onKeyboard={})
         }}}
         ui.mainClock.autoAdvance=false
-        ui.onNodeWithContentDescription("Arrow keys").performTouchInput {down(center);moveTo(center+androidx.compose.ui.geometry.Offset(40f,0f))}
+        ui.onNodeWithContentDescription("Arrow keys").performTouchInput {down(center);moveTo(center+androidx.compose.ui.geometry.Offset(24.dp.toPx(),0f))}
         ui.mainClock.advanceTimeByFrame()
         ui.onNodeWithContentDescription("Arrow joystick").assertIsDisplayed()
         ui.runOnIdle {target.value="two"}
@@ -375,8 +431,9 @@ class KeyboardBarTest {
         ui.runOnIdle {assertEquals(count,sent.size);assertTrue(sent.all {it=="one"})}
         ui.onNodeWithContentDescription("Arrow keys").performTouchInput {up()}
     }
-    @Test fun nativeTapDoesNotOpenAPersistentArrowPopupOrType() {
+    @Test fun nativeTapOpensTheArrowPadWithoutTyping() {
         keyboard();nativeTap("Arrow keys")
+        ui.onNodeWithContentDescription("Arrow key popup").assertIsDisplayed()
         ui.onNodeWithContentDescription("Arrow joystick").assertDoesNotExist()
         ui.runOnIdle {assertTrue(sent.isEmpty())}
     }
@@ -418,7 +475,7 @@ class KeyboardBarTest {
         capture("arrow-dock",ui.onNodeWithTag("Keyboard dock"))
         val enter=ui.onNodeWithContentDescription("Enter").fetchSemanticsNode().boundsInRoot
         val trigger=ui.onNodeWithContentDescription("Arrow keys")
-        trigger.performTouchInput {down(center);moveTo(center+androidx.compose.ui.geometry.Offset(-40f,0f))}
+        trigger.performTouchInput {down(center);moveTo(center+androidx.compose.ui.geometry.Offset(-24.dp.toPx(),0f))}
         val popup=ui.onNodeWithContentDescription("Arrow joystick")
         popup.assertIsDisplayed()
         val face=popup.fetchSemanticsNode().boundsInRoot
@@ -431,7 +488,7 @@ class KeyboardBarTest {
         ui.onNodeWithContentDescription("Arrow joystick").assertDoesNotExist()
         ui.runOnIdle {assertTrue(sent.isNotEmpty());assertTrue(sent.all {it=="left"})}
     }
-    @Test fun compactAndFullJoystickStayCenteredAtTheBottomAndSteerFromTheVisibleCenter() {
+    @Test fun joystickPreviewSitsAboveTheToolbarAndSteersFromTheFinger() {
         val keyboardVisible=mutableStateOf(false)
         ui.setContent {MaterialTheme {
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(top=40.dp,bottom=if(keyboardVisible.value) 220.dp else 0.dp)
@@ -463,25 +520,26 @@ class KeyboardBarTest {
             }
             // Begin near the left edge, not at the button's center.
             send(MotionEvent.ACTION_DOWN,left+4f,center.y)
+            ui.onNodeWithContentDescription("Arrow joystick").assertDoesNotExist()
+            send(MotionEvent.ACTION_MOVE,left+5f,center.y)
+            ui.runOnIdle {assertEquals("Tiny movement after an off-center press must stay neutral",before,sent.size)}
+            send(MotionEvent.ACTION_MOVE,left+4f,center.y-24f*density)
             val face=nativeBounds("Arrow joystick")
             val context=InstrumentationRegistry.getInstrumentation().targetContext
             InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()?.let {shot->File(context.cacheDir,"joystick-native-alignment-$visible.png").outputStream().use {shot.compress(Bitmap.CompressFormat.PNG,100,it)}}
             assertEquals(center.x,face.exactCenterX(),2f)
-            assertEquals(center.y,face.exactCenterY(),2f)
-            assertEquals((if(visible) 88f else 52f)*density,face.width().toFloat(),2f)
-            capture(if(visible) "joystick-full-centered" else "joystick-compact-centered",ui.onNodeWithContentDescription("Arrow joystick"))
-            send(MotionEvent.ACTION_MOVE,left+5f,center.y)
-            ui.runOnIdle {assertEquals("Tiny movement after an off-center press must stay neutral",before,sent.size)}
-            send(MotionEvent.ACTION_MOVE,center.x,center.y-40f)
+            assertTrue(face.bottom<logicalAnchor.top+origin.y)
+            assertEquals(96f*density,face.width().toFloat(),2f)
+            capture(if(visible) "joystick-full-above-toolbar" else "joystick-compact-above-toolbar",ui.onNodeWithContentDescription("Arrow joystick"))
             ui.runOnIdle {assertEquals(before+1,sent.size);assertEquals("up",sent.last())}
-            send(MotionEvent.ACTION_UP,center.x,center.y-40f)
+            send(MotionEvent.ACTION_UP,left+4f,center.y-24f*density)
             ui.onNodeWithContentDescription("Arrow joystick").assertDoesNotExist()
         }
     }
     @Test fun popupTapsUseTheExistingShiftModifier() {
         keyboard()
         ui.onNodeWithContentDescription("Shift").performTouchInput {click()}
-        ui.onNodeWithContentDescription("Arrow keys").performTouchInput {doubleClick()}
+        ui.onNodeWithContentDescription("Arrow keys").performTouchInput {click()}
         ui.onNodeWithContentDescription("Left arrow").performTouchInput {click()}
         ui.onNodeWithContentDescription("Shift").assertIsNotSelected()
         ui.onNodeWithContentDescription("Right arrow").performTouchInput {click()}
@@ -494,19 +552,7 @@ class KeyboardBarTest {
         capture("arrow-page-keys",ui.onNodeWithContentDescription("Arrow key popup"))
     }
     @Test fun nativeSingleTapClosesPopupAndOutsideKeysLeaveItOpen() {
-        keyboard();val bounds=nativeBounds("Arrow keys")
-        fun doubleTap() {
-            repeat(2) {index->
-                val down=SystemClock.uptimeMillis()
-                fun send(action: Int) {
-                    val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,bounds.exactCenterX(),bounds.exactCenterY(),0)
-                    InstrumentationRegistry.getInstrumentation().sendPointerSync(event);event.recycle()
-                }
-                send(MotionEvent.ACTION_DOWN);SystemClock.sleep(25);send(MotionEvent.ACTION_UP);ui.waitForIdle()
-                if(index==0) SystemClock.sleep(80)
-            }
-        }
-        doubleTap()
+        keyboard();nativeTap("Arrow keys")
         ui.onNodeWithContentDescription("Arrow key popup").assertIsDisplayed()
         ui.onNodeWithContentDescription("Arrow joystick").assertDoesNotExist()
         nativeTap("Escape")
@@ -518,8 +564,16 @@ class KeyboardBarTest {
         ui.runOnIdle {assertEquals(2,sent.size);assertEquals(0,keyboardToggles)}
     }
     private fun joystick(direction: String) {
-        val delta=when(direction) {"left"->androidx.compose.ui.geometry.Offset(-40f,0f);"right"->androidx.compose.ui.geometry.Offset(40f,0f);"up"->androidx.compose.ui.geometry.Offset(0f,-40f);else->androidx.compose.ui.geometry.Offset(0f,40f)}
-        ui.onNodeWithContentDescription("Arrow keys").performTouchInput {down(center);moveTo(center+delta);up()}
+        ui.onNodeWithContentDescription("Arrow keys").performTouchInput {
+            val distance=24.dp.toPx()
+            val delta=when(direction) {
+                "left"->androidx.compose.ui.geometry.Offset(-distance,0f)
+                "right"->androidx.compose.ui.geometry.Offset(distance,0f)
+                "up"->androidx.compose.ui.geometry.Offset(0f,-distance)
+                else->androidx.compose.ui.geometry.Offset(0f,distance)
+            }
+            down(center);moveTo(center+delta);up()
+        }
     }
     private fun capture(name: String,node: SemanticsNodeInteraction) {
         ui.waitForIdle()

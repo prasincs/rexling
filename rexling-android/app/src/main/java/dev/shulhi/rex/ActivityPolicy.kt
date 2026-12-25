@@ -6,8 +6,9 @@ import org.json.JSONObject
 /** Shared UI/service policy, called on the main thread. Episodes survive reconnects. */
 internal object CodexAttentionPolicy {
     const val ENABLED="experimental_codex_title_attention"
+    fun enabled(prefs: SharedPreferences)=prefs.getBoolean(ENABLED,true)
     fun apply(prefs: SharedPreferences,endpoint: String,records: List<ActivityRecord>,authoritative: Boolean): List<ActivityRecord> {
-        val enabled=prefs.getBoolean(ENABLED,false)
+        val enabled=enabled(prefs)
         val key="codex_attention_episodes:$endpoint"
         val before=prefs.getString(key,"{}").orEmpty()
         if(!enabled && before=="{}") return records

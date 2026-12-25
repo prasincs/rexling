@@ -62,6 +62,7 @@ unsafe extern "C" {
     fn rp_animation_tick(terminal: *mut c_void, now: u64, next: *mut u64, playing: *mut u8) -> i32;
     fn rp_graphics_init(decoder: Decoder) -> i32;
     fn rp_graphics_alloc(allocator: *const c_void, len: usize) -> *mut u8;
+    fn rp_graphics_free(allocator: *const c_void, ptr: *mut u8, len: usize);
     fn rp_images(
         terminal: *mut c_void,
         cw: *mut u32,
@@ -71,7 +72,7 @@ unsafe extern "C" {
     ) -> i32;
 }
 const MAX_BYTES: usize = 32 * 1024 * 1024;
-fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+fn open_png(bytes: &[u8]) -> Option<(png::Reader<std::io::Cursor<&[u8]>>, u32, u32, usize)> {
     let mut decoder = png::Decoder::new_with_limits(
         std::io::Cursor::new(bytes),
         png::Limits {
@@ -79,7 +80,7 @@ fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         },
     );
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = decoder.read_info().ok()?;
+    let reader = decoder.read_info().ok()?;
     let info = reader.info();
     let (w, h) = (info.width, info.height);
     let output = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
@@ -90,10 +91,15 @@ fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if size > 16 * 1024 * 1024 {
         return None;
     }
+    Some((reader, w, h, size))
+}
+fn decode_png_pixels(
+    mut reader: png::Reader<std::io::Cursor<&[u8]>>, w: u32, h: u32, size: usize,
+) -> Option<Vec<u8>> {
     let mut pixels = vec![0; size];
     let info = reader.next_frame(&mut pixels).ok()?;
     pixels.truncate(info.buffer_size());
-    let rgba = rgba(
+    rgba(
         &pixels,
         match info.color_type {
             png::ColorType::Rgba => 1,
@@ -104,8 +110,7 @@ fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         },
         w,
         h,
-    )?;
-    Some((w, h, rgba))
+    )
 }
 fn rgba(bytes: &[u8], format: u32, width: u32, height: u32) -> Option<Vec<u8>> {
     let count = (width as usize).checked_mul(height as usize)?;
@@ -138,6 +143,53 @@ fn rgba(bytes: &[u8], format: u32, width: u32, height: u32) -> Option<Vec<u8>> {
     }
     Some(out)
 }
+struct DecodeBuffer {
+    allocator: *const c_void,
+    data: *mut u8,
+    len: usize,
+}
+impl DecodeBuffer {
+    fn new(allocator: *const c_void, len: usize) -> Option<Self> {
+        let data = unsafe { rp_graphics_alloc(allocator, len) };
+        (!data.is_null()).then(|| Self { allocator, data, len })
+    }
+
+    fn finish(self, width: u32, height: u32) -> Decoded {
+        let decoded = Decoded { width, height, data: self.data, len: self.len };
+        std::mem::forget(self);
+        decoded
+    }
+}
+impl Drop for DecodeBuffer {
+    fn drop(&mut self) {
+        unsafe { rp_graphics_free(self.allocator, self.data, self.len) };
+    }
+}
+
+fn decode_png(allocator: *const c_void, bytes: &[u8]) -> Option<Decoded> {
+    let (mut reader, width, height, size) = open_png(bytes)?;
+    if reader.output_color_type() == (png::ColorType::Rgba, png::BitDepth::Eight)
+        && size == width as usize * height as usize * 4
+    {
+        // Decode RGBA straight into Ghostty's buffer. The PNG reader takes
+        // initialized storage, and the guard returns it on any decode error.
+        let buffer = DecodeBuffer::new(allocator, size)?;
+        let pixels = unsafe {
+            buffer.data.write_bytes(0, size);
+            std::slice::from_raw_parts_mut(buffer.data, size)
+        };
+        let info = reader.next_frame(pixels).ok()?;
+        if info.buffer_size() != size {
+            return None;
+        }
+        return Some(buffer.finish(width, height));
+    }
+    let pixels = decode_png_pixels(reader, width, height, size)?;
+    let buffer = DecodeBuffer::new(allocator, pixels.len())?;
+    unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), buffer.data, pixels.len()) };
+    Some(buffer.finish(width, height))
+}
+
 pub(crate) fn init() -> Result<()> {
     unsafe extern "C" fn decode(
         _: *mut c_void,
@@ -150,24 +202,10 @@ pub(crate) fn init() -> Result<()> {
             if data.is_null() || out.is_null() || len > 16 * 1024 * 1024 {
                 return false;
             }
-            let Some((width, height, pixels)) =
-                decode_png(unsafe { std::slice::from_raw_parts(data, len) })
-            else {
+            let Some(decoded) = decode_png(allocator, unsafe { std::slice::from_raw_parts(data, len) }) else {
                 return false;
             };
-            let buffer = unsafe { rp_graphics_alloc(allocator, pixels.len()) };
-            if buffer.is_null() {
-                return false;
-            }
-            unsafe {
-                std::ptr::copy_nonoverlapping(pixels.as_ptr(), buffer, pixels.len());
-                *out = Decoded {
-                    width,
-                    height,
-                    data: buffer,
-                    len: pixels.len(),
-                };
-            }
+            unsafe { *out = decoded };
             true
         })
         .unwrap_or(false)
@@ -354,7 +392,12 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(
-            decode_png(&bytes).unwrap().2,
+            {
+                let decoded = decode_png(std::ptr::null(), &bytes).unwrap();
+                let pixels = unsafe { std::slice::from_raw_parts(decoded.data, decoded.len).to_vec() };
+                unsafe { rp_graphics_free(std::ptr::null(), decoded.data, decoded.len) };
+                pixels
+            },
             [255, 0, 0, 255, 0, 0, 255, 64]
         );
         let mut terminal = Terminal::new(10, 5).unwrap();
@@ -371,7 +414,7 @@ mod tests {
             &*frame.images[0].image.rgba,
             &[255, 0, 0, 255, 0, 0, 255, 64]
         );
-        assert!(decode_png(b"not a png").is_none());
+        assert!(decode_png(std::ptr::null(), b"not a png").is_none());
     }
     #[test]
     fn placeholders_follow_text_and_animations_use_library_deadlines() {

@@ -106,6 +106,10 @@ fn enter_mods(text:&str)->Option<String> {
     let mods:Vec<&str>=[(1,"shift"),(4,"ctrl"),(2,"alt")].iter().filter(|(b,_)|bits&b!=0).map(|(_,m)|*m).collect();
     Some(mods.join("+"))
 }
+fn input_scrolls_to_bottom(value: &Value) -> bool {
+    value["type"] == "paste" || (value["type"] == "input" && value["preserveViewport"] != true)
+}
+
 fn input_event(paste:bool,text:&str)->Value {
     if paste {json!({"type":"paste","payload":{"text":text}})}
     // A real key event, so Rex encodes it for the program's keyboard mode:
@@ -116,12 +120,15 @@ fn input_event(paste:bool,text:&str)->Value {
 
 fn wheel_text(terminal: &mut Terminal, value: &Value, lines: i32) -> Result<Option<String>> {
     let flags = terminal.input_flags()?;
+    let shift = value["shift"] == true;
     let bytes = if flags & 1 != 0 {
-        terminal.wheel(lines > 0,
+        terminal.wheel(lines > 0, shift,
             value["col"].as_i64().unwrap_or(0) as i32,
             value["row"].as_i64().unwrap_or(0) as i32,
             value["cw"].as_u64().unwrap_or(1).clamp(1, 1024) as u32,
             value["ch"].as_u64().unwrap_or(1).clamp(1, 1024) as u32)?
+    } else if shift {
+        return Ok(Some(String::new()));
     } else if flags & 6 == 6 {
         match (flags & 8 != 0, lines < 0) {
             (true, true) => b"\x1bOA".to_vec(),
@@ -400,6 +407,7 @@ struct Actor {
     network_online: bool,
     connection_epoch: u64,
     other_owner: bool,
+    other_owned_blocks: BTreeSet<String>,
     data: Option<Data>,
     retained_floating: Option<RetainedFloating>,
     /// The multi-pane layout's other panes; empty, and inert, in the single-pane layout.
@@ -408,6 +416,7 @@ struct Actor {
     replica: Option<Replica>,
     control_token: Option<String>,
     data_resume: Option<Resume>,
+    last_data_resume_attempt: Option<(u64, tokio::time::Instant)>,
     phase: String,
     identity: String,
     server_version: String,
@@ -451,11 +460,15 @@ struct Actor {
     theme: Option<Value>,
     creating: bool,
     paused: bool,
+    background_disconnect_at: Option<tokio::time::Instant>,
     retry: Option<tokio::time::Instant>,
     backoff: u64,
     dirty: bool,
     preview_task: Option<PreviewTask>,
     summary_task: Option<SummaryTask>,
+    pending_tab_details: BTreeSet<String>,
+    sidebar_tab_task: Option<(u64,String,SummaryTask)>,
+    sidebar_tab_result: Value,
     pane_catalog_task: Option<SummaryTask>,
     pane_catalog: Value,
     activity_open: bool,
@@ -497,6 +510,7 @@ impl Actor {
             endpoint: None,
             server: String::new(),
             control: None,commands:Commands::default(),input_acks:VecDeque::new(),input_limit:8,batch_text:true,connect_task:None,network_online:true,connection_epoch:0,other_owner:false,
+            other_owned_blocks: BTreeSet::new(),
             data: None,
             retained_floating: None,
             mirror: Default::default(),
@@ -504,6 +518,7 @@ impl Actor {
             replica: None,
             control_token: None,
             data_resume: None,
+            last_data_resume_attempt: None,
             phase: "disconnected".into(),
             identity: String::new(),
             server_version: String::new(),
@@ -540,11 +555,15 @@ impl Actor {
             theme: None,
             creating: false,
             paused: false,
+            background_disconnect_at: None,
             retry: None,
             backoff: 1,
             dirty: false,
             preview_task: None,
             summary_task: None,
+            pending_tab_details: BTreeSet::new(),
+            sidebar_tab_task: None,
+            sidebar_tab_result: Value::Null,
             pane_catalog_task: None,
             pane_catalog: Value::Null,
             activity_open:false,monitoring:false,activity_task:None,activity_refresh:tokio::time::Instant::now(),
@@ -596,6 +615,7 @@ impl Actor {
             // Metrics fields, set separately: one more key in the macro above exceeds its recursion limit.
             state["dialFailures"]=json!(self.dial_failures);state["networkOnline"]=json!(self.network_online);
             state["lastConnect"]=self.last_connect.clone();
+            state["otherOwnedBlocks"]=json!(self.other_owned_blocks);state["sidebarTabResult"]=json!(self.sidebar_tab_result);
             if let Some(control)=self.control.as_mut() {
                 for (method,ms,sent) in control.rpc_timings.drain(..) {
                     self.rpc_serial+=1;
@@ -642,7 +662,7 @@ impl Actor {
         loop {
             // RPC replies can carry earlier events; consume those before reading the socket again.
             if let Some(event)=self.control.as_mut().and_then(|c|c.events.pop_front()) {
-                if let Err(error)=self.event(event).await {self.recover("event",error);}
+                if !self.paused && let Err(error)=self.event(event).await {self.recover("event",error);}
                 continue;
             }
             if !self.input_acks.iter().any(|ack|ack.paste) && self.commands.ready(self.input_acks.len(),self.input_limit) {
@@ -662,7 +682,12 @@ impl Actor {
             let mirror_due = self.mirror.due().filter(|_| self.visible);
             let mirror_retry = self.mirror.retry_due().filter(|_| self.visible && active && self.control.is_some());
             let undo_expires = self.undo_close.as_ref().map(|close| close.expires);
+            let background_disconnect_at = self.background_disconnect_at;
             tokio::select! {
+                _ = async { if let Some(at) = background_disconnect_at { tokio::time::sleep_until(at).await; } else { pending::<()>().await; } } => {
+                    self.lose_connections();
+                    self.publish();
+                },
                 _ = async { if let Some(expires) = undo_expires { tokio::time::sleep_until(expires).await; } else { pending::<()>().await; } } => {
                     self.undo_close = None;
                     self.publish();
@@ -684,7 +709,7 @@ impl Actor {
                     // sliding locally and runs out of overscan rows while it waits for this frame.
                     if value["type"]=="scroll" {self.execute_command(value).await;if self.dirty {render_at=tokio::time::Instant::now();}continue;}
                     if matches!(value["type"].as_str(),Some("connect"|"retry"|"network"|"resume"|"activity")) {maintenance_at=tokio::time::Instant::now();}
-                    if value["type"]=="network" {
+                    if matches!(value["type"].as_str(),Some("network"|"edit_sidebar_tab")) {
                         self.execute_command(value).await;
                     } else if matches!(value["type"].as_str(),Some("monitor"|"connect"|"disconnect"|"pause"|"retry")) {
                         self.commands.clear();self.execute_command(value).await;
@@ -733,7 +758,7 @@ impl Actor {
                 },
                 message=async {match &mut self.control{Some(c)=>c.next_message().await,None=>pending().await}}=>{
                     match message {
-                        Ok(message)=>if message["type"]=="event" && let Err(e)=self.event(message).await {self.recover("event",e);},
+                        Ok(message)=>if !self.paused && message["type"]=="event" && let Err(e)=self.event(message).await {self.recover("event",e);},
                         Err(e)=>self.recover("control_read",e),
                     }
                 },
@@ -742,6 +767,7 @@ impl Actor {
                         Ok(chunk)=>{
                             let result=self.replica.as_mut().context("terminal replica missing").and_then(|r|r.feed(&chunk));
                             if let Err(e)=result {
+                                if self.paused {self.recover("data_decode",e);continue;}
                                 self.error=format!("Terminal state could not be decoded: {e}");self.error_source="data_decode";self.error_kind="decode";
                                 self.data=None;self.replica=None;self.data_resume=None;self.phase="error".into();self.controlled=false;self.publish();
                             } else {
@@ -749,7 +775,7 @@ impl Actor {
                                 self.update_apcs();
                             }
                         }
-                        Err(e)=>self.recover("data_read",e),
+                        Err(e)=>self.recover_terminal_stream(e).await,
                     }
                 },
                 event = self.mirror.next(), if self.visible && active && self.control.is_some() => {
@@ -789,9 +815,46 @@ impl Actor {
                         self.publish();
                     }
                 },
+                result=async {match &mut self.sidebar_tab_task {Some((_,_,task))=>task.await,None=>pending().await}}=>{
+                    if let Some((request,session,_))=self.sidebar_tab_task.take() {
+                        if let Ok(change)=&result {
+                            self.activity_full=true;
+                            if let (Some(before),Some(tabs))=(change["before"].as_str(),self.session_details.get_mut(&session).and_then(|detail| detail.get_mut("tabItems")).and_then(Value::as_array_mut))
+                                && let Some(from)=tabs.iter().position(|tab| tab["id"]==change["id"])
+                                && (before.is_empty() || tabs.iter().any(|tab| tab["id"]==before)) {
+                                let moved=tabs.remove(from);
+                                let destination=tabs.iter().position(|tab| tab["id"]==before).unwrap_or(tabs.len());
+                                tabs.insert(destination,moved);
+                            }
+                        }
+                        self.pending_tab_details.insert(session);
+                        self.start_tab_details();
+                        self.sidebar_tab_result=json!({"request":request,"error":result.err().map(|error|error.to_string()).unwrap_or_default()});
+                        self.publish();
+                    }
+                },
                 result=async {match &mut self.summary_task {Some(task)=>task.await,None=>pending().await}}=>{
                     self.summary_task=None;
-                    if let Ok(details)=result {self.session_details=details;self.publish();}
+                    if let Ok(details)=result {
+                        if let Some(details)=details.as_object() {
+                            for (id,detail) in details {
+                                let mut updated=detail.clone();
+                                if let Some(tabs)=updated["tabItems"].as_array_mut() {
+                                    for tab in tabs {
+                                        if tab["programs"].is_null() {
+                                            if let Some(old)=self.session_details[id]["tabItems"].as_array().into_iter().flatten()
+                                                .find(|old| old["id"]==tab["id"] && old["block"]==tab["block"]) {
+                                                for field in ["programs","title","directory"] { tab[field]=old[field].clone(); }
+                                            }
+                                        }
+                                    }
+                                }
+                                self.session_details[id]=updated;
+                            }
+                        }
+                        self.publish();
+                    }
+                    self.start_tab_details();
                 },
                 result=async {match &mut self.pane_catalog_task {Some(task)=>task.await,None=>pending().await}}=>{
                     self.pane_catalog_task=None;
@@ -848,6 +911,7 @@ impl Actor {
                             let monitoring=self.monitoring;
                             endpoint.times.reset();self.dial_started=Some(now);
                             self.connect_task=Some(Box::pin(async move {
+                                endpoint.wait_for_network().await?;
                                 if monitoring {Control::connect(endpoint,token.as_deref(),Trace::default()).await}
                                 else {Control::connect_workspace(endpoint,token.as_deref()).await}
                             }));
@@ -884,7 +948,7 @@ impl Actor {
                         }
                     }
                 },
-                _=async {if active {heartbeat.tick().await;}else{pending::<()>().await;}}=>{
+                _=async {if active || background_disconnect_at.is_some() {heartbeat.tick().await;}else{pending::<()>().await;}}=>{
                     let result=async {
                         if let Some(c)=&mut self.control{c.ping().await?;}
                         if let Some(d)=&mut self.data{d.ping().await?;}
@@ -896,12 +960,21 @@ impl Actor {
         }
         self.disconnect().await;
     }
+    fn start_tab_details(&mut self) {
+        if self.summary_task.is_some() || self.phase != "connected" { return; }
+        let Some(endpoint) = self.endpoint.clone() else { return };
+        let Some(id) = self.pending_tab_details.pop_first() else { return };
+        let own = self.control.as_ref().and_then(Control::client_id).unwrap_or("").to_owned();
+        self.summary_task = Some(summary_task(endpoint, json!([{"session_id":id}]), own, true));
+    }
+
     async fn close_retained_floating(&mut self) {
         if let Some(mut pane)=self.retained_floating.take() {
             let _=tokio::time::timeout(Duration::from_secs(2),pane.data.close()).await;
         }
     }
     async fn disconnect(&mut self) {
+        self.background_disconnect_at = None;
         self.program_resume = None;
         self.server_version.clear();
         self.server_version_reply = None;
@@ -912,9 +985,13 @@ impl Actor {
         self.mirror=Default::default();
         self.stale_session.clear();
         self.commands.clear();self.input_acks.clear();
-        self.connect_task=None;self.other_owner=false;
+        self.connect_task=None;self.other_owner=false;self.other_owned_blocks.clear();
         self.preview_task = None;
         self.summary_task = None;
+        self.pending_tab_details.clear();
+        if let Some((request,_,_))=self.sidebar_tab_task.take() {
+            self.sidebar_tab_result=json!({"request":request,"error":"Connection interrupted. Check the tab before trying again."});
+        }
         self.pane_catalog_task = None;
         self.pane_catalog = Value::Null;
         self.activity_task=None;
@@ -926,6 +1003,7 @@ impl Actor {
         self.retry = None;
         self.control_token = None;
         self.data_resume = None;
+        self.last_data_resume_attempt = None;
         if let Some(mut d) = self.data.take() {
             let _ = tokio::time::timeout(Duration::from_secs(2), d.close()).await;
         }
@@ -936,6 +1014,7 @@ impl Actor {
         self.owned_blocks.clear();
     }
     fn lose_connections(&mut self) {
+        self.background_disconnect_at = None;
         self.program_resume = None;
         self.server_version.clear();
         self.server_version_reply = None;
@@ -945,9 +1024,13 @@ impl Actor {
         self.mirror.clear();
         self.progress_reports.clear();self.activity_dirty=true;
         self.commands.clear();self.input_acks.clear();
-        self.connect_task=None;self.other_owner=false;
+        self.connect_task=None;self.other_owner=false;self.other_owned_blocks.clear();
         self.preview_task = None;
         self.summary_task = None;
+        self.pending_tab_details.clear();
+        if let Some((request,_,_))=self.sidebar_tab_task.take() {
+            self.sidebar_tab_result=json!({"request":request,"error":"Connection interrupted. Check the tab before trying again."});
+        }
         self.pane_catalog_task = None;
         self.activity_task=None;
         self.program_task = None;
@@ -960,18 +1043,111 @@ impl Actor {
         }
         self.controlled = false;
     }
+    async fn recover_terminal_stream(&mut self, error: anyhow::Error) {
+        const FAST_RESUME_TIMEOUT: Duration = Duration::from_millis(1500);
+        const FAST_RESUME_COOLDOWN: Duration = Duration::from_secs(10);
+        let error = error.context("Terminal stream interrupted");
+        if self.phase == "connected" && !self.paused && self.network_online
+            && self.control.is_some() && self.replica.is_some()
+            && let (Some(endpoint), Some(data)) = (self.endpoint.as_ref(), self.data.as_ref())
+            && data.resume_ms > 0
+        {
+            let now = tokio::time::Instant::now();
+            let nonce = data.nonce;
+            if !self.last_data_resume_attempt.is_some_and(|(last_nonce, last)| {
+                last_nonce == nonce && now.duration_since(last) < FAST_RESUME_COOLDOWN
+            }) {
+                self.last_data_resume_attempt = Some((nonce, now));
+                let resume = self.data.take().expect("active terminal stream").disconnect();
+                match tokio::time::timeout(FAST_RESUME_TIMEOUT, resume.clone().connect(endpoint)).await {
+                    Ok(Ok(data)) => {
+                        self.data = Some(data);
+                        return;
+                    }
+                    _ => self.data_resume = Some(resume),
+                }
+            }
+        }
+        self.recover("data_read",anyhow::anyhow!("{error:#}"));
+    }
+
     fn recover(&mut self, source: &'static str, error: anyhow::Error) {
         let input_pending=!self.input_acks.is_empty();
         self.lose_connections();
         if input_pending {self.notice="Request outcome is uncertain; input was not resent".into();}
         self.error_source=source;self.error_kind=error_kind(&error);self.dial_failures=self.dial_failures.saturating_add(1);
-        self.error = error.to_string();
+        self.error = format!("{error:#}");
         if self.endpoint.is_some() && !self.paused {
             self.phase = "reconnecting".into();
             self.retry = self.network_online.then(||tokio::time::Instant::now() + Duration::from_secs(self.backoff));
             self.backoff = (self.backoff * 2).min(15);
         }
         self.publish();
+    }
+
+    async fn pause(&mut self, keep_alive: Duration) {
+        if self.paused {
+            if keep_alive.is_zero() && self.background_disconnect_at.is_some() {
+                self.lose_connections();
+                self.publish();
+            }
+            return;
+        }
+
+        let deadline = tokio::time::Instant::now() + keep_alive;
+        // Publish "paused" first: the release below can take up to 2 s, and a "connected" state read
+        // in that window would undo the app's paused state and look like a background connect.
+        if self.endpoint.is_some() {
+            self.phase = "paused".into();
+            self.error_source="pause";self.error_kind="none";
+            self.publish();
+        }
+        let released = tokio::time::timeout(Duration::from_secs(2),self.release_session_panes()).await;
+        self.paused = true;
+        self.retry = None;
+        if self.phase=="connected" && self.control.is_some() && matches!(released, Ok(Ok(())))
+            && deadline>tokio::time::Instant::now() {
+            self.background_disconnect_at = Some(deadline);
+            self.input_acks.clear();
+            self.retained_floating = None;
+            self.program_resume = None;
+            self.undo_close = None;
+            self.clipboard = Value::Null;
+        } else {
+            self.lose_connections();
+        }
+        if self.endpoint.is_some() {self.phase = "paused".into();}
+        self.publish();
+    }
+
+    async fn resume(&mut self) {
+        if !self.paused {return;}
+        if self.background_disconnect_at.take().is_some_and(|at| at>tokio::time::Instant::now()) {
+            let refreshed = tokio::time::timeout(Duration::from_secs(3),async {
+                // Reconcile changes made on the desktop while the app was paused.
+                self.refresh_session_catalog().await?;
+                self.refresh_close_view().await
+            }).await;
+            if matches!(refreshed, Ok(Ok(_))) {
+                self.paused = false;
+                self.phase = "connected".into();
+                self.backoff = 1;
+                self.error.clear();
+                self.activity_full = true;
+                self.activity_refresh = tokio::time::Instant::now();
+                self.program_refresh = self.activity_refresh;
+                self.publish();
+                return;
+            }
+        }
+        if self.control.is_some() {self.lose_connections();}
+        self.paused = false;
+        if self.endpoint.is_some() {
+            self.retry = self.network_online.then(tokio::time::Instant::now);
+            self.phase = "reconnecting".into();
+            self.error_source="resume";self.error_kind="none";
+            self.publish();
+        }
     }
     fn clear_ended_session(&mut self, session: String) {
         if self.selected_session == session { self.undo_close = None; }
@@ -990,11 +1166,16 @@ impl Actor {
         self.dirty = false;
         self.controlled = false;
         self.other_owner = false;
+        self.other_owned_blocks.clear();
         self.clipboard = Value::Null;
         self.commands.discard_input();
         self.preview_task = None;
         self.program_task = None;
         self.summary_task = None;
+        self.pending_tab_details.clear();
+        if let Some((request,_,_))=self.sidebar_tab_task.take() {
+            self.sidebar_tab_result=json!({"request":request,"error":"Connection interrupted. Check the tab before trying again."});
+        }
         self.preview_updates.clear();
         if let Ok(mut shared) = self.shared.lock() {
             shared.pending_previews.clear();
@@ -1110,6 +1291,7 @@ impl Actor {
     fn set_view(&mut self, view: &Value) {
         self.stale_session.clear();
         self.other_owner=false;
+        self.other_owned_blocks.clear();
         let client = self
             .control
             .as_ref()
@@ -1145,13 +1327,20 @@ impl Actor {
                         continue;
                     }
                     let id = block["block_id"].as_str().unwrap_or("");
-                    if !id.is_empty() && !client.is_empty() && block["owner"].as_str() == Some(client) {
-                        self.owned_blocks.insert(id.to_owned());
+                    let owner = block["owner"].as_str().filter(|owner| !owner.is_empty());
+                    let owned_here = owner == Some(client);
+                    let owned_elsewhere = owner.is_some() && !owned_here;
+                    if !id.is_empty() {
+                        if owned_here {
+                            self.owned_blocks.insert(id.to_owned());
+                        } else if owned_elsewhere {
+                            self.other_owned_blocks.insert(id.to_owned());
+                        }
                     }
                     if id == self.selected_block {
                         selected_exists = true;
-                        self.controlled = block["owner"].as_str() == Some(client);
-                        self.other_owner=block["owner"].as_str().is_some_and(|owner|!owner.is_empty() && owner!=client);
+                        self.controlled = owned_here;
+                        self.other_owner = owned_elsewhere;
                         if self.controlled {clear_ownership_error(&mut self.error);}
                     }
                     blocks.push(
@@ -1351,6 +1540,7 @@ impl Actor {
         };
         let events: Vec<_>=replica.events.drain(..).collect();
         let clipboard=replica.clipboard_write.take();
+        if self.paused {return;}
         let changed=!events.is_empty() || clipboard.is_some();
         if let Some(text)=clipboard {
             self.clipboard_serial+=1;
@@ -1387,7 +1577,13 @@ impl Actor {
             navigation.is_some_and(|id|id<self.latest_navigation.load(Ordering::Acquire)) {return;}
         let tab_move=if value["type"]=="move_tab" {value["requestId"].as_u64()} else {None};
         let pane_move=if value["type"]=="move_pane" {value["requestId"].as_u64()} else {None};
-        if let Err(error)=self.command(value).await {self.command_error(error,navigation,false);}
+        let sidebar_tab=if value["type"]=="edit_sidebar_tab" {value["requestId"].as_u64()} else {None};
+        if let Err(error)=self.command(value).await {
+            if let Some(request)=sidebar_tab {
+                self.sidebar_tab_result=json!({"request":request,"error":error.to_string()});
+                self.publish();
+            } else {self.command_error(error,navigation,false);}
+        }
         // Acknowledge failures too, so an optimistic order can roll back without retrying a mutation.
         if let Some(id)=tab_move {self.tab_move_id=id;self.publish();}
         if let Some(id)=pane_move {self.pane_move_id=id;self.publish();}
@@ -1419,8 +1615,11 @@ impl Actor {
         // Render only if typing actually moved the viewport. An unconditional render here
         // publishes an unchanged frame and starts the 16 ms render throttle just before
         // the echo arrives, so every echo waited a full frame interval.
-        let scrolled_back=self.screen.as_ref().is_some_and(|f|f.scroll_offset+f.scroll_visible<f.scroll_total);
-        if !click && let Some(replica)=self.replica.as_mut().filter(|r|r.ready()) {replica.terminal()?.scroll_to_bottom();if scrolled_back {self.dirty=true;}}
+        if input_scrolls_to_bottom(&value)
+            && let Some(replica)=self.replica.as_mut().filter(|r|r.ready()) {
+            replica.terminal()?.scroll_to_bottom();
+            if self.screen.as_ref().is_some_and(|f|f.scroll_offset+f.scroll_visible<f.scroll_total) {self.dirty=true;}
+        }
         // Unlike terminal.write, block.event is serialized by Rex on this connection.
         // An unidentified key with text preserves our already-encoded input bytes;
         // it bypasses Lua bindings, matching the previous raw-write behavior.
@@ -1495,6 +1694,10 @@ impl Actor {
     async fn command(&mut self, value: Value) -> Result<()> {
         let kind=value["type"].as_str().context("command type missing")?;
         ensure!(!self.monitoring || matches!(kind,"monitor"|"connect"|"disconnect"|"network"|"retry"|"activity_seen"),"Background monitor is read-only");
+        if self.background_disconnect_at.is_some() && !matches!(kind,
+            "connect"|"disconnect"|"network"|"pause"|"resume"|"retry"|"preview"|"theme"|"activity"|"activity_seen"|"mirror"|"mirror_obscured"|"edit_sidebar_tab") {
+            return Ok(());
+        }
         match kind {
             "program_resume" => {
                 let target = self.input_target();
@@ -1619,18 +1822,17 @@ impl Actor {
             }
             "sessions_info" => {
                 if self.phase == "connected" {
-                    let sessions = self.sessions.clone();
-                    let own = self
-                        .control
-                        .as_ref()
-                        .and_then(Control::client_id)
-                        .unwrap_or("")
-                        .to_owned();
-                    self.summary_task = Some(summary_task(
-                        self.endpoint.clone().context("no server")?,
-                        sessions,
-                        own,
-                    ));
+                    if let Some(id) = value["session"].as_str() {
+                        if self.sessions.as_array().into_iter().flatten().any(|session| session["session_id"]==id) {
+                            self.pending_tab_details.insert(id.to_owned());
+                            self.start_tab_details();
+                        }
+                    } else if self.summary_task.is_none() {
+                        let own = self.control.as_ref().and_then(Control::client_id).unwrap_or("").to_owned();
+                        self.summary_task = Some(summary_task(
+                            self.endpoint.clone().context("no server")?, self.sessions.clone(), own, false,
+                        ));
+                    }
                 }
             }
             "pane_catalog" => {
@@ -1640,6 +1842,21 @@ impl Actor {
                     self.publish();
                 } else if self.phase=="connected" && self.pane_catalog_task.is_none() {
                     self.pane_catalog_task=Some(pane_catalog_task(self.endpoint.clone().context("no server")?));
+                    self.publish();
+                }
+            }
+            "edit_sidebar_tab" => {
+                let request=value["requestId"].as_u64().context("tab action ID required")?;
+                let session=value["session"].as_str().unwrap_or("").to_owned();
+                let endpoint=self.endpoint.clone().filter(|_| self.phase=="connected" && !self.paused && !self.creating);
+                let valid=self.sessions.as_array().into_iter().flatten().any(|entry| entry["session_id"]==session);
+                if let Some(endpoint)=endpoint.filter(|_| valid && !session.is_empty() && self.sidebar_tab_task.is_none()) {
+                    self.sidebar_tab_task=Some((request,session,Box::pin(async move {
+                        tokio::time::timeout(Duration::from_secs(8),edit_sidebar_tab(endpoint,&value)).await
+                            .context("The tab request timed out. Check the tab before trying again.")?
+                    })));
+                } else {
+                    self.sidebar_tab_result=json!({"request":request,"error":"That tab is unavailable. Refresh the sidebar and try again."});
                     self.publish();
                 }
             }
@@ -1742,7 +1959,11 @@ impl Actor {
             }
             "rename_tab" | "rename_pane" | "float_pane" | "dock_pane" | "resize_floating" | "minimize_floating" | "place_pane" => {
                 ensure!(self.visible && !self.paused && self.phase=="connected" && !self.creating,"Connect before editing a terminal");
-                self.refresh_view().await?;
+                // Minimize targets a stable layer ID, which Rex validates on mutation.
+                // The post-mutation refresh reconciles focus and the complete layout.
+                if value["type"]!="minimize_floating" {
+                    self.refresh_view().await?;
+                }
                 let (method,args)=terminal_edit_call(&self.windows,&self.selected_session,&value)?;
                 self.error.clear();
                 // Send once: never repeat a layout mutation after an uncertain reply.
@@ -1800,7 +2021,6 @@ impl Actor {
                 if self.selected_session != session {
                     self.undo_close = None;
                     self.preview_task = None;
-                    self.summary_task = None;
                     self.program_task = None;
                     self.programs = json!({});
                     self.directories = json!({});self.titles=json!({});self.working=json!([]);self.title_owners=json!({});self.title_events.clear();self.process_events.clear();
@@ -1835,6 +2055,11 @@ impl Actor {
                 self.awaiting_pane_selection = false;
                 self.set_view(&attached["view"]);
                 self.error.clear();
+                if value["createTab"] == true {
+                    let args = self.new_tab_arguments();
+                    self.create_terminal("session.new_window",args,false).await?;
+                    return Ok(());
+                }
                 if let Some(block)=value["block"].as_str() {
                     ensure!(self.windows.as_array().into_iter().flatten().any(|w|w["blocks"].as_array().into_iter().flatten().any(|b|b["id"]==block)),"This pane is no longer available. Refresh activity.");
                     if value["restoreMinimized"] == true { self.restore_minimized(block).await?; }
@@ -1928,12 +2153,8 @@ impl Actor {
                     value["session"].as_str() == Some(self.selected_session.as_str()),
                     "The selected session changed; try again"
                 );
-                let layout = json!({"block":{"flavor":"com.superlogical.terminal.shell"}});
                 let (method, args) = if value["type"] == "new_tab" {
-                    (
-                        "session.new_window",
-                        json!({"session_id":self.selected_session,"window_label":format!("Terminal {}", self.windows.as_array().map_or(0, Vec::len) + 1),"layout":layout,"focus":false}),
-                    )
+                    ("session.new_window",self.new_tab_arguments())
                 } else {
                     let anchor=split_anchor(&self.windows,&value)?;
                     (
@@ -1941,25 +2162,8 @@ impl Actor {
                         new_split_arguments(&self.selected_session,anchor,&value)?,
                     )
                 };
-                self.creating = true;
-                self.error.clear();
-                self.publish();
-                // Creation is sent once. A lost reply must never duplicate a shell.
-                let result = self
-                    .control
-                    .as_mut()
-                    .context("not connected")?
-                    .call(method, args)
-                    .await?;
-                let block = result["block_ids"][0]
-                    .as_str()
-                    .context("Server created no terminal block")?
-                    .to_owned();
                 let keep_tiled=value["type"]=="new_pane" && value["keepTiled"]==true;
-                if keep_tiled {self.refresh_view().await?;}
-                self.open_block_with_layout(block,keep_tiled).await?;
-                self.creating = false;
-                self.publish();
+                self.create_terminal(method,args,keep_tiled).await?;
             }
             "theme" => {
                 let args = value["args"].clone();
@@ -2084,7 +2288,7 @@ impl Actor {
                 if value["type"]=="resize" && !self.controlled {return Ok(());}
                 ensure!(self.controlled, "Take control before typing");
                 let kind = value["type"].as_str().unwrap();
-                if kind != "resize"
+                if input_scrolls_to_bottom(&value)
                     && let Some(replica) = self.replica.as_mut().filter(|r| r.ready())
                 {
                     replica.terminal()?.scroll_to_bottom();
@@ -2108,29 +2312,13 @@ impl Actor {
                 }
             }
             "pause" => {
-                // Publish "paused" first: the release below can take up to 2 s, and a "connected"
-                // state read in that window would undo the app's paused state and look like a
-                // background connect.
-                self.paused = true;
-                self.retry = None;
-                if self.endpoint.is_some() {
-                    self.phase = "paused".into();
-                    self.error_source="pause";self.error_kind="none";
-                    self.publish();
-                }
-                // Always drop connections after this bounded explicit-release attempt.
-                let _=tokio::time::timeout(Duration::from_secs(2),self.release_session_panes()).await;
-                self.lose_connections();
-                self.publish();
+                let seconds = value["keepAliveSeconds"].as_u64().unwrap_or(0).min(30*60);
+                self.pause(Duration::from_secs(seconds)).await;
             }
             "resume" => {
-                self.paused = false;
-                if self.endpoint.is_some() && self.control.is_none() {
-                    self.retry = self.network_online.then(tokio::time::Instant::now);
-                    self.phase = "reconnecting".into();
-                    self.error_source="resume";self.error_kind="none";
-                    self.publish();
-                }
+                // Android's elapsed time includes device sleep. The runtime timer can stop during suspend.
+                if value["backgroundExpired"]==true && self.background_disconnect_at.is_some() {self.lose_connections();}
+                self.resume().await;
             }
             "refresh" => {
                 self.sessions = self
@@ -2178,6 +2366,25 @@ impl Actor {
     async fn open_block(&mut self, block: String) -> Result<()> {
         self.open_block_with_layout(block,false).await
     }
+    fn new_tab_arguments(&self) -> Value {
+        json!({"session_id":self.selected_session,"window_label":format!("Terminal {}", self.windows.as_array().map_or(0, Vec::len) + 1),
+            "layout":{"block":{"flavor":"com.superlogical.terminal.shell"}},"focus":false})
+    }
+
+    async fn create_terminal(&mut self,method: &str,args: Value,keep_tiled: bool) -> Result<()> {
+        self.creating = true;
+        self.error.clear();
+        self.publish();
+        // A lost creation reply must never duplicate a shell.
+        let result = self.control.as_mut().context("not connected")?.call(method,args).await?;
+        let block = result["block_ids"][0].as_str().context("Server created no terminal block")?.to_owned();
+        if keep_tiled {self.refresh_view().await?;}
+        self.open_block_with_layout(block,keep_tiled).await?;
+        self.creating = false;
+        self.publish();
+        Ok(())
+    }
+
     async fn restore_minimized(&mut self, block: &str) -> Result<()> {
         if let Some((_, pane)) = minimized_pane(&self.windows, block) {
             let layer = pane["layerId"].as_str().context("Floating layer is unavailable")?.to_owned();
@@ -2603,7 +2810,83 @@ fn program_task(endpoint: Endpoint, session: String, ids: Vec<String>) -> Progra
         .context("program metadata timed out")?
     })
 }
-fn summary_task(endpoint: Endpoint, sessions: Value, own: String) -> SummaryTask {
+fn tab_terminal_ids(window: &Value) -> Vec<&str> {
+    window["layers"].as_array().into_iter().flatten()
+        .flat_map(|layer| layer["blocks"].as_array().into_iter().flatten())
+        .filter(|block| block["creator_name"]=="com.superlogical.terminal")
+        .filter_map(|block| block["block_id"].as_str()).collect()
+}
+
+fn sidebar_tab_call(view: &Value,value: &Value) -> Result<(&'static str,Value)> {
+    let session=value["session"].as_str().context("session ID required")?;
+    let id=value["id"].as_str().filter(|id| !id.is_empty()).context("tab ID required")?;
+    let window=view["windows"].as_array().into_iter().flatten().find(|w| w["window_id"]==id)
+        .context("That tab is no longer available")?;
+    let mut args=json!({"session_id":session,"window_id":id});
+    if let Some(label)=value["label"].as_str() {
+        let label=label.trim();
+        ensure!(label.chars().count()<=128 && !label.chars().any(char::is_control),
+            "Use a single-line name of at most 128 characters");
+        args["label"]=json!(label);
+        Ok(("session.set_window_label",args))
+    } else if let Some(before)=value["before"].as_str() {
+        if !before.is_empty() {
+            ensure!(before!=id && view["windows"].as_array().into_iter().flatten().any(|w|w["window_id"]==before),
+                "The destination tab is no longer available");
+            args["before_window_id"]=json!(before);
+        }
+        Ok(("session.move_window",args))
+    } else {
+        ensure!(value["blocks"]==json!(tab_terminal_ids(window)),
+            "This tab changed while you were confirming. Review it before closing.");
+        Ok(("session.close_window",args))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn sidebar_tab_close_uses_the_requested_window_and_rejects_changed_panes() {
+    let terminal=|id: &str| json!({"block_id":id,"creator_name":"com.superlogical.terminal"});
+    let view=json!({"windows":[
+        {"window_id":"other","layers":[{"blocks":[terminal("different")]}]},
+        {"window_id":"w","layers":[{"blocks":[terminal("a")]},{"state":"minimized","blocks":[terminal("b")]}]}
+    ]});
+    let mut close=json!({"session":"s","id":"w","blocks":["a","b"]});
+    let (method,args)=sidebar_tab_call(&view,&close).unwrap();
+    assert_eq!(method,"session.close_window");
+    assert_eq!(args,json!({"session_id":"s","window_id":"w"}));
+    close["blocks"]=json!(["a"]);
+    assert!(sidebar_tab_call(&view,&close).is_err());
+    let (method,args)=sidebar_tab_call(&view,&json!({"session":"s","id":"w","label":" Build "})).unwrap();
+    assert_eq!(method,"session.set_window_label");
+    assert_eq!(args,json!({"session_id":"s","window_id":"w","label":"Build"}));
+    assert!(sidebar_tab_call(&view,&json!({"session":"s","id":"missing","label":"Build"})).is_err());
+    let (method,args)=sidebar_tab_call(&view,&json!({"session":"s","id":"w","before":"other"})).unwrap();
+    assert_eq!(method,"session.move_window");
+    assert_eq!(args,json!({"session_id":"s","window_id":"w","before_window_id":"other"}));
+    assert!(sidebar_tab_call(&view,&json!({"session":"s","id":"w","before":"missing"})).is_err());
+    assert!(sidebar_tab_call(&view,&json!({"session":"s","id":"w","before":"w"})).is_err());
+    let (_,args)=sidebar_tab_call(&view,&json!({"session":"s","id":"w","before":""})).unwrap();
+    assert_eq!(args,json!({"session_id":"s","window_id":"w"}));
+}
+
+async fn edit_sidebar_tab(endpoint: Endpoint,value: &Value) -> Result<Value> {
+    let session=value["session"].as_str().context("session ID required")?;
+    // Attach independently so a sidebar edit cannot switch the viewed session or take pane ownership.
+    let mut editor=Control::connect(endpoint,None,Trace::default()).await?;
+    let result=async {
+        let label=if value["blocks"].is_array() {"rex-android-close"} else {"rex-android-rename"};
+        editor.call("client.set_label",json!({"label":label})).await?;
+        let attached=editor.attach(session).await?;
+        let (method,args)=sidebar_tab_call(&attached["view"],value)?;
+        editor.call(method,args).await?;
+        Ok(json!({"id":value["id"],"before":value["before"]}))
+    }.await;
+    let _=editor.close().await;
+    result
+}
+
+fn summary_task(endpoint: Endpoint, sessions: Value, own: String, enrich_tabs: bool) -> SummaryTask {
     Box::pin(async move {
         tokio::time::timeout(Duration::from_secs(8), async {
             let mut control = Control::connect(endpoint, None, Trace::default()).await?;
@@ -2678,9 +2961,37 @@ fn summary_task(endpoint: Endpoint, sessions: Value, own: String) -> SummaryTask
                         .flat_map(|l| l["blocks"].as_array().into_iter().flatten())
                         .filter(|b| b["creator_name"] == "com.superlogical.terminal")
                         .count();
+                    let mut tab_items: Vec<_> = windows.as_array().into_iter().flatten().filter_map(|window| {
+                        let window_id = window["window_id"].as_str()?;
+                        let focused = window["focused_block_id"].as_str();
+                        let block = window["layers"].as_array().into_iter().flatten()
+                            .filter(|layer| layer["state"] != "minimized")
+                            .flat_map(|layer| layer["blocks"].as_array().into_iter().flatten())
+                            .filter(|block| block["creator_name"] == "com.superlogical.terminal")
+                            .filter_map(|block| Some((block["block_id"].as_str()?, block["label"].as_str())))
+                            .min_by_key(|(id, _)| Some(*id) != focused);
+                        let (block_id, fallback) = block.unwrap_or(("", None));
+                        Some(json!({"id":window_id,"label":window["label"],"block":block_id,"paneLabel":fallback,"blocks":tab_terminal_ids(window)}))
+                    }).collect();
+                    if enrich_tabs {
+                        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+                        for tab in &mut tab_items {
+                            let Some(block) = tab["block"].as_str().filter(|id| !id.is_empty()) else { continue };
+                            let metadata = tokio::time::timeout_at(deadline, async {
+                                let process = control.terminal(id, block, "process", json!({})).await.unwrap_or(Value::Null);
+                                let title = control.terminal(id, block, "title", json!({})).await.unwrap_or(Value::Null);
+                                (process, title)
+                            }).await;
+                            let Ok((process,title)) = metadata else { break };
+                            if process.is_null() && title.is_null() { continue; }
+                            tab["programs"] = program_candidates(&process, &Value::Null, &title);
+                            tab["title"] = json!(program_title(&process, &Value::Null, &title));
+                            tab["directory"] = json!(program_directory(&process));
+                        }
+                    }
                     details.insert(
                         id.to_owned(),
-                        json!({"attachment":attachment,"tabs":tabs,"panes":panes}),
+                        json!({"attachment":attachment,"tabs":tabs,"panes":panes,"tabItems":tab_items}),
                     );
                     let _ = control
                         .call("session.detach", json!({"session_id":id}))
@@ -2769,8 +3080,7 @@ fn rgb(rgb: [u8; 3]) -> u32 {
 }
 fn frame_value(frame: &Frame) -> Value {
     let cells: Vec<Value> = frame
-        .cells
-        .iter()
+        .cells()
         .map(|c| {
             json!([
                 c.x,
@@ -2896,6 +3206,32 @@ mod tests {
             let mut invalid=valid.clone();invalid[key]=value;assert!(pane_reorder_swaps(&windows,&invalid).is_err());
         }
     }
+    #[test]
+    fn ownership_snapshot_includes_both_visible_and_unfocused_panes() {
+        let shared=Arc::new(Mutex::new(Shared{revision:0,json:String::new(),pending_previews:BTreeMap::new(),frame:None,key:String::new(),wire:crate::updates::WireBase::default(),activity:Arc::default()}));
+        let mut actor=Actor::new(shared.clone(),Arc::new(crate::updates::Updates::default()));
+        actor.selected_block = "focused".into();
+        let pane = |id: &str, owner: Value| json!({
+            "block_id": id, "creator_name": "com.superlogical.terminal", "owner": owner
+        });
+        let snapshot = |focused_owner: Value, mirror_owner: Value| json!({"windows":[{
+            "window_id":"tab","layers":[{"kind":"tiled","blocks":[
+                pane("focused", focused_owner), pane("mirror", mirror_owner), pane("unowned", Value::Null)
+            ]}]
+        }]});
+        actor.set_view(&snapshot(json!("desktop"), json!("desktop")));
+        actor.publish();
+        let state: Value = serde_json::from_str(&shared.lock().unwrap().json).unwrap();
+        assert_eq!(state["otherOwner"], true);
+        assert_eq!(state["otherOwnedBlocks"], json!(["focused", "mirror"]));
+
+        actor.set_view(&snapshot(Value::Null, json!("desktop")));
+        actor.publish();
+        let state: Value = serde_json::from_str(&shared.lock().unwrap().json).unwrap();
+        assert_eq!(state["otherOwner"], false);
+        assert_eq!(state["otherOwnedBlocks"], json!(["mirror"]));
+    }
+
     #[test]
     fn pane_layout_preserves_nested_window_rects_and_floating_layers() {
         let shared=Arc::new(Mutex::new(Shared{revision:0,json:String::new(),pending_previews:BTreeMap::new(),frame:None,key:String::new(),wire:crate::updates::WireBase::default(),activity:Arc::default()}));
@@ -3706,6 +4042,12 @@ mod tests {
             let summary = wait(&app, |v| v["sessionDetails"][id]["tabs"] == 2);
             assert_eq!(summary["sessionDetails"][id]["panes"], 3);
             assert_eq!(summary["sessionDetails"][id]["attachment"], "this device");
+            let tab_targets = summary["sessionDetails"][id]["tabItems"].as_array().unwrap();
+            assert_eq!(tab_targets.len(), 2);
+            for (tab, window) in tab_targets.iter().zip(pane["windows"].as_array().unwrap()) {
+                assert_eq!(tab["id"], window["id"]);
+                assert!(window["blocks"].as_array().unwrap().iter().any(|block| block["id"] == tab["block"]));
+            }
             let metadata = wait(&app, |v| {
                 v["programs"].as_object().is_some_and(|p| p.len() == 3)
             });
@@ -4321,6 +4663,61 @@ while True:
         }
         let mut uncertain="Request outcome is uncertain; input was not resent".to_owned();
         clear_ownership_error(&mut uncertain);assert!(!uncertain.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires an explicitly supplied owned Rex server"]
+    fn live_isolated_stream_loss_resumes_without_reconnecting_control() {
+        let server = std::env::var("REX_TEST_SERVER").expect("set REX_TEST_SERVER");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let endpoint = Endpoint::new(&server, Duration::from_secs(5)).unwrap();
+            let mut writer = Control::connect(endpoint.clone(), None, Trace::default()).await.unwrap();
+            let created = writer.call("session.create", json!({
+                "label":format!("rex-android-stream-test-{}",std::process::id()),
+                "initial_windows":[{"layout":{"block":{"flavor":"com.superlogical.terminal.shell",
+                    "options":{"shell":"none","command":["/bin/sh","-c","printf STREAM_READY; sleep 30"]}}}}]
+            })).await.unwrap();
+            let session = created["session_id"].as_str().unwrap();
+            let block = created["initial_windows"][0]["block_ids"][0].as_str().unwrap();
+            let mut actor = navigation_actor();
+            actor.endpoint = Some(endpoint.clone());
+            actor.selected_session = session.into();
+            actor.selected_block = block.into();
+            let result = std::panic::AssertUnwindSafe(async {
+                actor.connected(Control::connect_workspace(endpoint, None).await.unwrap()).await.unwrap();
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !actor.replica.as_ref().unwrap().snapshot_complete() {
+                        let bytes = actor.data.as_mut().unwrap().read().await.unwrap();
+                        actor.replica.as_mut().unwrap().feed(&bytes).unwrap();
+                    }
+                }).await.unwrap();
+                actor.take_selected().await.unwrap();
+                let client = actor.control.as_ref().unwrap().client_id().unwrap().to_owned();
+                let epoch = actor.connection_epoch;
+                let data = actor.data.as_ref().unwrap().summary();
+                let replica = actor.replica.as_ref().unwrap() as *const Replica;
+
+                actor.recover_terminal_stream(anyhow::anyhow!("isolated socket loss")).await;
+                assert_eq!(actor.phase, "connected");
+                assert_eq!(actor.connection_epoch, epoch);
+                assert_eq!(actor.control.as_ref().unwrap().client_id(), Some(client.as_str()));
+                assert!(actor.controlled);
+                assert_eq!(actor.data.as_ref().unwrap().summary(), data);
+                assert!(std::ptr::eq(actor.replica.as_ref().unwrap(), replica));
+
+                actor.recover_terminal_stream(anyhow::anyhow!("repeated socket loss")).await;
+                assert_eq!(actor.phase, "reconnecting");
+                assert!(actor.control.is_none());
+                assert!(actor.retry.is_some());
+                assert!(actor.data_resume.is_some());
+            });
+            use futures_util::FutureExt;
+            let result = result.catch_unwind().await;
+            writer.attach(session).await.unwrap();
+            writer.call("session.destroy", json!({"session_id":session})).await.unwrap();
+            result.unwrap();
+        });
     }
 
     #[test] fn route_handoffs_preserve_live_connections_until_io_fails() {

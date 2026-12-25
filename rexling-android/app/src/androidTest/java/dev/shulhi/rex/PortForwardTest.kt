@@ -65,14 +65,14 @@ class PortForwardTest {
         try {
             instrumentation.runOnMainSync {
                 PortForwards.changePolicy(PortConflictPolicy.ASK)
-                PortForwards.openLink(context,server,session!!,LoopbackLink.parse("http://localhost:$remote/deep%2Fpath?q=a%20b#part")!!)
+                PortForwards.openLink(context,server,session!!,ForwardLink.parse("http://localhost:$remote/deep%2Fpath?q=a%20b#part")!!)
                 id=PortForwards.linkNotice!!.id
             }
             val first=active();assertEquals(remote,first.boundPort)
             assertTrue(fetch("${first.url}/").contains("forward-test"))
             instrumentation.runOnMainSync {
                 assertEquals("${first.url}/deep%2Fpath?q=a%20b#part",PortForwards.linkNotice!!.url)
-                PortForwards.openLink(context,server,session!!,LoopbackLink.parse("http://localhost:$remote/another")!!)
+                PortForwards.openLink(context,server,session!!,ForwardLink.parse("http://localhost:$remote/another")!!)
                 assertEquals(1,PortForwards.items.count {it.endpoint==server.endpoint && it.port==remote})
                 PortForwards.stop(context,id)
                 assertEquals("stopped",PortForwards.items.single {it.id==id}.phase)
@@ -95,7 +95,7 @@ class PortForwardTest {
             occupied!!.use {
                 instrumentation.runOnMainSync {
                     PortForwards.changePolicy(PortConflictPolicy.AUTO)
-                    PortForwards.openLink(context,server,session!!,LoopbackLink.parse("http://localhost:$remote/")!!)
+                    PortForwards.openLink(context,server,session!!,ForwardLink.parse("http://localhost:$remote/")!!)
                     id=PortForwards.linkNotice!!.id
                 }
                 val fallback=active();assertNotEquals(remote,fallback.boundPort)

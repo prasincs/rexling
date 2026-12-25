@@ -1,6 +1,8 @@
 package dev.shulhi.rex
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -12,7 +14,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import dev.chrisbanes.haze.HazeState
 
 internal fun sessionNameError(raw: String): String? {
     val name=raw.trim()
@@ -24,19 +26,24 @@ internal fun sessionNameError(raw: String): String? {
     }
 }
 
-@Composable internal fun SessionRenameDialog(target: SessionTarget,enabled: Boolean,onSave: (String)->Unit,onDismiss: ()->Unit) {
+@Composable internal fun SessionRenameSheet(target: SessionTarget,enabled: Boolean,onSave: (String)->Unit,onDismiss: ()->Unit,
+    hazeState: HazeState?,submitError: String?=null) {
     var value by remember(target.key) {mutableStateOf(TextFieldValue(target.session.label,TextRange(0,target.session.label.length)))}
     val error=sessionNameError(value.text)
+    val displayedError=error ?: submitError
     val canSave=enabled && error==null && value.text.trim()!=target.session.label
     val focus=remember {FocusRequester()}
-    LaunchedEffect(target.key) {focus.requestFocus()}
-    AlertDialog(onDismissRequest=onDismiss,title={Text("Rename session")},text={
-        Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            Text(target.server.label,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(value,{value=it},Modifier.fillMaxWidth().focusRequester(focus),label={Text("Session name")},singleLine=true,
-                enabled=enabled,isError=error!=null,supportingText={if(error!=null) Text(error)},
-                keyboardOptions=KeyboardOptions(imeAction=ImeAction.Done),keyboardActions=KeyboardActions(onDone={if(canSave) onSave(value.text.trim())}))
+    CompositionLocalProvider(LocalNestedDrawer provides true) {
+        SettingsDrawer("Rename session","Cancel renaming session",onDismiss,hazeState,subtitle=target.server.label) {
+            Column(Modifier.fillMaxWidth().weight(1f,fill=false).verticalScroll(rememberScrollState())
+                    .padding(horizontal=16.dp,vertical=12.dp),
+                verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(value,{value=it},Modifier.fillMaxWidth().focusRequester(focus),label={Text("Session name")},singleLine=true,
+                    enabled=enabled,isError=displayedError!=null,supportingText={displayedError?.let {Text(it)}},
+                    keyboardOptions=KeyboardOptions(imeAction=ImeAction.Done),keyboardActions=KeyboardActions(onDone={if(canSave) onSave(value.text.trim())}))
+                LaunchedEffect(target.key) {focus.requestFocus()}
+                DrawerActionRow("Save",canSave,onDismiss,{onSave(value.text.trim())})
+            }
         }
-    },confirmButton={Button(enabled=canSave,onClick={onSave(value.text.trim())}){Text("Save")}},
-        dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
+    }
 }

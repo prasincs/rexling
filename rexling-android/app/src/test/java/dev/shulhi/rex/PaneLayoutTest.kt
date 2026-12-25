@@ -35,4 +35,29 @@ class PaneLayoutTest {
         val window=AppState.parse("""{"windows":[{"id":"w","blocks":[{"id":"a"}]}]}""").windows.single()
         assertEquals("a",window.blocks.single().id);assertTrue(window.layout.isEmpty())
     }
+
+    @Test fun directionalMovesFollowSharedEdgesInAnUnevenSplit() {
+        val layout=listOf(
+            PanePlacement("left",0f,0f,.35f,1f),
+            PanePlacement("upper",.35f,0f,.65f,.4f),
+            PanePlacement("lower",.35f,.4f,.65f,.6f),
+            PanePlacement("floating",0f,.4f,.35f,.6f,floating=true),
+        )
+        val window=WindowItem("w","",layout.map {BlockItem(it.id,"")},layout=layout)
+        assertEquals(mapOf(PaneMoveDirection.RIGHT to "lower"),window.paneMoveTargets("left"))
+        assertEquals(mapOf(PaneMoveDirection.LEFT to "left",PaneMoveDirection.DOWN to "lower"),window.paneMoveTargets("upper"))
+        assertEquals(mapOf(PaneMoveDirection.LEFT to "left",PaneMoveDirection.UP to "upper"),window.paneMoveTargets("lower"))
+        assertTrue(window.paneMoveTargets("floating").isEmpty())
+        assertTrue(window.copy(zoomed="upper").paneMoveTargets("upper").isEmpty())
+        assertTrue(window.copy(layout=emptyList()).paneMoveTargets("upper").isEmpty())
+    }
+
+    @Test fun directionalMovesIgnorePanesThatOnlyTouchAtACorner() {
+        val layout=listOf(
+            PanePlacement("upper",0f,0f,.5f,.5f),
+            PanePlacement("lower",.5f,.5f,.5f,.5f),
+        )
+        val window=WindowItem("w","",layout.map {BlockItem(it.id,"")},layout=layout)
+        assertTrue(window.paneMoveTargets("upper").isEmpty())
+    }
 }

@@ -1,8 +1,28 @@
 package dev.shulhi.rex
 
+internal enum class ToolbarEnterAction(val label: String, val icon: ChromeIcon) {
+    ENTER("Enter", ChromeIcon.ENTER),
+    NEWLINE("Insert newline", ChromeIcon.ENTER),
+    SEND("Send prompt", ChromeIcon.SEND);
+
+    companion object {
+        fun resolve(enabled: Boolean, imeEnterSubmits: Boolean, program: ProgramIdentity?): ToolbarEnterAction {
+            if (!enabled || program == null || program.pending) return ENTER
+            val supported = when (program.kind) {
+                ProgramKind.CLAUDE, ProgramKind.CODEX -> true
+                ProgramKind.TERMINAL -> program.executable == "pi" || program.executable == "opencode"
+                else -> false
+            }
+            if (!supported) return ENTER
+            return if (imeEnterSubmits) NEWLINE else SEND
+        }
+    }
+}
+
 /** Stable preference IDs; terminal input behavior remains owned by KeyboardBar. */
 internal enum class ToolbarKey(val id: String,val label: String,val icon: ChromeIcon?=null,val terminal: String="",val controlLetter: String="") {
     ESCAPE("escape","Escape",ChromeIcon.ESCAPE,"esc"),
+    QUICK_ACTIONS("quick-actions","Quick actions",ChromeIcon.QUICK_ACTIONS),
     CONTROL("control","Ctrl",ChromeIcon.CONTROL),ALT("alt","Alt",ChromeIcon.ALT),SHIFT("shift","Shift",ChromeIcon.SHIFT),
     TAB("tab","Tab",ChromeIcon.TAB,"tab"),ARROWS("arrows","Arrows / joystick",ChromeIcon.ARROWS),ENTER("enter","Enter",ChromeIcon.ENTER,"enter"),
     PASTE("paste","Paste",ChromeIcon.PASTE),BACKSPACE("backspace","Backspace",ChromeIcon.BACKSPACE,"backspace"),

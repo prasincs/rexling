@@ -3,6 +3,7 @@ package dev.shulhi.rex
 import android.graphics.Bitmap
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -54,13 +55,16 @@ class ServerIconPickerTest {
         ui.onNodeWithText("Reachable · Rex 0.1.0-preview.25").assertIsDisplayed()
         ui.onNodeWithText(server.endpoint).performTextReplacement("https://other.example")
         ui.onNodeWithText("Reachable · Rex 0.1.0-preview.25").assertDoesNotExist()
-        ui.onNodeWithText("Remove server").performScrollTo().performClick()
-        ui.onNodeWithText("Remove server?").assertIsDisplayed()
+        ui.onNodeWithText("Remove host").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        ui.waitUntil(5_000) {ui.onNodeWithText("Remove host?").isDisplayed()}
         ui.runOnIdle {assertEquals(0,removes)}
         ui.onNodeWithText("Cancel").performClick()
-        ui.onNodeWithText("Remove server").performScrollTo().performClick()
-        ui.onNodeWithText("Remove").performClick()
+        ui.waitUntil(2_000) {ui.onAllNodesWithText("Remove host?").fetchSemanticsNodes().isEmpty()}
+        ui.onNodeWithText("Remove host").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        val confirm=ui.onNodeWithText("Remove")
+        ui.waitUntil(5_000) {confirm.isDisplayed()}
+        confirm.performClick()
         ui.runOnIdle {assertEquals(1,removes)}
-        ui.onNodeWithText("Edit server").assertDoesNotExist()
+        ui.onNodeWithText("Edit remote host").assertDoesNotExist()
     }
 }

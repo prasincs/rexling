@@ -47,8 +47,20 @@ internal object ProgramCatalog {
         "nixos-rebuild" to "nix","gh-copilot" to "copilot","github-copilot" to "copilot",
         "nu" to "nushell"
     )
-    fun tile(executable: String): String? {
-        val name=executable.replace('\\','/').substringAfterLast('/').trimStart('-').lowercase(java.util.Locale.ROOT).removeSuffix(".exe").removeSuffix(".cmd")
-        return aliases[name] ?: name.replace('-','_').takeIf {it in tiles}
+    // Rex ships these as template glyphs without colored tiles in our catalog.
+    private val glyphOnly = setOf(
+        "aside", "crystal", "cua", "daytona", "kimi", "kotlin", "ladybird", "nanoc",
+        "netlify", "notion", "omnigent", "planetscale", "pulumi", "shell_curl", "shell_manual",
+        "sublime", "tart", "tessl", "tilt", "typst", "zed_delta"
+    )
+
+    fun iconKey(executable: String): String {
+        val name = executable.replace('\\', '/').substringAfterLast('/').trimStart('-')
+            .lowercase(java.util.Locale.ROOT).removeSuffix(".exe").removeSuffix(".cmd")
+        return aliases[name] ?: name.replace('-', '_')
     }
+
+    fun tile(executable: String): String? = iconKey(executable).takeIf { it in tiles }
+
+    fun hasIcon(executable: String): Boolean = iconKey(executable).let { it in tiles || it in glyphOnly }
 }

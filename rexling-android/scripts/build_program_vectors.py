@@ -57,8 +57,8 @@ def reference(value):
     return value[5:-1]
 
 
-def compile_icon(root):
-    commands = [{"op": "translate", "x": -6, "y": -6}]
+def compile_icon(root, *, tile_origin=True):
+    commands = [{"op": "translate", "x": -6, "y": -6}] if tile_origin else []
 
     def draw(node, inherited, definitions, ink=None, opacity=1):
         kind = tag(node)

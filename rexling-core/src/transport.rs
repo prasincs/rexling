@@ -100,9 +100,18 @@ impl Endpoint {
     }
 
     #[cfg(target_os = "android")]
-    pub fn with_probe_options(mut self, built_in: bool, key: &str) -> Self {
-        self.probe_options = Some(serde_json::json!({"builtin":built_in,"key":key}).to_string());
+    pub fn with_probe_options(mut self, built_in: bool, key: &str, tailnet: &str) -> Self {
+        self.probe_options =
+            Some(serde_json::json!({"builtin":built_in,"key":key,"tailnet":tailnet}).to_string());
         self
+    }
+
+    pub async fn wait_for_network(&self) -> Result<()> {
+        #[cfg(target_os = "android")]
+        if self.url.scheme() != "unix" && crate::network::enabled() {
+            crate::network::wait_until_ready(self.url.as_str()).await?;
+        }
+        Ok(())
     }
 
     pub async fn open(&self, path: &str, protocol: &str) -> Result<Ws> {

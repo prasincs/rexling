@@ -14,13 +14,14 @@ typedef struct {
   uint16_t overscan_above, overscan_below;
   uint8_t cursor_style, cursor_blinking, cursor_has_position;
 } RpFrame;
-/* Overscan rows keep a distinct y above any real grid row:
-   RP_ABOVE|k is k rows over the viewport (k>=1), RP_BELOW|k is k rows
-   under its last row (k>=0). Rust moves them out of Frame::cells. */
-#define RP_ABOVE 0xFF00
-#define RP_BELOW 0xFE00
 /* Spare rows above and below the viewport for smooth sub-line scrolling. */
 #define RP_OVERSCAN 16
+typedef struct {
+  GhosttyCell key;
+  uint8_t byte;
+  bool valid;
+} RpPlainCell;
+
 typedef struct {
   GhosttyTerminal terminal;
   GhosttySnapshotDecoder snapshot;
@@ -29,6 +30,7 @@ typedef struct {
   GhosttyRenderState render;
   GhosttyRenderStateRowIterator rows;
   GhosttyRenderStateRowCells cells;
+  RpPlainCell plain[64];
   ApcFn callback;
   void *userdata;
   uint64_t render_hold_generation;
@@ -98,6 +100,9 @@ int rp_graphics_init(GhosttySysDecodePngFn decode) {
 }
 uint8_t *rp_graphics_alloc(const GhosttyAllocator *allocator,size_t len) {
   return ghostty_alloc(allocator,len);
+}
+void rp_graphics_free(const GhosttyAllocator *allocator, uint8_t *ptr, size_t len) {
+  ghostty_free(allocator,ptr,len);
 }
 static int configure(RpTerminal *t) {
   size_t limit = 65536;
@@ -380,7 +385,7 @@ int rp_input_flags(RpTerminal *t, uint8_t *flags) {
   *flags=(accepting?16:0)|(known?32:0)|(mouse?1:0)|(screen==GHOSTTY_TERMINAL_SCREEN_ALTERNATE?2:0)|(alt.value?4:0)|(cursor.value?8:0);
   return r;
 }
-static int rp_mouse(RpTerminal *t,GhosttyMouseButton button,int release,int col,int row,uint32_t cw,uint32_t ch,char *out,size_t capacity,size_t *len) {
+static int rp_mouse(RpTerminal *t,GhosttyMouseButton button,int release,GhosttyMods mods,int col,int row,uint32_t cw,uint32_t ch,char *out,size_t capacity,size_t *len) {
   GhosttyMouseEncoder encoder=NULL;GhosttyMouseEvent event=NULL;
   uint16_t cols=0,rows=0;*len=0;
   int r=ghostty_terminal_get(t->terminal,GHOSTTY_TERMINAL_DATA_COLS,&cols);
@@ -396,6 +401,7 @@ static int rp_mouse(RpTerminal *t,GhosttyMouseButton button,int release,int col,
     ghostty_mouse_encoder_set(encoder,GHOSTTY_MOUSE_ENCODER_OPT_SIZE,&geometry);
     ghostty_mouse_event_set_action(event,GHOSTTY_MOUSE_ACTION_PRESS);
     ghostty_mouse_event_set_button(event,button);
+    ghostty_mouse_event_set_mods(event,mods);
     ghostty_mouse_event_set_position(event,(GhosttyMousePosition){(col+.5f)*cw,(row+.5f)*ch});
     r=ghostty_mouse_encoder_encode(encoder,event,(uint8_t *)out,capacity,len);
     if(r==0 && release && *len<=capacity) {
@@ -407,11 +413,11 @@ static int rp_mouse(RpTerminal *t,GhosttyMouseButton button,int release,int col,
   }
   ghostty_mouse_event_free(event);ghostty_mouse_encoder_free(encoder);return r;
 }
-int rp_wheel(RpTerminal *t,int down,int col,int row,uint32_t cw,uint32_t ch,char *out,size_t capacity,size_t *len) {
-  return rp_mouse(t,down?GHOSTTY_MOUSE_BUTTON_FIVE:GHOSTTY_MOUSE_BUTTON_FOUR,0,col,row,cw,ch,out,capacity,len);
+int rp_wheel(RpTerminal *t,int down,int shift,int col,int row,uint32_t cw,uint32_t ch,char *out,size_t capacity,size_t *len) {
+  return rp_mouse(t,down?GHOSTTY_MOUSE_BUTTON_FIVE:GHOSTTY_MOUSE_BUTTON_FOUR,0,shift?GHOSTTY_MODS_SHIFT:0,col,row,cw,ch,out,capacity,len);
 }
 int rp_click(RpTerminal *t,int col,int row,uint32_t cw,uint32_t ch,char *out,size_t capacity,size_t *len) {
-  return rp_mouse(t,GHOSTTY_MOUSE_BUTTON_LEFT,1,col,row,cw,ch,out,capacity,len);
+  return rp_mouse(t,GHOSTTY_MOUSE_BUTTON_LEFT,1,0,col,row,cw,ch,out,capacity,len);
 }
 static int semantic_row(RpTerminal *t,uint16_t y,GhosttyRowSemanticPrompt *kind,bool *continuation) {
   GhosttyPoint point={.tag=GHOSTTY_POINT_TAG_VIEWPORT,.value.coordinate={.x=0,.y=y}};
@@ -422,7 +428,36 @@ static int semantic_row(RpTerminal *t,uint16_t y,GhosttyRowSemanticPrompt *kind,
   if(r==0)r=ghostty_row_get(row,GHOSTTY_ROW_DATA_WRAP_CONTINUATION,continuation);
   return r;
 }
-int rp_frame(RpTerminal *t, RpFrame *frame, CellFn callback, void *userdata) {
+// Cache only the spelling of unstyled ASCII and empty cells. Colors and
+// row metadata are supplied by the current frame, even on cache hits.
+static bool plain_cell(RpTerminal *t, GhosttyCell raw, uint8_t *byte) {
+  RpPlainCell *entry=&t->plain[(raw^(raw>>24)^(raw>>48))&63];
+  if(entry->valid && entry->key==raw) {
+    *byte=entry->byte;
+    return true;
+  }
+  GhosttyCellContentTag tag;
+  GhosttyCellWide wide;
+  bool styled,linked;
+  uint32_t codepoint;
+  if(ghostty_cell_get(raw,GHOSTTY_CELL_DATA_CONTENT_TAG,&tag)!=0 || tag!=GHOSTTY_CELL_CONTENT_CODEPOINT ||
+     ghostty_cell_get(raw,GHOSTTY_CELL_DATA_WIDE,&wide)!=0 || wide!=GHOSTTY_CELL_WIDE_NARROW ||
+     ghostty_cell_get(raw,GHOSTTY_CELL_DATA_HAS_STYLING,&styled)!=0 || styled ||
+     ghostty_cell_get(raw,GHOSTTY_CELL_DATA_HAS_HYPERLINK,&linked)!=0 || linked ||
+     ghostty_cell_get(raw,GHOSTTY_CELL_DATA_CODEPOINT,&codepoint)!=0 ||
+     (codepoint!=0 && (codepoint<32 || codepoint>126))) return false;
+  *byte=(uint8_t)codepoint;
+  *entry=(RpPlainCell){.key=raw,.byte=*byte,.valid=true};
+  return true;
+}
+
+typedef uint8_t (*BeginFrameFn)(void *, const RpFrame *, int32_t, int32_t);
+// The returned row belongs to this capture and is used only until the next row.
+typedef void *(*BeginRowFn)(void *, int32_t);
+typedef void (*PlainRowFn)(void *, uint16_t, const uint8_t *, size_t, const RpFrame *, uint32_t);
+
+int rp_frame(RpTerminal *t, RpFrame *frame, BeginFrameFn begin, BeginRowFn row,
+             PlainRowFn plain, CellFn callback, void *userdata) {
   int r = ghostty_render_state_update(t->render, t->terminal);
   if (r != 0) return r;
   GhosttyRenderStateColors colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
@@ -477,19 +512,36 @@ int rp_frame(RpTerminal *t, RpFrame *frame, CellFn callback, void *userdata) {
   GET(GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR,&t->rows);
   uint32_t *graphemes=NULL; size_t capacity=0;
   uint8_t *uri=NULL; size_t uri_capacity=0;
-  while (ghostty_render_state_row_iterator_next(t->rows)) {
-    r=ghostty_render_state_row_get(t->rows,GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,&t->cells);
-    if(r!=0)break;
+  bool incremental=begin(userdata,frame,input_start,input_end);
+  uint16_t index=0;
+  while (incremental ? ghostty_render_state_row_iterator_next_dirty(t->rows,&index)
+                     : ghostty_render_state_row_iterator_next(t->rows)) {
     int32_t viewport_y=0;
     r=ghostty_render_state_row_get(t->rows,GHOSTTY_RENDER_STATE_ROW_DATA_VIEWPORT_Y,&viewport_y);if(r!=0)break;
+    if(viewport_y<-(int32_t)captured.above || viewport_y>=frame->rows+captured.below) continue;
     bool overscan=viewport_y<0 || viewport_y>=frame->rows;
-    if(viewport_y<-RP_OVERSCAN || viewport_y>=frame->rows+RP_OVERSCAN) continue;
-    uint16_t y=viewport_y<0 ? (uint16_t)(RP_ABOVE|(uint16_t)(-viewport_y))
-        : (overscan ? (uint16_t)(RP_BELOW|(uint16_t)(viewport_y-frame->rows)) : (uint16_t)viewport_y);
+    uint16_t y=overscan ? 0 : (uint16_t)viewport_y;
+    void *row_data=row(userdata,viewport_y);
     GhosttyRow raw_row=0; bool wrapped=false,continuation=false;
     r=ghostty_render_state_row_get(t->rows,GHOSTTY_RENDER_STATE_ROW_DATA_RAW,&raw_row);if(r!=0)break;
     r=ghostty_row_get(raw_row,GHOSTTY_ROW_DATA_WRAP,&wrapped);if(r!=0)break;
     r=ghostty_row_get(raw_row,GHOSTTY_ROW_DATA_WRAP_CONTINUATION,&continuation);if(r!=0)break;
+    // Client-local row metadata occupies bits above the color-role fields.
+    uint32_t row_flags=((!overscan && input_start>=0 && y>=input_start && y<=input_end)?(1u<<30):0)
+        |(1u<<29)|((uint32_t)wrapped<<27)|((uint32_t)continuation<<28);
+    GhosttyCellsView view={0};
+    uint8_t ascii[256];
+    if(ghostty_render_state_row_get(t->rows,GHOSTTY_RENDER_STATE_ROW_DATA_CELLS_RAW,&view)==0 &&
+       view.len>0 && view.len<=sizeof(ascii)) {
+      size_t x=0;
+      while(x<view.len && plain_cell(t,view.ptr[x],&ascii[x])) x++;
+      if(x==view.len) {
+        plain(row_data,y,ascii,x,frame,row_flags|(1u<<7)|(1u<<8));
+        continue;
+      }
+    }
+    r=ghostty_render_state_row_get(t->rows,GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,&t->cells);
+    if(r!=0)break;
     uint16_t x=0;
     while (ghostty_render_state_row_cells_next(t->cells)) {
       uint32_t count=0;
@@ -514,8 +566,6 @@ int rp_frame(RpTerminal *t, RpFrame *frame, CellFn callback, void *userdata) {
         GhosttyCodepointBuffer buffer={.ptr=graphemes,.cap=capacity};
         CELL(GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF,&buffer);
       }
-      // Client-local row metadata occupies bits above the color-role fields.
-      uint32_t row_flags=((input_start>=0 && y>=input_start && y<=input_end)?(1u<<30):0)|(1u<<29)|((uint32_t)wrapped<<27)|((uint32_t)continuation<<28);
       uint32_t flags=row_flags | ((style.flags & GHOSTTY_STYLE_FLAG_BOLD) != 0) | (((style.flags & GHOSTTY_STYLE_FLAG_ITALIC) != 0)<<1) | (((style.flags & GHOSTTY_STYLE_FLAG_FAINT) != 0)<<2) |
           (((style.flags & GHOSTTY_STYLE_FLAG_INVERSE) != 0)<<3) | (((style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) != 0)<<4) | (((style.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH) != 0)<<5) |
           ((GHOSTTY_STYLE_UNDERLINE(style)!=0)<<6) | (fg_default<<7) | (bg_default<<8);
@@ -548,7 +598,7 @@ int rp_frame(RpTerminal *t, RpFrame *frame, CellFn callback, void *userdata) {
         if(uri_len>65536) {uri_len=0;r=0;}
         if(r!=0)goto done;
       }
-      callback(userdata,x++,y,graphemes,count,(const uint8_t *)&fg,(const uint8_t *)&bg,flags,width,uri,uri_len);
+      callback(row_data,x++,y,graphemes,count,(const uint8_t *)&fg,(const uint8_t *)&bg,flags,width,uri,uri_len);
     }
   }
 done:

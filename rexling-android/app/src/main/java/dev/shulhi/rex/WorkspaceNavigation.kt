@@ -1,5 +1,8 @@
 package dev.shulhi.rex
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.json.JSONObject
 
 data class WorkspaceTarget(val session: String,val block: String?=null)
@@ -86,5 +89,23 @@ class WorkspaceNavigation {
             }
             return result
         }
+    }
+}
+
+
+internal data class WorkspaceVisit(val server: String,val session: String,val tab: String) {
+    val sessionKey: String get()=sessionKey(server,session)
+}
+
+/** Alt-Tab history tracks confirmed workspaces, so pane focus and failed navigation do not replace it. */
+internal class RecentWorkspace {
+    private var current: WorkspaceVisit?=null
+    var previous by mutableStateOf<WorkspaceVisit?>(null)
+        private set
+
+    fun visit(workspace: WorkspaceVisit) {
+        if(workspace==current) return
+        previous=current
+        current=workspace
     }
 }

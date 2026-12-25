@@ -15,7 +15,7 @@ class ExperimentalPreferenceTest {
     @Test fun codexOptionIsClearlyExperimentalAndTogglesIndependently() {
         val enabled=mutableStateOf(false);var calls=0
         ui.setContent {RexTheme(true,ThemeCatalog.defaults[0]) {
-            PreferencesSheet({},{},{},{},{},codexTitleAttention=enabled.value,onCodexTitleAttention={enabled.value=it;calls++})
+            PreferencesPage(SettingsCategory.ADVANCED,{},codexTitleAttention=enabled.value,onCodexTitleAttention={enabled.value=it;calls++})
         }}
         val toggle=ui.onNode(hasText("Codex title attention") and isToggleable())
         toggle.performScrollTo().assertIsOff().performClick().assertIsOn()

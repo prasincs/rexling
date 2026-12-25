@@ -1,6 +1,7 @@
 package dev.shulhi.rex
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,9 +14,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -23,13 +26,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 internal object SettingsType {
-    val title=TextStyle(fontSize=20.sp,lineHeight=26.sp,fontWeight=FontWeight.Bold)
-    val paneTitle=TextStyle(fontSize=13.sp,lineHeight=16.sp,fontWeight=FontWeight.SemiBold)
-    val paneDetail=TextStyle(fontSize=11.sp,lineHeight=14.sp,fontWeight=FontWeight.Normal)
-    val row=TextStyle(fontSize=14.sp,lineHeight=20.sp,fontWeight=FontWeight.Medium)
-    val body=TextStyle(fontSize=14.sp,lineHeight=20.sp)
-    val detail=TextStyle(fontSize=12.sp,lineHeight=18.sp)
-    val section=detail.copy(fontWeight=FontWeight.SemiBold)
+    val title=TextStyle(fontSize=14.sp,lineHeight=16.sp,fontWeight=FontWeight.SemiBold,letterSpacing=0.sp)
+    val row=TextStyle(fontSize=13.sp,lineHeight=16.sp,fontWeight=FontWeight.Normal,letterSpacing=0.sp)
+    val detail=TextStyle(fontSize=12.sp,lineHeight=14.sp,fontWeight=FontWeight.Normal,letterSpacing=0.sp)
+    val section=row.copy(fontWeight=FontWeight.SemiBold)
+    val body=row
+    val paneTitle=section
+    val paneDetail=detail
+
+    val material=Typography(
+        displayLarge=title,displayMedium=title,displaySmall=title,
+        headlineLarge=title,headlineMedium=title,headlineSmall=title,
+        titleLarge=title,titleMedium=title,titleSmall=section,
+        bodyLarge=body,bodyMedium=body,bodySmall=detail,
+        labelLarge=row,labelMedium=row,labelSmall=detail,
+    )
 }
 
 @Composable internal fun SettingsHeader(title: String,closeDescription: String,onClose: ()->Unit,subtitle: String?=null) {
@@ -42,9 +53,9 @@ internal object SettingsType {
     }
 }
 
-@Composable internal fun SettingsSection(title: String,compact: Boolean=true,content: @Composable ColumnScope.()->Unit) {
+@Composable internal fun SettingsSection(title: String,compact: Boolean=true,showTitle: Boolean=true,content: @Composable ColumnScope.()->Unit) {
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        Text(title,Modifier.padding(start=4.dp),style=SettingsType.section,color=MaterialTheme.colorScheme.primary)
+        if(showTitle) Text(title,Modifier.padding(start=4.dp),style=SettingsType.section,color=MaterialTheme.colorScheme.primary)
         SettingsCard(compact=compact) {Column(Modifier.fillMaxWidth(),content=content)}
     }
 }
@@ -58,7 +69,43 @@ internal object SettingsType {
     HorizontalDivider(Modifier.padding(start=64.dp,end=16.dp),color=MaterialTheme.colorScheme.outlineVariant.copy(alpha=.5f))
 }
 
-internal enum class SettingsGlyph { APPEARANCE,FONT,ALERTS,UPLOAD,INFO,SERVER,COMMAND,NETWORK,KEY }
+@Composable internal fun SettingsDisclosureHeader(title: String,expanded: Boolean,enabled: Boolean,
+    subtitle: String?=null,onClick: ()->Unit) {
+    val colors=MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(enabled=enabled,role=Role.Button,onClick=onClick)
+        .semantics {stateDescription=if(expanded) "Expanded" else "Collapsed"}
+        .padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end=8.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+            Text(title,style=SettingsType.section)
+            if(!expanded && subtitle!=null) Text(subtitle,style=SettingsType.detail,color=colors.onSurfaceVariant,
+                maxLines=1,overflow=TextOverflow.Ellipsis)
+        }
+        ChromeSymbol(ChromeIcon.CHEVRON,Modifier.size(18.dp).graphicsLayer {rotationZ=if(expanded) 180f else 0f},
+            color=colors.onSurfaceVariant)
+    }
+}
+
+@Composable internal fun SettingsActionRow(label: String,icon: ChromeIcon,enabled: Boolean,
+    destructive: Boolean=false,trailing: String?=null,onClick: ()->Unit) {
+    val colors=MaterialTheme.colorScheme
+    val tint=when {
+        !enabled -> colors.onSurface.copy(alpha=.38f)
+        destructive -> colors.error
+        else -> colors.onSurface
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(enabled=enabled,role=Role.Button,onClick=onClick)
+        .padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(32.dp).background(tint.copy(alpha=.08f),RoundedCornerShape(10.dp)),
+            contentAlignment=Alignment.Center) {
+            ChromeSymbol(icon,Modifier.size(18.dp),tint)
+        }
+        Text(label,Modifier.weight(1f),style=SettingsType.row,color=tint)
+        trailing?.let {Text(it,style=SettingsType.detail,color=colors.onSurfaceVariant)}
+    }
+}
+
+internal enum class SettingsGlyph { APPEARANCE,FONT,ALERTS,UPLOAD,INFO,SERVER,COMMAND,NETWORK,KEY,WORKSPACE,ADVANCED,PORT_FORWARD }
 
 @Composable internal fun SettingsRow(title: String,subtitle: String,glyph: SettingsGlyph,onClick: ()->Unit,badge: String?=null) {
     val chevronColor=MaterialTheme.colorScheme.onSurfaceVariant
@@ -84,6 +131,9 @@ internal enum class SettingsGlyph { APPEARANCE,FONT,ALERTS,UPLOAD,INFO,SERVER,CO
     Surface(shape=RoundedCornerShape(11.dp),color=color.copy(alpha=.09f)) {
         Box(Modifier.size(36.dp),contentAlignment=Alignment.Center) {
             if(glyph==SettingsGlyph.FONT) Text("Aa",style=SettingsType.row,color=color)
+            else if(glyph==SettingsGlyph.WORKSPACE) ChromeSymbol(ChromeIcon.SPLIT,Modifier.size(20.dp),color)
+            else if(glyph==SettingsGlyph.ADVANCED) ChromeSymbol(ChromeIcon.SETTINGS,Modifier.size(20.dp),color)
+            else if(glyph==SettingsGlyph.PORT_FORWARD) ChromeSymbol(ChromeIcon.PORT_FORWARD,Modifier.size(20.dp),color)
             else Canvas(Modifier.size(20.dp)) {
                 val u=size.minDimension/24f
                 val stroke=Stroke(1.7f*u,cap=StrokeCap.Round)
@@ -117,7 +167,7 @@ internal enum class SettingsGlyph { APPEARANCE,FONT,ALERTS,UPLOAD,INFO,SERVER,CO
                         }
                     }
                     SettingsGlyph.KEY->{drawCircle(color,4f*u,Offset(7f*u,8f*u),style=stroke);line(10f,11f,20f,21f);line(15f,16f,18f,13f);line(18f,19f,21f,16f)}
-                    SettingsGlyph.FONT->Unit
+                    SettingsGlyph.FONT,SettingsGlyph.WORKSPACE,SettingsGlyph.ADVANCED,SettingsGlyph.PORT_FORWARD->Unit
                     SettingsGlyph.COMMAND->{line(9f,6f,3f,12f);line(3f,12f,9f,18f);line(15f,6f,21f,12f);line(21f,12f,15f,18f)}
                 }
             }

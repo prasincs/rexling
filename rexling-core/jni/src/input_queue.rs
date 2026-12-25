@@ -61,7 +61,7 @@ impl Commands {
             if let Some(queued) = self.items.back_mut()
                 && queued["type"] == "wheel"
                 && wheel_lines(queued).signum() == lines.signum()
-                && ["session", "block", "navigationId", "connectionEpoch", "mirror", "window", "col", "row", "cw", "ch", "columns", "rows"]
+                && ["session", "block", "navigationId", "connectionEpoch", "mirror", "window", "shift", "col", "row", "cw", "ch", "columns", "rows"]
                     .iter().all(|key| queued[key] == value[key])
             {
                 // Keep at most one batch of unsent motion for a continuous swipe.
@@ -95,7 +95,7 @@ impl Commands {
             while let Some(next) = self.items.front() {
                 if !plain(next)
                     || text.len() + next["text"].as_str().unwrap().len() > 4096
-                    || ["session", "block", "navigationId", "connectionEpoch"]
+                    || ["session", "block", "navigationId", "connectionEpoch", "preserveViewport"]
                         .iter()
                         .any(|key| value[key] != next[key])
                 {
@@ -163,6 +163,7 @@ mod tests {
             queue.push(json!({"type":"wheel","lines":lines,"col":2}), &target).unwrap();
         }
         queue.push(json!({"type":"wheel","lines":-3,"col":4}), &target).unwrap();
+        queue.push(json!({"type":"wheel","lines":-5,"col":4,"shift":true}), &target).unwrap();
         queue.push(json!({"type":"paste","text":"text after swipe"}), &target).unwrap();
         queue.push(json!({"type":"wheel","lines":-4,"col":4}), &target).unwrap();
         assert!(queue.ready(1,8));
@@ -172,6 +173,9 @@ mod tests {
         assert_eq!(wheel_lines(&batch),32);
         assert_eq!(wheel_lines(&queue.pop(true).unwrap()),-2);
         assert_eq!(wheel_lines(&queue.pop(true).unwrap()),-3);
+        let horizontal = queue.pop(true).unwrap();
+        assert_eq!(horizontal["shift"], true);
+        assert_eq!(wheel_lines(&horizontal), -5);
         assert!(!queue.ready(1,8));
         assert_eq!(queue.pop(true).unwrap()["type"],"paste");
         queue.discard_input();

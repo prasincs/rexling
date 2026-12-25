@@ -7,6 +7,23 @@ class WorkspaceNavigationTest {
     private val first = WindowItem("one", "Editor", listOf(BlockItem("a", "Editor"), BlockItem("b", "Shell")))
     private val second = WindowItem("two", "Logs", listOf(BlockItem("c", "Logs")))
 
+    @Test fun recentWorkspaceTogglesAcrossTabsAndServers() {
+        val history=RecentWorkspace()
+        val first=WorkspaceVisit("a","s","first")
+        val second=WorkspaceVisit("a","s","second")
+        val remote=WorkspaceVisit("b","s","first")
+        history.visit(first)
+        assertNull(history.previous)
+        history.visit(second)
+        assertEquals(first,history.previous)
+        history.visit(second)
+        assertEquals(first,history.previous)
+        history.visit(remote)
+        assertEquals(second,history.previous)
+        history.visit(checkNotNull(history.previous))
+        assertEquals(remote,history.previous)
+    }
+
     @Test fun switchingTabsAndSessionsRestoresTheirOwnPane() {
         val navigation = WorkspaceNavigation()
         navigation.remember("session-a", listOf(first, second), "b")

@@ -11,6 +11,8 @@ data class ProgramIdentity(val kind: ProgramKind, val label: String, val executa
         else -> false
     }
 
+    internal val supportsHorizontalScroll: Boolean get() = ProgramCatalog.iconKey(executable) == "hunk"
+
     val title: String get() = when(kind) {
         ProgramKind.CLAUDE -> "claude"; ProgramKind.CODEX -> "codex"; ProgramKind.NEOVIM -> "nvim"
         ProgramKind.VIM -> "vim"; ProgramKind.GIT -> "git"; ProgramKind.PYTHON -> "python"
@@ -59,7 +61,7 @@ data class ProgramIdentity(val kind: ProgramKind, val label: String, val executa
                     else -> null
                 }
                 if (kind == null) {
-                    if(name !in shellNames && name !in setOf("shell","terminal","placeholder","minimal") && ProgramCatalog.tile(name)!=null) return ProgramIdentity(ProgramKind.TERMINAL,name,name)
+                    if(name !in shellNames && name !in setOf("shell","terminal","placeholder","minimal") && ProgramCatalog.hasIcon(name)) return ProgramIdentity(ProgramKind.TERMINAL,name,name)
                     continue
                 }
                 val resolved=ProgramIdentity(kind, when(kind) {

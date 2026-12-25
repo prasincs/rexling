@@ -34,6 +34,22 @@ class ActivityBadgePolicyTest {
         val changed=ActivityBadgePolicy.route(listOf(source(listOf(record()),server.copy(endpoint="https://old.example"))),server,"s",windows)
         assertTrue(changed.tabs.isEmpty());assertEquals(1,changed.elsewhere)
     }
+    @Test fun sidebarTabsTrackWorkingAndUnreadSeparatelyAcrossHostsAndSessions() {
+        val remote=server.copy(id="remote",endpoint="https://remote.example")
+        val working=record("worker",session="background",state="working").copy(window="tab")
+        val done=record("finished",session="background").copy(window="tab")
+        val local=done.copy(session="local")
+        val progress=TerminalProgress("set",35)
+        val snapshot=ActivityBadgePolicy.sidebarTabs(listOf(
+            source(listOf(working,done,done,local)),
+            source(listOf(working.copy(terminalProgress=progress),done),remote,seen=setOf(done.key)),
+            source(listOf(done),server.copy(id="offline"),connected=false)
+        ))
+        assertEquals(SidebarTabActivity(1,true,null),snapshot[server]?.get("background" to "tab"))
+        assertEquals(SidebarTabActivity(1,false,null),snapshot[server]?.get("local" to "tab"))
+        assertEquals(SidebarTabActivity(0,true,progress),snapshot[remote]?.get("background" to "tab"))
+        assertEquals(2,snapshot.size)
+    }
     @Test fun paneCandidatesFollowTheSingleSplitAndZoomedLayouts() {
         val tiles=listOf(PanePlacement("a1",0f,0f,.5f,1f),PanePlacement("a2",.5f,0f,.5f,1f))
         val floating=listOf(PanePlacement("float",.25f,.25f,.5f,.5f,floating=true))

@@ -8,10 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -68,8 +66,8 @@ private enum class KeySource { PASTE,FILE }
     var removing by remember {mutableStateOf<SshKeyInfo?>(null)}
     var error by remember {mutableStateOf<String?>(null)}
     var busy by remember {mutableStateOf(false)}
-    SettingsDrawer("SSH keys","Close SSH keys",onClose,hazeState) {
-        Column(Modifier.fillMaxWidth().heightIn(max=560.dp).verticalScroll(rememberScrollState()).padding(horizontal=16.dp).padding(bottom=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+    SettingsDrawer("SSH keys","Close SSH keys",onClose,hazeState,scrollUnderHeader=true) {
+        Column(Modifier.fillMaxWidth().heightIn(max=560.dp).settingsVerticalScroll().padding(horizontal=16.dp).padding(bottom=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 Text("Reuse a key across your servers.",Modifier.weight(1f),style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Box {
@@ -153,7 +151,7 @@ private enum class KeySource { PASTE,FILE }
         }.onFailure {error=it.message}
     }
     AlertDialog(onDismissRequest={if(!busy) onClose()},title={Text(if(mode==KeySource.PASTE) "Paste SSH key" else "Import SSH key",style=SettingsType.title)},text={
-        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.settingsVerticalScroll(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(name,{name=it;error=null},Modifier.fillMaxWidth(),label={Text("Key name")},placeholder={Text("Work key")},singleLine=true,textStyle=SettingsType.body,enabled=!busy)
             if(mode==KeySource.PASTE) OutlinedTextField(text,{value->if(value.toByteArray().size<=131072) {text=value;error=null} else error="SSH key is too large"},Modifier.fillMaxWidth(),label={Text("Private key")},supportingText={Text("Include the BEGIN and END lines.",style=SettingsType.detail)},minLines=3,maxLines=5,enabled=!busy,textStyle=SettingsType.detail,visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,autoCorrectEnabled=false))
             else TextButton(enabled=!busy,onClick={picker.launch(arrayOf("*/*"))}) {Text(filename.ifBlank {"Choose file"},style=SettingsType.row)}

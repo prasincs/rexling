@@ -2,7 +2,13 @@ package dev.shulhi.rex
 
 import android.graphics.Bitmap
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -44,19 +50,25 @@ class ActivitySheetTest {
         ui.onNodeWithContentDescription("Review, Approval, Session s2, Mac").performClick()
         ui.runOnIdle {assertEquals("b",selected!!.server.id);assertEquals("s2",selected!!.record.session);assertEquals("pane2",selected!!.record.block)}
     }
-    @Test fun tabButtonOpensTheSwitcherDirectlyAndKeepsActivityRightmost() {
-        val calls=mutableListOf<String>()
-        ui.setContent {MaterialTheme {TerminalActions(true,true,{calls+="activity"},{calls+="switcher"})}}
-        val pane=ui.onNodeWithContentDescription("Tabs and panes").fetchSemanticsNode().boundsInRoot
-        val eye=ui.onNodeWithContentDescription("Activity").fetchSemanticsNode().boundsInRoot
-        assertTrue(eye.left>=pane.right)
-        ui.onNodeWithContentDescription("Tabs and panes").performClick()
-        ui.runOnIdle {assertEquals(listOf("switcher"),calls)}
-        ui.onNodeWithText("Switch pane").assertDoesNotExist()
-        ui.onNodeWithText("New pane").assertDoesNotExist()
-        ui.onNodeWithText("New tab").assertDoesNotExist()
-        ui.onNodeWithContentDescription("Activity").performClick()
-        ui.runOnIdle {assertEquals("activity",calls.last())}
+    @Test fun bottomTabButtonOpensTheSidebarAndKeepsActivityRightmost() {
+        var activityOpened=false
+        ui.setContent {
+            MaterialTheme {
+                var sidebarOpen by remember {mutableStateOf(false)}
+                SidebarWorkspace(TabBarPosition.LEFT,sidebarOpen,{sidebarOpen=false},drawer={_,_->Text("Session list")}) {
+                    TerminalActions(true,true,{activityOpened=true},{sidebarOpen=true})
+                }
+            }
+        }
+        val sidebar=ui.onNodeWithContentDescription("Open sidebar")
+        val activity=ui.onNodeWithContentDescription("Activity")
+        assertTrue(activity.fetchSemanticsNode().boundsInRoot.left>=sidebar.fetchSemanticsNode().boundsInRoot.right)
+        sidebar.performClick()
+        ui.onNodeWithText("Session list").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Dismiss sidebar").performTouchInput {click(Offset(width*.95f,height*.5f))}
+        ui.waitUntil(5_000) {ui.onAllNodesWithText("Session list").fetchSemanticsNodes().isEmpty()}
+        activity.performClick()
+        ui.runOnIdle {assertTrue(activityOpened)}
     }
     @Test fun staleActivityIsDisabledAndShowsItsRefreshError() {
         val server=ServerProfile.create("Linux","https://linux.example","a");var selected=false
@@ -75,7 +87,7 @@ class ActivitySheetTest {
         val rowDescription="Review, Finished, Session s, Linux"
         val title=ui.onNodeWithText("Review",useUnmergedTree=true)
         val context=ui.onNode(hasText("Session s · Tab") and hasAnyAncestor(hasContentDescription(rowDescription)),useUnmergedTree=true)
-        ui.onNodeWithText("Activity",useUnmergedTree=true).assertPaneTitleTypography()
+        ui.onNodeWithText("Activity",useUnmergedTree=true).assertDrawerTitleTypography()
         ui.onNodeWithText("Needs you",useUnmergedTree=true).assertPaneTitleTypography()
         title.assertPaneTitleTypography()
         context.assertPaneDetailTypography()

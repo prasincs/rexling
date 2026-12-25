@@ -346,6 +346,42 @@ async fn output_and_rendering_continue_before_input_acknowledgment() {
 }
 
 #[tokio::test]
+async fn arrow_input_can_preserve_scrollback_while_the_application_redraws() {
+    let peer = Peer::new(Duration::ZERO, false, false).await;
+    let (mut actor, shared) = peer.actor(1, false).await;
+    let terminal = actor.replica.as_mut().unwrap().terminal().unwrap();
+    terminal.write(b"\x1b[?1049l").unwrap();
+    for line in 0..120 {
+        terminal.write(format!("History line {line:03}\r\n").as_bytes()).unwrap();
+    }
+    terminal.scroll_viewport(-30);
+    let parked = terminal.frame().unwrap();
+    assert!(parked.scroll_offset + parked.scroll_visible < parked.scroll_total);
+    actor.dirty = true;
+
+    let (tx, rx) = mpsc::channel(128);
+    tokio::join!(actor.run(rx), async {
+        until(|| shared.lock().unwrap().frame.is_some()).await;
+        peer.gate.add_permits(2);
+        tx.send(json!({"type":"input","text":"\x1b[A","preserveViewport":true})).await.unwrap();
+        until(|| shared.lock().unwrap().frame.as_ref().is_some_and(|frame|
+            frame.scroll_total > parked.scroll_total)).await;
+        {
+            let state = shared.lock().unwrap();
+            let frame = state.frame.as_ref().unwrap();
+            assert_eq!(frame.scroll_offset, parked.scroll_offset);
+            assert_eq!(frame.text(), parked.text());
+        }
+        assert_eq!(peer.writes.lock().unwrap().as_slice(), ["\x1b[A"]);
+
+        input(&tx, "typing").await;
+        until(|| shared.lock().unwrap().frame.as_ref().is_some_and(|frame|
+            frame.scroll_offset + frame.scroll_visible == frame.scroll_total)).await;
+        shutdown(&tx).await;
+    });
+}
+
+#[tokio::test]
 async fn wheel_echo_renders_with_two_batches_in_flight_and_coalesces_waiting_motion() {
     let peer = Peer::new(Duration::ZERO, false, false).await;
     let (mut actor, shared) = peer.actor(8, true).await;

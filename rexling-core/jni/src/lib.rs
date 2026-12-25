@@ -141,6 +141,32 @@ pub extern "system" fn Java_dev_shulhi_rex_NativeBridge_readUpdate(
         _=>{let _=env.throw_new("java/lang/IllegalStateException","Native update failed");std::ptr::null_mut()}}
 }
 
+/// The polling coroutine owns the writable direct buffer for this call and
+/// decodes it before reusing it. No reference to its memory escapes JNI.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shulhi_rex_NativeBridge_readUpdateInto(
+    mut env: JNIEnv, _class: JClass, handle: jlong, after: jlong,
+    target: jni::objects::JByteBuffer,
+) -> jni::sys::jint {
+    let result = std::panic::catch_unwind(|| -> anyhow::Result<i32> {
+        let address = env.get_direct_buffer_address(&target)?;
+        let capacity = env.get_direct_buffer_capacity(&target)?;
+        let shared = sessions().lock().map_err(|_| anyhow::anyhow!("registry unavailable"))?
+            .get(&(handle as u64)).map(|session| session.shared.clone())
+            .ok_or_else(|| anyhow::anyhow!("closed"))?;
+        let mut state = shared.lock().map_err(|_| anyhow::anyhow!("state unavailable"))?;
+        let dst = unsafe { std::slice::from_raw_parts_mut(address, capacity) };
+        updates::read_into(&mut state, after.max(0) as u64, dst)
+    });
+    match result {
+        Ok(Ok(size)) => size,
+        _ => {
+            let _ = env.throw_new("java/lang/IllegalStateException", "Native update failed");
+            0
+        }
+    }
+}
+
 mod input_queue;
 
 #[unsafe(no_mangle)]
@@ -215,17 +241,18 @@ pub extern "system" fn Java_dev_shulhi_rex_NativeBridge_networkCommand(mut env: 
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_shulhi_rex_NativeBridge_probeServer(
-    mut env: JNIEnv, _class: JClass, endpoint: JString, built_in: jni::sys::jboolean, key: JString,
+    mut env: JNIEnv, _class: JClass, endpoint: JString, built_in: jni::sys::jboolean, key: JString, tailnet: JString,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<serde_json::Value> {
         let endpoint: String = env.get_string(&endpoint)?.into();
         let key: String = env.get_string(&key)?.into();
+        let tailnet: String = env.get_string(&tailnet)?.into();
         use std::time::Duration;
         let endpoint = rex_core::transport::Endpoint::new(&endpoint, Duration::from_secs(4))?;
         #[cfg(target_os = "android")]
-        let endpoint = endpoint.with_probe_options(built_in != 0, &key);
+        let endpoint = endpoint.with_probe_options(built_in != 0, &key, &tailnet);
         #[cfg(not(target_os = "android"))]
-        let _ = (built_in, key);
+        let _ = (built_in, key, tailnet);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         let result = runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(5), async {

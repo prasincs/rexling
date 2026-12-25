@@ -1,0 +1,22 @@
+{
+  "upstream": "https://github.com/mozilla/Fira",
+  "revision": "fd8c8c0a3d353cd99e8ca1662942d165e6961407",
+  "license": "OFL-1.1",
+  "files": {
+    "fira_mono_regular.ttf": {
+      "source_path": "ttf/FiraMono-Regular.ttf",
+      "sha256": "8c86f2963208a353c3435e28ecb38a99ab68f14d7433ba00c1822cef9a9c1b44",
+      "bytes": 174632
+    },
+    "fira_mono_medium.ttf": {
+      "source_path": "ttf/FiraMono-Medium.ttf",
+      "sha256": "5f9173ce3d05fadef74c7eed06570d54e4f75bd0cd9860726fb2987a7f848292",
+      "bytes": 173516
+    },
+    "fira_mono_bold.ttf": {
+      "source_path": "ttf/FiraMono-Bold.ttf",
+      "sha256": "2a28efd740e8da1da75d40ac79f0db4f60a0f1aead0b15ca16b4694a11b45fc6",
+      "bytes": 206548
+    }
+  }
+}

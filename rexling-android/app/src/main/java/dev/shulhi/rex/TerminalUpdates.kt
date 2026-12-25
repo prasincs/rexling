@@ -8,6 +8,31 @@ internal sealed interface TerminalUpdate {
     data class PaneFrames(val frames: Map<String,TerminalScreen>): TerminalUpdate
 }
 
+private const val MAX_TERMINAL_PACKET_BYTES = 128 * 1024 * 1024
+
+/** Owned by one polling coroutine. A packet is valid until the next read. */
+internal class TerminalUpdateBuffer {
+    private var transfer = ByteBuffer.allocateDirect(64 * 1024)
+
+    fun read(handle: Long, after: Long): ByteBuffer? {
+        var size = NativeBridge.readUpdateInto(handle, after, transfer)
+        if (size < 0) {
+            val required = -size
+            require(required in (transfer.capacity() + 1)..MAX_TERMINAL_PACKET_BYTES) {
+                "Invalid native terminal packet size"
+            }
+            transfer = ByteBuffer.allocateDirect(maxOf(required, transfer.capacity() * 2)
+                .coerceAtMost(MAX_TERMINAL_PACKET_BYTES))
+            size = NativeBridge.readUpdateInto(handle, after, transfer)
+            check(size == required) { "Terminal packet changed during buffer growth" }
+        }
+        if (size == 0) return null
+        transfer.clear()
+        transfer.limit(size)
+        return transfer
+    }
+}
+
 /** State is decoder-local: row deltas never cross a connection or an unknown base. */
 internal class TerminalUpdates(
     private val prepareImage: (Int,Int,ByteBuffer)->android.graphics.Bitmap? = ::prepareTerminalBitmap,
@@ -21,9 +46,11 @@ internal class TerminalUpdates(
         is TerminalUpdate.PaneFrames -> state.copy(revision=revision,previewFrames=update.frames)
     }
 
-    fun decodeUpdate(bytes: ByteArray): TerminalUpdate {
-        require(bytes.size in 17..134217728) {"Invalid terminal packet size"}
-        val data=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    fun decodeUpdate(bytes: ByteArray): TerminalUpdate = decodeUpdate(ByteBuffer.wrap(bytes))
+
+    fun decodeUpdate(data: ByteBuffer): TerminalUpdate {
+        require(data.remaining() in 17..MAX_TERMINAL_PACKET_BYTES) {"Invalid terminal packet size"}
+        data.order(ByteOrder.LITTLE_ENDIAN)
         val version=data.int
         require(version==0x31545852 || version==0x32545852 || version==0x33545852 || version==0x34545852 || version==0x35545852 || version==0x36545852 || version==0x37545852 || version==0x38545852) {"Unsupported terminal packet"}
         val nextRevision=data.long;require(nextRevision>revision)

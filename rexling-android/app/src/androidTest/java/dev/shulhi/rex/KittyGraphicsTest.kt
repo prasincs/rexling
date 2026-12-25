@@ -11,6 +11,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.nio.ByteBuffer
 
 @RunWith(AndroidJUnit4::class)
 class KittyGraphicsTest {
@@ -18,16 +19,49 @@ class KittyGraphicsTest {
     private fun fixture(name: String)=instrumentation.context.assets.open("kitty_$name.rxt").use {it.readBytes()}
     @Test fun nativePacketsKeepImagesAcrossDeltasAndPanePreviewsAndRemoveDeletedImages() {
         val updates=TerminalUpdates()
-        val first=updates.decode(fixture("full")).screen!!
+        val fixtures = listOf("full", "delta", "preview", "deleted").associateWith(::fixture)
+        val transfer = ByteBuffer.allocateDirect(fixtures.values.maxOf { it.size } + 11)
+        fun decode(name: String): TerminalUpdate {
+            transfer.clear()
+            // The packet can begin after existing bytes in a direct buffer.
+            transfer.position(11)
+            transfer.put(fixtures.getValue(name))
+            transfer.flip()
+            transfer.position(11)
+            return updates.decodeUpdate(transfer)
+        }
+        val first = (decode("full") as TerminalUpdate.Full).state.screen!!
         assertEquals(1,first.images.size);assertEquals(7L,first.images[0].image.id)
-        val next=updates.decode(fixture("delta")).screen!!
+        val next = (decode("delta") as TerminalUpdate.Full).state.screen!!
         assertSame(first.images[0].image,next.images[0].image)
-        val preview=updates.decode(fixture("preview"))
-        assertEquals(1,preview.previewFrames.getValue("other").images.size)
+        val preview = (decode("preview") as TerminalUpdate.Full).state
+        assertEquals(1, preview.previewFrames.getValue("other").images.size)
         val image=render(first);assertTrue(hasColor(image,Color.RED));assertTrue(hasColor(image,Color.GREEN))
         File(instrumentation.targetContext.cacheDir,"kitty-native-frame.png").outputStream().use {image.compress(Bitmap.CompressFormat.PNG,100,it)}
-        assertTrue(updates.decode(fixture("deleted")).screen!!.images.isEmpty())
+        assertTrue((decode("deleted") as TerminalUpdate.Full).state.screen!!.images.isEmpty())
         image.recycle()
+    }
+    @Test fun directBufferReadsNativePreviewWithoutExposingTrailingBytes() {
+        val handle = NativeBridge.create()
+        try {
+            val receiver = TerminalUpdateBuffer()
+            val decoder = TerminalUpdates()
+            assertTrue(NativeBridge.command(handle, """{"type":"preview"}""").isEmpty())
+            val deadline = android.os.SystemClock.uptimeMillis() + 5000
+            while (android.os.SystemClock.uptimeMillis() < deadline) {
+                NativeBridge.awaitUpdate(handle, decoder.revision, 100)
+                val packet = receiver.read(handle, decoder.revision) ?: continue
+                val update = decoder.decodeUpdate(packet) as TerminalUpdate.Full
+                if (update.state.phase == "preview") {
+                    assertEquals(93, update.state.screen?.columns)
+                    assertEquals(31, update.state.screen?.rows)
+                    return
+                }
+            }
+            error("Timed out waiting for native preview")
+        } finally {
+            NativeBridge.destroy(handle)
+        }
     }
     @Test fun realServerImagesRenderThroughJniAndRestoreAfterReconnection() {
         val args=InstrumentationRegistry.getArguments()
@@ -82,7 +116,11 @@ class KittyGraphicsTest {
         val above=render(screen(2));assertFalse(hasColor(above,Color.WHITE));assertTrue(hasColor(above,Color.GREEN));above.recycle()
         val pair=TerminalImage(2,1,2,1,prepareTerminalBitmap(2,1,java.nio.ByteBuffer.wrap(byteArrayOf(-1,0,0,-1,0,-1,0,-1))))
         val cropped=render(screen(2,pair,1,1));assertFalse(hasColor(cropped,Color.RED));assertTrue(hasColor(cropped,Color.GREEN));cropped.recycle()
-        val transparent=TerminalImage(3,1,1,1,prepareTerminalBitmap(1,1,java.nio.ByteBuffer.wrap(byteArrayOf(0,0,-1,-128))))
+        val translucentPixels = ByteBuffer.allocateDirect(8)
+        translucentPixels.position(4)
+        translucentPixels.put(byteArrayOf(0, 0, -1, -128))
+        translucentPixels.position(4)
+        val transparent = TerminalImage(3, 1, 1, 1, prepareTerminalBitmap(1, 1, translucentPixels))
         val alpha=render(screen(1,transparent));assertTrue((0 until alpha.height).any {y->(0 until alpha.width/4).any {x->
             val color=alpha.getPixel(x,y);Color.red(color) in 120..135 && Color.blue(color) in 120..135
         }});alpha.recycle()
