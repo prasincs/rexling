@@ -31,6 +31,14 @@ def run_zig(command, attempts=3, **kwargs):
     """Zig 0.17.0 intermittently segfaults (at 0xaaaaaaaaaaaaaaaa, its undefined-memory pattern)
     building libghostty-vt from a cold cache on aarch64 Linux. Its output is deterministic, so a
     build that died from a signal or abort is retried; compile errors (exit 1) are not."""
+    # Reproducibility: Zig 0.17 names anonymous symbols (__anon_<n>) by the compiler thread that
+    # interned them, so the names, and lld's --build-id hash over the debug info, change with
+    # scheduling. Zig sizes its thread pool from sched_getaffinity and `zig build -j` does not
+    # reach the compiler, so pin the build to one CPU on Linux (release builds); slower, but
+    # deterministic. REXLING_ZIG_PARALLEL=1 opts out for local iteration.
+    if hasattr(os, "sched_setaffinity") and os.environ.get("REXLING_ZIG_PARALLEL") != "1":
+        cpu = min(os.sched_getaffinity(0))
+        kwargs.setdefault("preexec_fn", lambda: os.sched_setaffinity(0, {cpu}))
     for attempt in range(1, attempts + 1):
         result = subprocess.run([str(v) for v in command], **kwargs)
         if result.returncode == 0:
