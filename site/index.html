@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rexling, prasincs fork</title>
+<meta name="description" content="An Android client for Rex with Chromebook keyboard and mouse support, faster connections, and reproducible, verifiable releases.">
+<link rel="icon" href="images/icon.png">
+<meta property="og:title" content="Rexling, prasincs fork">
+<meta property="og:description" content="Android client for Rex: Chromebook keyboard and mouse, faster connections, reproducible releases you can verify.">
+<meta property="og:image" content="https://nextdoorhacker.com/rexling/images/icon.png">
+<style>
+:root{
+  --bg:#ffffff;--fg:#1b1f24;--muted:#57606a;--card:#f6f8fa;--line:#d8dee4;
+  --accent:#1f6feb;--good:#1a7f37;--bad:#bc4c00;--code:#eff2f5;
+  color-scheme:light dark;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--card:#151b23;--line:#2a313c;
+  --accent:#4493f8;--good:#3fb950;--bad:#f0883e;--code:#1b222c;
+}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+code{font:0.9em ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--code);padding:.1em .35em;border-radius:4px}
+pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px 16px;overflow-x:auto;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+pre code{background:none;padding:0}
+.wrap{max-width:1040px;margin:0 auto;padding:0 20px}
+header.top{border-bottom:1px solid var(--line)}
+header.top .wrap{display:flex;align-items:center;gap:12px;height:60px}
+header.top img{width:32px;height:32px;border-radius:8px}
+header.top nav{margin-left:auto;display:flex;gap:18px;font-size:15px}
+.hero{padding:64px 0 40px;display:grid;grid-template-columns:1.3fr 1fr;gap:40px;align-items:center}
+.hero h1{font-size:44px;line-height:1.1;margin:0 0 16px;letter-spacing:-0.02em}
+.hero p.lede{font-size:19px;color:var(--muted);margin:0 0 24px}
+.btns{display:flex;flex-wrap:wrap;gap:12px}
+.btn{display:inline-block;padding:10px 18px;border-radius:8px;border:1px solid var(--line);font-weight:600;color:var(--fg)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn:hover{text-decoration:none;filter:brightness(1.08)}
+.shots{display:flex;gap:14px;justify-content:center}
+.shots img{width:46%;max-width:220px;border-radius:18px;border:1px solid var(--line)}
+section{padding:40px 0;border-top:1px solid var(--line)}
+section h2{font-size:28px;margin:0 0 8px;letter-spacing:-0.01em}
+section p.sub{color:var(--muted);margin:0 0 24px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px}
+.card h3{margin:0 0 8px;font-size:18px}
+.card p,.card ul{margin:0;color:var(--muted)}
+.card ul{padding-left:18px}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;padding:12px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600}
+td.num{white-space:nowrap;font-weight:600}
+.before{color:var(--bad)}.after{color:var(--good)}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;counter-reset:s}
+.step{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+.step b{display:block;margin-bottom:4px}
+.step b::before{counter-increment:s;content:counter(s) ". ";color:var(--accent)}
+.step span{color:var(--muted);font-size:14px}
+footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--muted);font-size:14px}
+@media (max-width:760px){
+  .hero{grid-template-columns:1fr;padding-top:36px}
+  .hero h1{font-size:34px}
+  header.top nav{display:none}
+  td.num{white-space:normal}
+}
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <img src="images/icon.png" alt="">
+  <strong>Rexling</strong><span style="color:var(--muted)">prasincs fork</span>
+  <nav><a href="#features">Features</a><a href="#measured">Measured</a><a href="#verify">Verify</a><a href="#install">Install</a><a href="https://github.com/prasincs/rexling">GitHub</a></nav>
+</div></header>
+
+<main class="wrap">
+<div class="hero">
+  <div>
+    <h1>Your Rex terminals on Android, tuned for Chromebooks</h1>
+    <p class="lede">An open-source Android client for <a href="https://www.superlogical.com/rex">Superlogical Rex</a>, forked from
+    <a href="https://github.com/shulhi/rexling">shulhi/rexling</a>. It adds desktop keyboard and mouse behavior, faster connections
+    and pane switching, and release builds you can reproduce yourself.</p>
+    <div class="btns">
+      <a class="btn primary" href="https://github.com/prasincs/rexling/releases">Download</a>
+      <a class="btn" href="https://github.com/prasincs/rexling">Source on GitHub</a>
+      <a class="btn" href="https://github.com/prasincs/rexling/blob/main/FORK.md">Everything that changed</a>
+    </div>
+  </div>
+  <div class="shots">
+    <img src="images/rexlink-android.png" alt="Rexling in light theme, showing a terminal session">
+    <img src="images/rexlink-android-dark.png" alt="Rexling in dark theme, showing a terminal session">
+  </div>
+</div>
+
+<section id="features">
+  <h2>What this fork adds</h2>
+  <p class="sub">Everything else (servers, sessions, tabs, panes, uploads, port forwarding) comes from upstream Rexling.</p>
+  <div class="grid">
+    <div class="card"><h3>Hardware keyboards</h3><ul>
+      <li>Ctrl and Alt shortcuts work on ChromeOS</li>
+      <li>Ctrl+Enter and other modified Enters reach the program</li>
+      <li>Ctrl+Space sends NUL for Emacs and tmux</li>
+      <li>Ctrl+Shift+C / Ctrl+Shift+V copy and paste</li>
+      <li>Launcher+V clipboard history pastes the item you pick</li>
+    </ul></div>
+    <div class="card"><h3>Mouse and touchpad</h3><ul>
+      <li>Drag to select; double click for a word, triple for a line</li>
+      <li>Shift+click extends; right click for Copy/Paste</li>
+      <li>In tmux or vim with mouse mode, Shift+drag selects</li>
+      <li>Two-finger and trackball scrolling through scrollback</li>
+    </ul></div>
+    <div class="card"><h3>Split panes</h3><ul>
+      <li>A click focuses a pane on press</li>
+      <li>The pane shows its live mirror before Rex's round trips</li>
+      <li>Keys typed mid-switch go to the new pane</li>
+    </ul></div>
+    <div class="card"><h3>Faster connections</h3><ul>
+      <li>Built-in Tailscale path warmed before the first dial</li>
+      <li>Reconnects fire at their backoff deadline</li>
+      <li>Startup work moved off the main thread</li>
+    </ul></div>
+    <div class="card"><h3>Releases you can verify</h3><ul>
+      <li>Pinned, checksummed toolchains in one container</li>
+      <li>Two clean builds give a bit-identical signed APK</li>
+      <li>CI blocks any release where they differ</li>
+    </ul></div>
+    <div class="card"><h3>Diagnostics on the device</h3><ul>
+      <li>Metrics store durations, enums and counts only</li>
+      <li>Nothing is uploaded</li>
+      <li>Symbols per build; Rex requests show up in Perfetto traces</li>
+    </ul></div>
+  </div>
+</section>
+
+<section id="measured">
+  <h2>Measured, then fixed</h2>
+  <p class="sub">On-device metrics and CPU traces on a Chromebook and a Pixel, before → after.</p>
+  <table>
+    <thead><tr><th>What</th><th>Before → after</th><th>Cause</th></tr></thead>
+    <tbody>
+      <tr><td>Cold first dial over built-in Tailscale</td><td class="num"><span class="before">5.5 s</span> → <span class="after">≤ 0.39 s</span></td><td>The first handshake went out through a relay region that was still connecting. The app now pings the peer first and holds the dial at most 500 ms.</td></tr>
+      <tr><td>First server connected (Pixel, half of cold starts)</td><td class="num"><span class="before">~1.4 s</span> → <span class="after">~0.2 s</span></td><td>Tailscale status was polled every 1.5 s; now every 300 ms while it starts.</td></tr>
+      <tr><td>Cold start to first frame (Chromebook)</td><td class="num"><span class="before">353–444 ms</span> → <span class="after">289–298 ms</span></td><td>Network setup, fonts, a 2 MB icon catalog and native libraries moved off the main thread.</td></tr>
+      <tr><td>Reconnect after a 1 s backoff</td><td class="num"><span class="before">~2.1 s</span> → <span class="after">1 s</span></td><td>It waited for the next 1 s maintenance tick; the loop now wakes at the retry deadline.</td></tr>
+      <tr><td>Split-pane switch, confirm to first frame (p50)</td><td class="num"><span class="before">~230 ms</span> → <span class="after">~11 ms</span></td><td>A mirrored pane is drawn from its live copy before Rex's view and focus round trips.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="verify">
+  <h2>Don't trust the binary, check it</h2>
+  <p class="sub">Every step checks the one before it.</p>
+  <div class="steps">
+    <div class="step"><b>Signed commit</b><span>Built from a clean snapshot; the build date is the commit time.</span></div>
+    <div class="step"><b>Container build</b><span>Pinned JDK, Android SDK and NDK, Go, Rust, Zig. Unit, lint and JNI tests.</span></div>
+    <div class="step"><b>Sign</b><span>The key enters only through BuildKit secret mounts, never an image layer.</span></div>
+    <div class="step"><b>Reproducibility gate</b><span>A second build with another timezone, umask, locale and fresh downloads must match bit for bit.</span></div>
+    <div class="step"><b>Release</b><span>Checksum, build provenance attestation and a content digest that leaves out the signature.</span></div>
+  </div>
+  <p style="margin-top:24px">You can't reproduce my signature without my key, but every file inside the APK will match.
+  Rebuild a release tag and compare the content digest:</p>
+<pre><code>git clone https://github.com/prasincs/rexling.git &amp;&amp; cd rexling
+./selfhost/scripts/verify-release.sh fork-&lt;version&gt;</code></pre>
+  <p>Details: <a href="https://github.com/prasincs/rexling/blob/main/selfhost/README.md">selfhost/README.md</a>.</p>
+</section>
+
+<section id="install">
+  <h2>Install</h2>
+  <p class="sub">Android 10 or newer, 64-bit ARM or x86_64 (Chromebooks). You need a running Rex server.</p>
+  <div class="grid">
+    <div class="card"><h3>Download an APK</h3><p>Get it from <a href="https://github.com/prasincs/rexling/releases">GitHub Releases</a> (tags <code>fork-*</code>).
+      The app id is <code>io.imja.rexling</code>, so it installs beside upstream Rexling. Connect over Tailscale, the built-in Tailscale, or SSH.</p></div>
+    <div class="card"><h3>Build it yourself</h3><p>Install the toolchains listed in <a href="https://github.com/prasincs/rexling/blob/main/BUILDING.md">BUILDING.md</a>, or use the same container image as the releases:</p>
+<pre><code>./selfhost/rebuild.sh</code></pre></div>
+  </div>
+</section>
+</main>
+
+<footer><div class="wrap">
+  Rexling is an independent, unofficial client for Superlogical Rex, provided as is under the
+  <a href="https://github.com/prasincs/rexling/blob/main/LICENSE">Apache License 2.0</a>.
+  Built on <a href="https://github.com/shulhi/rexling">shulhi/rexling</a> by Shulhi Sapli and contributors; thanks for a great base.
+  Fork issues go to <a href="https://github.com/prasincs/rexling/issues">prasincs/rexling</a>.
+</div></footer>
+</body>
+</html>

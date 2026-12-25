@@ -32,7 +32,7 @@ upstream Rexling rather than replacing it.
   request to Rex appears as a `Rexling.rpc.<method>` trace slice. Metrics store only durations,
   enums and counts, and nothing is uploaded.
 
-Full list, with measurements: [FORK.md](FORK.md). Changes by date: [CHANGELOG.md](CHANGELOG.md).
+Website: [nextdoorhacker.com/rexling](https://nextdoorhacker.com/rexling/). Full list, with measurements: [FORK.md](FORK.md). Changes by date: [CHANGELOG.md](CHANGELOG.md).
 
 ## Overview
 
