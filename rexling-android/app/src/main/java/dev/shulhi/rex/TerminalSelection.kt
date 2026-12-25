@@ -26,7 +26,13 @@ class TerminalSelection(val frame: TerminalScreen, column: Int, row: Int) {
     fun move(column: Int,row: Int,moveAnchor: Boolean=false) {
         if(moveAnchor) anchor=point(column,row) else extent=point(column,row)
     }
+    fun line() {anchor=point(0,anchor.row);extent=point(frame.columns-1,anchor.row)}
     fun all() {anchor=Point(0,0);extent=point(frame.columns-1,frame.rows-1)}
+    fun contains(column: Int,row: Int): Boolean {
+        val p=Point(column,row)
+        if(p<first || p.row>last.row) return false
+        return p.row<last.row || p.column<endColumn(last)
+    }
     fun endColumn(point: Point)=point.column+(cell(point)?.width ?: 1)
     fun text(): String = (first.row..last.row).joinToString("\n") {row->
         val start=if(row==first.row) first.column else 0
@@ -40,4 +46,15 @@ class TerminalSelection(val frame: TerminalScreen, column: Int, row: Int) {
         if(column<=end) result.append(" ".repeat(end-column+1))
         if(end>=frame.columns-1) result.toString().trimEnd() else result.toString()
     }.trimEnd('\n')
+}
+
+/** Mouse click counting: 1 = click, 2 = double click (word), 3+ = triple click (line). */
+class ClickCounter(private val timeoutMs: Long,private val slop: Float) {
+    private var count=0;private var lastUp=Long.MIN_VALUE/2;private var x=0f;private var y=0f
+    fun down(timeMs: Long,atX: Float,atY: Float): Int {
+        count=if(timeMs-lastUp<=timeoutMs && kotlin.math.abs(atX-x)<=slop && kotlin.math.abs(atY-y)<=slop) count+1 else 1
+        x=atX;y=atY;return count
+    }
+    fun up(timeMs: Long) {lastUp=timeMs}
+    fun reset() {count=0;lastUp=Long.MIN_VALUE/2}
 }

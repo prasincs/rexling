@@ -83,6 +83,42 @@ class TerminalMouseTest {
             assertFalse(view.hasFocus())
         }
     }
+    private fun mouseEvent(view: TerminalView,action: Int,x: Float,y: Float,time: Long,buttons: Int,axis: Float=0f): Boolean {
+        val props=arrayOf(MotionEvent.PointerProperties().apply {id=0;toolType=if(buttons!=0) MotionEvent.TOOL_TYPE_MOUSE else MotionEvent.TOOL_TYPE_FINGER})
+        val coords=arrayOf(MotionEvent.PointerCoords().apply {this.x=x;this.y=y;setAxisValue(MotionEvent.AXIS_VSCROLL,axis)})
+        val e=MotionEvent.obtain(0,time,action,1,props,coords,0,buttons,1f,1f,0,0,InputDevice.SOURCE_MOUSE,0)
+        return try {if(action==MotionEvent.ACTION_SCROLL) view.onGenericMotionEvent(e) else view.onTouchEvent(e)} finally {e.recycle()}
+    }
+    @Test fun buttonlessMouseDragScrollsScrollbackInsteadOfSelecting() {
+        instrumentation.runOnMainSync {
+            var local=0;var wheels=0
+            val view=view().apply {
+                screen=frame(0).copy(cells=listOf(TerminalCell(0,0,"x",-1,0,0,1)),lines=listOf(listOf(TerminalCell(0,0,"x",-1,0,0,1)))+List(11){emptyList()},scroll=TerminalScroll(200,188,12))
+                onScroll={local+=it};onWheel={n,_,_,_,_->wheels+=n}
+            }
+            mouseEvent(view,MotionEvent.ACTION_DOWN,50f,100f,0,0)
+            mouseEvent(view,MotionEvent.ACTION_MOVE,50f,500f,100,0)
+            mouseEvent(view,MotionEvent.ACTION_UP,50f,500f,200,0)
+            assertTrue("A two-finger or trackball drag scrolls back",local<0);assertEquals(0,wheels);assertNull(view.selectedText)
+            mouseEvent(view,MotionEvent.ACTION_DOWN,50f,100f,1000,MotionEvent.BUTTON_PRIMARY)
+            mouseEvent(view,MotionEvent.ACTION_MOVE,400f,100f,1100,MotionEvent.BUTTON_PRIMARY)
+            assertNotNull("A drag with the button held still selects",view.selectedText)
+        }
+    }
+    @Test fun fractionalWheelStepsAccumulateAndReversalsDropTheRemainder() {
+        instrumentation.runOnMainSync {
+            val scrolls=mutableListOf<Int>()
+            val view=view().apply {screen=frame(0).copy(scroll=TerminalScroll(200,188,12));onScroll={scrolls+=it}}
+            repeat(4) {mouseEvent(view,MotionEvent.ACTION_SCROLL,50f,50f,it.toLong(),0,.1f)}
+            assertEquals(listOf(-1),scrolls)
+            mouseEvent(view,MotionEvent.ACTION_SCROLL,50f,50f,10,0,-.2f)
+            assertEquals("The leftover 0.2 line up does not cancel a downward step",listOf(-1),scrolls)
+            mouseEvent(view,MotionEvent.ACTION_SCROLL,50f,50f,11,0,-.2f)
+            assertEquals(listOf(-1,1),scrolls)
+            mouseEvent(view,MotionEvent.ACTION_SCROLL,50f,50f,12,0,1f)
+            assertEquals(listOf(-1,1,-3),scrolls)
+        }
+    }
     @Test fun swipesCancelAndLongPressSelectsWithoutSendingMouseClicks() {
         instrumentation.runOnMainSync {
             var clicks=0;var wheels=0;var panes=0

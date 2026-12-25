@@ -24,4 +24,21 @@ class TerminalSelectionTest {
         selection.move(1,1,true);assertEquals("i 🦖\nok",selection.text())
         selection.move(-50,-50,true);selection.move(100,100);assertEquals("hi 🦖\nok",selection.text())
     }
+    @Test fun lineSelectionTakesTheWholeRow() {
+        val selection=TerminalSelection(frame,1,1);selection.line();assertEquals("ok",selection.text())
+        val top=TerminalSelection(frame,5,0);top.line();assertEquals("hi 🦖",top.text())
+    }
+    @Test fun containsCoversTheSelectedCellsOnly() {
+        val selection=TerminalSelection(frame,1,0);selection.move(0,1)
+        assertTrue(selection.contains(1,0));assertTrue(selection.contains(11,0));assertTrue(selection.contains(0,1))
+        assertFalse(selection.contains(0,0));assertFalse(selection.contains(1,1))
+    }
+    @Test fun clickCounterCountsNearbyQuickClicks() {
+        val c=ClickCounter(300,10f)
+        assertEquals(1,c.down(1000,50f,50f));c.up(1050)
+        assertEquals(2,c.down(1200,52f,49f));c.up(1250)
+        assertEquals(3,c.down(1400,50f,50f));c.up(1450)
+        assertEquals(1,c.down(2000,50f,50f));c.up(2050)
+        assertEquals(1,c.down(2100,90f,50f))
+    }
 }

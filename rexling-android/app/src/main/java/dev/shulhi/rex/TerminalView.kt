@@ -54,9 +54,14 @@ class TerminalView(context: Context) : View(context) {
     override fun onAttachedToWindow() {super.onAttachedToWindow();awake.update();refreshCursorBlink()}
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {super.onWindowFocusChanged(hasWindowFocus);awake.update();refreshCursorBlink()}
     override fun onWindowVisibilityChanged(visibility: Int) {super.onWindowVisibilityChanged(visibility);awake.update();refreshCursorBlink()}
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean {if(event.actionMasked==MotionEvent.ACTION_DOWN) awake.activity();return super.dispatchTouchEvent(event)}
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {if(event.actionMasked==MotionEvent.ACTION_DOWN) {awake.activity();PaneSwitchTrace.pressUptimeMs=event.eventTime};return super.dispatchTouchEvent(event)}
     var interactive = true
-        set(value) {if(field!=value) {field=value;if(!value) {pointerPress=null;mouseTouch=false;clearSelection()};refreshCursorBlink()}}
+        set(value) {if(field!=value) {field=value;if(!value) {pointerPress=null;mouseTouch=false;if(!selectable) clearSelection()};refreshCursorBlink()}}
+    /** Selection and copy are local, so a focused split pane allows them before Rex has switched its
+     *  stream to it (one round trip); [interactive] still gates input. */
+    internal var selectable = false
+        set(value) {if(field!=value) {field=value;if(!value && !interactive) clearSelection()}}
+    private val canSelect: Boolean get()=interactive || selectable
     private var selection: TerminalSelection?=null
     private var selectionMode: ActionMode?=null
     private var selectionLink: TerminalLink?=null
@@ -76,7 +81,7 @@ class TerminalView(context: Context) : View(context) {
     var onPaneDragEnd: ((Float, Float) -> Unit)? = null
     internal var onPaneControlsTap: ((Float,Float)->Boolean)?=null
     internal var onFocusTap: (()->Unit)?=null
-    private val acceptsPointer: Boolean get()=interactive || onFocusTap!=null
+    private val acceptsPointer: Boolean get()=interactive || selectable || onFocusTap!=null
     private var startX=0f
     private var startY=0f
     private var dragging=false
@@ -219,7 +224,7 @@ class TerminalView(context: Context) : View(context) {
 
     init {
         isFocusable = true; isFocusableInTouchMode = true;isLongClickable=true
-        contentDescription = "Terminal output. Tap web links to open them. Tap mouse-enabled applications to click. Tap elsewhere to take control and type. Long press to select and copy text."
+        contentDescription = "Terminal output. Tap web links to open them. Tap mouse-enabled applications to click. Tap elsewhere to take control and type. Long press, or drag with a mouse, to select and copy text."
         metrics()
     }
     private fun metrics() {
@@ -622,9 +627,13 @@ class TerminalView(context: Context) : View(context) {
             primaryPointerButton(event.actionMasked==MotionEvent.ACTION_BUTTON_PRESS,event.x,event.y)
             return true
         }
+        if(acceptsPointer && event.isFromSource(InputDevice.SOURCE_MOUSE) && event.actionButton==MotionEvent.BUTTON_SECONDARY) {
+            if(event.actionMasked==MotionEvent.ACTION_BUTTON_PRESS) contextClick(event.x,event.y)
+            return true
+        }
         if(selection!=null && event.actionMasked==MotionEvent.ACTION_SCROLL) return true
         if(acceptsPointer && event.actionMasked==MotionEvent.ACTION_SCROLL) {
-            val lines=(-event.getAxisValue(MotionEvent.AXIS_VSCROLL)*3).roundToInt()
+            val lines=wheelLines(event.getAxisValue(MotionEvent.AXIS_VSCROLL))
             if(lines!=0) {
                 scrollMotion.reset()
                 if(screen?.applicationScroll==true && screen?.scroll?.below==0L && event.metaState and KeyEvent.META_SHIFT_ON==0)
@@ -634,6 +643,18 @@ class TerminalView(context: Context) : View(context) {
             }
         }
         return super.onGenericMotionEvent(event)
+    }
+    /** Trackballs, touchpads and high-resolution wheels report fractions of a notch; keep the
+     *  remainder so slow scrolling adds up instead of rounding to nothing. */
+    private var wheelRemainder=0f
+    private fun wheelLines(axis: Float): Int {
+        val delta=-axis*3
+        if(!delta.isFinite() || delta==0f) return 0
+        if(wheelRemainder!=0f && (wheelRemainder>0)!=(delta>0)) wheelRemainder=0f
+        val total=wheelRemainder+delta
+        val lines=total.toInt()
+        wheelRemainder=total-lines
+        return lines
     }
     fun hideKeyboard() {
         (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken, 0)
@@ -683,8 +704,10 @@ class TerminalView(context: Context) : View(context) {
         if(event.actionMasked==MotionEvent.ACTION_DOWN) {
             pointerPress=null
             mouseTouch=fromMouse
+            mouseButtons=fromMouse && mouseButtonGesture(event)
         }
         if(event.actionMasked==MotionEvent.ACTION_UP || event.actionMasked==MotionEvent.ACTION_CANCEL) mouseTouch=false
+        if(mouseButtons && mouseSelectEvent(event)) return true
         if(selectionTouch || selection!=null) return selectionEvent(event)
         if(event.actionMasked==MotionEvent.ACTION_DOWN) {
             touchVelocity?.recycle();touchVelocity=VelocityTracker.obtain();draggedKeyboardViewport=false
@@ -769,6 +792,81 @@ class TerminalView(context: Context) : View(context) {
         if(onSemanticCopy?.invoke(selected.frame,selected.first.column,selected.first.row,output)!=true) return false
         selectionMode?.finish();return true
     }
+    private class MouseDrag(val x: Float,val y: Float,var selecting: Boolean,val forwarded: Boolean=false)
+    /** The program has mouse reporting on, so the drag went to it. Say once per app run how to select. */
+    private fun shiftHint() {
+        if(shiftHintShown) return
+        shiftHintShown=true
+        Toast.makeText(context,"This program uses the mouse. Hold Shift to select text.",Toast.LENGTH_LONG).show()
+    }
+    private companion object { var shiftHintShown=false }
+    private var mouseDrag: MouseDrag?=null
+    private var secondaryGesture=false
+    private var mouseButtons=false
+    /** A pointer gesture with a mouse button held selects text. Touchpad two-finger scrolls and
+     *  trackball scroll emulation arrive as mouse-source drags with no button: those scroll. */
+    private fun mouseButtonGesture(event: MotionEvent): Boolean {
+        if(android.os.Build.VERSION.SDK_INT>=34 && event.classification==MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE) return false
+        return event.buttonState and (MotionEvent.BUTTON_PRIMARY or MotionEvent.BUTTON_SECONDARY or MotionEvent.BUTTON_TERTIARY)!=0
+    }
+    private val clicks by lazy {ClickCounter(ViewConfiguration.getDoubleTapTimeout().toLong(),ViewConfiguration.get(context).scaledTouchSlop*2f)}
+
+    /** Mouse and touchpad: drag selects, double click selects a word, triple click a line, Shift+click
+     *  extends, right click opens the menu. When the program has mouse reporting on (tmux, vim),
+     *  clicks go to it unless Shift is held, as in xterm. Returns true when it consumed the event. */
+    private fun shift(event: MotionEvent)=event.metaState and KeyEvent.META_SHIFT_ON!=0
+    private fun mouseSelectEvent(event: MotionEvent): Boolean {
+        when(event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                mouseDrag=null;secondaryGesture=false
+                if(event.buttonState and MotionEvent.BUTTON_SECONDARY!=0 && event.buttonState and MotionEvent.BUTTON_PRIMARY==0) {
+                    secondaryGesture=true;contextClick(event.x,event.y);return true
+                }
+                // Focus another pane on the press, not the release: a click is held for tens of ms.
+                if(!canSelect && event.buttonState and MotionEvent.BUTTON_PRIMARY!=0) onFocusTap?.invoke()
+                val frame=screen ?: return false
+                if(!canSelect) return false
+                if(controlled && frame.mouseTracking && !shift(event)) {clicks.reset();mouseDrag=MouseDrag(event.x,event.y,false,forwarded=true);return false}
+                val count=clicks.down(event.eventTime,event.x,event.y)
+                val current=selection
+                if(shift(event) && current!=null && count==1) {
+                    current.move(cellColumn(event.x),cellRow(event.y));selectionLink=null
+                    mouseDrag=MouseDrag(event.x,event.y,true);selectionMode?.invalidateContentRect();invalidate();return true
+                }
+                if(count>=2) {
+                    if(!beginSelection(event.x,event.y,if(count==2) SelectUnit.WORD else SelectUnit.LINE)) return false
+                    mouseDrag=MouseDrag(event.x,event.y,true);return true
+                }
+                clearSelection();mouseDrag=MouseDrag(event.x,event.y,false);return false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if(secondaryGesture) return true
+                val drag=mouseDrag ?: return false
+                if(!drag.selecting) {
+                    val slop=ViewConfiguration.get(context).scaledTouchSlop
+                    if(kotlin.math.abs(event.x-drag.x)<=slop && kotlin.math.abs(event.y-drag.y)<=slop) return false
+                    if(drag.forwarded) {mouseDrag=null;shiftHint();return false}
+                    scrollMetrics.end();scrollMotion.reset()
+                    if(!beginSelection(drag.x,drag.y,SelectUnit.CELL)) {mouseDrag=null;return false}
+                    drag.selecting=true
+                }
+                selection?.move(cellColumn(event.x),cellRow(event.y))
+                selectionMode?.invalidateContentRect();invalidate();return true
+            }
+            MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL -> {
+                clicks.up(event.eventTime)
+                if(secondaryGesture) {secondaryGesture=false;selectionTouch=false;return true}
+                val drag=mouseDrag ?: return false
+                mouseDrag=null
+                if(!drag.selecting) return false
+                selectionTouch=false;touchVelocity?.recycle();touchVelocity=null
+                if(event.actionMasked==MotionEvent.ACTION_UP && selection!=null) showSelectionMenu()
+                return true
+            }
+        }
+        return secondaryGesture || mouseDrag?.selecting==true
+    }
+
     private fun clearSelection() {
         removeCallbacks(longPress)
         selection=null;selectionLink=null;selectionInputTarget=null;selectionTouch=false
@@ -808,17 +906,48 @@ class TerminalView(context: Context) : View(context) {
         if(!canPasteSelection() || !onPaste()) return false
         clearSelection();return true
     }
-    override fun performLongClick(): Boolean {
+    private enum class SelectUnit { CELL, WORD, LINE }
+    private fun cellColumn(x: Float)=((x-insetHorizontal)/cellWidth).toInt()
+    private fun cellRow(y: Float)=((y-insetTop)/cellHeight).toInt()
+    private fun beginSelection(x: Float,y: Float,unit: SelectUnit): Boolean {
         val frame=screen ?: return false
-        if(!interactive) return false
+        if(!canSelect) return false
         clearSelection()
-        selectionLink=linkAt(pressX,pressY)
+        selectionLink=linkAt(x,y)
         pressedLink=null
         removeCallbacks(longPress);paneGesture.cancel();dragging=false;scrolling=false;scrollFling.abortAnimation();onPaneDrag?.invoke(0f,false)
         selectionInputTarget=imageInputTarget()
-        selection=TerminalSelection(frame,((pressX-insetHorizontal)/cellWidth).toInt(),((pressY-insetTop)/cellHeight).toInt()).also {it.word()}
+        selection=TerminalSelection(frame,cellColumn(x),cellRow(y)).also {
+            when(unit) {SelectUnit.WORD->it.word();SelectUnit.LINE->it.line();SelectUnit.CELL->Unit}
+        }
         selectionTouch=true;moveSelectionAnchor=false;parent?.requestDisallowInterceptTouchEvent(true)
+        invalidate();return true
+    }
+    override fun performLongClick(): Boolean {
+        if(!beginSelection(pressX,pressY,SelectUnit.WORD)) return false
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        showSelectionMenu();return true
+    }
+    /** Copies the selection to the clipboard and ends it (Ctrl+Shift+C, Ctrl+Insert, the Copy key). */
+    internal fun copySelection(): Boolean {
+        val text=selection?.text() ?: return false
+        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Terminal selection",text))
+        clearSelection();return true
+    }
+    /** Right click: the selection's menu if the click is inside it, otherwise select the word there. */
+    private fun contextClick(x: Float,y: Float) {
+        if(!canSelect) return
+        val current=selection
+        if(current!=null && current.contains(cellColumn(x),cellRow(y))) {
+            if(selectionMode==null) showSelectionMenu() else selectionMode?.invalidate()
+            return
+        }
+        pressX=x;pressY=y
+        if(performLongClick()) selectionTouch=false
+    }
+    private fun showSelectionMenu() {
+        val frame=selection?.frame ?: return
+        selectionMode?.let {selectionMode=null;it.finish()}
         selectionMode=startActionMode(object: ActionMode.Callback2() {
             override fun onCreateActionMode(mode: ActionMode,menu: Menu): Boolean {
                 menu.add(0,android.R.id.copy,0,"Copy").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
@@ -864,7 +993,7 @@ class TerminalView(context: Context) : View(context) {
                     (insetTop+(selected.last.row+1)*cellHeight).toInt().coerceAtMost(height))
             }
         },ActionMode.TYPE_FLOATING)
-        invalidate();return true
+        invalidate()
     }
     private fun drawSelection(canvas: Canvas) {
         val selected=selection ?: return
@@ -1053,6 +1182,13 @@ class TerminalView(context: Context) : View(context) {
         if(event.isShiftPressed && keyCode in listOf(KeyEvent.KEYCODE_PAGE_UP,KeyEvent.KEYCODE_PAGE_DOWN)) {
             onScroll((if(keyCode==KeyEvent.KEYCODE_PAGE_UP) -1 else 1)*(screen?.rows ?: 24));return true
         }
+        // Copy shortcuts: Ctrl+Shift+C (terminal convention), Ctrl+Insert (xterm), the Copy key. They never
+        // reach the program, so a missed selection does not send ^C. Esc drops a selection.
+        if ((event.isCtrlPressed && event.isShiftPressed && keyCode == KeyEvent.KEYCODE_C) ||
+            (event.isCtrlPressed && !event.isShiftPressed && keyCode == KeyEvent.KEYCODE_INSERT) || keyCode == KeyEvent.KEYCODE_COPY) {
+            copySelection(); return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE && selection != null) { clearSelection(); return true }
         if (!controlled) return super.onKeyDown(keyCode, event)
         // Paste shortcuts from hardware keyboards: Ctrl+Shift+V (terminal convention), Shift+Insert (xterm)
         // and a dedicated Paste key. Same path as the menu's Paste, so images upload and text is pasted
@@ -1060,6 +1196,15 @@ class TerminalView(context: Context) : View(context) {
         if ((event.isCtrlPressed && event.isShiftPressed && keyCode == KeyEvent.KEYCODE_V) ||
             (event.isShiftPressed && !event.isCtrlPressed && keyCode == KeyEvent.KEYCODE_INSERT) || keyCode == KeyEvent.KEYCODE_PASTE) {
             if (interactive) onPaste(); return true
+        }
+        // ChromeOS clipboard history (Launcher+V) pastes the item you pick by injecting Ctrl+V. That
+        // arrives from no physical keyboard, so treat it as Paste; a real keyboard's Ctrl+V still sends ^V
+        // (which Claude Code reads as "paste an image from the remote clipboard").
+        if (event.isCtrlPressed && !event.isShiftPressed && keyCode == KeyEvent.KEYCODE_V) {
+            val device = event.device
+            val injected = event.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD || device == null || device.isVirtual
+            android.util.Log.i("RexKeys", "ctrl+v device=${event.deviceId} virtual=${device?.isVirtual} source=0x${Integer.toHexString(event.source)} flags=0x${Integer.toHexString(event.flags)} -> ${if (injected) "paste" else "^V"}")
+            if (injected) { if (interactive) onPaste(); return true }
         }
         val named = when (keyCode) {
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "enter"
