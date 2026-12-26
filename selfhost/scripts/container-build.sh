@@ -34,18 +34,36 @@ if [ -n "$dirty" ]; then
   echo "$dirty" >&2
 fi
 
+FAST_BUILD="${FAST_BUILD:-0}"
 # Lint and unit tests read the app's resources only; jniLibs are rebuilt by Gradle's buildRust.
 gradle() {
-  ./scripts/gradle.sh --no-daemon --console=plain --stacktrace \
+  extra=""
+  [ "$FAST_BUILD" = 1 ] && extra="--parallel --build-cache"
+  ./scripts/gradle.sh --no-daemon --console=plain --stacktrace $extra \
     --init-script /src/selfhost/gradle/selfhost.init.gradle -Prexling.abis="$ABIS" "$@"
 }
 
 # One Gradle invocation avoids 3x cold JVM/configuration overhead while still running unit tests,
 # release lint, release build, and shareRelease in dependency order.
 rm -rf dist
-step "gradle_test_lint_and_build" gradle :app:testDebugUnitTest :app:lintRelease :app:assembleRelease :app:shareRelease
-
-step "jni_smoke_test" python3 scripts/test_jni.py
+if [ "$FAST_BUILD" = 1 ]; then
+  echo "==> FAST_BUILD=1: running jni_smoke_test in parallel with gradle_test_lint_and_build"
+  JNI_LOG=/tmp/rexling-jni-smoke.log
+  step "jni_smoke_test" python3 scripts/test_jni.py >"$JNI_LOG" 2>&1 &
+  JNI_PID=$!
+  GRADLE_RC=0
+  step "gradle_test_lint_and_build" gradle :app:testDebugUnitTest :app:lintRelease :app:assembleRelease :app:shareRelease || GRADLE_RC=$?
+  JNI_RC=0
+  wait "$JNI_PID" || JNI_RC=$?
+  echo "==> jni_smoke_test output"
+  cat "$JNI_LOG"
+  rm -f "$JNI_LOG"
+  [ "$GRADLE_RC" -eq 0 ] || exit "$GRADLE_RC"
+  [ "$JNI_RC" -eq 0 ] || exit "$JNI_RC"
+else
+  step "gradle_test_lint_and_build" gradle :app:testDebugUnitTest :app:lintRelease :app:assembleRelease :app:shareRelease
+  step "jni_smoke_test" python3 scripts/test_jni.py
+fi
 
 step "verify_apk_unsigned" python3 scripts/verify_apk.py \
   --apk app/build/outputs/apk/release/app-release.apk \
