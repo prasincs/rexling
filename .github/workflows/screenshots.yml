@@ -65,6 +65,15 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
           script: sh rexling-android/scripts/run_screenshots.sh out/uitest out/screenshots
 
+      - name: Emulator diagnostics
+        if: failure()
+        run: |
+          mkdir -p out/screenshots/diagnostics
+          { free -m; echo; df -h /; echo; sudo dmesg -T | tail -n 120; } > out/screenshots/diagnostics/host.txt 2>&1 || true
+          cp -r /tmp/android-runner out/screenshots/diagnostics/ 2>/dev/null || true
+          ls -la ~/.android/avd/test.avd 2>/dev/null | head -20 >> out/screenshots/diagnostics/host.txt || true
+          grep -iE "oom|killed process|qemu|segfault" out/screenshots/diagnostics/host.txt || echo "no OOM or segfault lines in dmesg"
+
       - name: Compare with baselines
         run: |
           pip install --quiet pillow==11.3.0
