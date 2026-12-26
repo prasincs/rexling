@@ -50,6 +50,9 @@ pass_() {
   return 1
 }
 : > "$OUT/instrument.txt"
+# Stream the device log to the host as it happens, so it survives the device going away.
+adb logcat -v threadtime > "$OUT/logcat-live.txt" 2>&1 &
+logcat_pid=$!
 # Pass 1: composed scenes on the large display (the quick actions tests skip themselves here).
 pass_ "$TEST" || echo "pass 1 failed" >&2
 # Pass 2: full-screen scenes on a display resized to the Fold cover: 412 x 820 dp at density 200.
@@ -66,6 +69,7 @@ demo exit || true
 timeout 120 adb pull "/sdcard/Android/data/$target/files/screenshots/." "$OUT/" || true
 timeout 120 adb logcat -d -t 2000 > "$OUT/logcat.txt" 2>/dev/null || true
 rm -f "$OUT/pass.txt"
+kill "$logcat_pid" 2>/dev/null || true
 cat "$OUT/instrument.txt"
 if [ "$(grep -c 'INSTRUMENTATION_CODE: -1' "$OUT/instrument.txt")" -lt 2 ] || \
    grep -q 'FAILURES!!!\|INSTRUMENTATION_FAILED\|Process crashed' "$OUT/instrument.txt"; then
