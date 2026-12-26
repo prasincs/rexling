@@ -1,21 +1,21 @@
 #!/bin/sh
 # Install the debug app and its test APK on a running emulator, run WorkspaceScreenshotTest and
 # pull the PNGs. usage: run_screenshots.sh APK_DIR OUT_DIR
-# Used by .github/workflows/screenshots.yml; works on any x86_64 emulator with `adb root`.
+# Used by .github/workflows/screenshots.yml; works on any emulator (no root needed).
 set -eu
 APKS=$1; OUT=$2
+# macOS has no timeout(1) unless coreutils is installed; run without limits there.
+command -v timeout >/dev/null 2>&1 || timeout() { shift; "$@"; }
 mkdir -p "$OUT"
-# adbd restarts as root; wait until the device is back and fully booted.
+# Waits, at most about 3 minutes, until the device is connected and fully booted.
 ready() {
-  adb wait-for-device
+  timeout 60 adb wait-for-device || { echo "device not connected" >&2; return 1; }
   for _ in $(seq 1 60); do
     [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && return 0
     sleep 2
   done
   echo "device not ready" >&2; return 1
 }
-adb root >/dev/null 2>&1 || true
-sleep 2
 ready
 # A fixed density makes the capture scale the same on every run (1.25 px per dp).
 adb shell wm density 200
@@ -40,7 +40,7 @@ TEST=dev.shulhi.rex.WorkspaceScreenshotTest
 # retries the pass once.
 pass_() {
   for attempt in 1 2; do
-    adb shell am instrument -w -r -e class "$1" "$runner" | tr -d '\r' > "$OUT/pass.txt" || true
+    timeout 900 adb shell am instrument -w -r -e class "$1" "$runner" | tr -d '\r' > "$OUT/pass.txt" || true
     cat "$OUT/pass.txt" >> "$OUT/instrument.txt"
     grep -q 'INSTRUMENTATION_CODE' "$OUT/pass.txt" && return 0
     echo "instrumentation cut off (attempt $attempt); reconnecting" | tee -a "$OUT/instrument.txt" >&2
@@ -63,8 +63,8 @@ sleep 5
 pass_ "$TEST#coverQuickActionsLight,$TEST#coverQuickActionsDark" || echo "pass 2 failed" >&2
 adb shell wm size reset || true
 demo exit || true
-adb pull "/sdcard/Android/data/$target/files/screenshots/." "$OUT/" || true
-adb logcat -d -t 2000 > "$OUT/logcat.txt" 2>/dev/null || true
+timeout 120 adb pull "/sdcard/Android/data/$target/files/screenshots/." "$OUT/" || true
+timeout 120 adb logcat -d -t 2000 > "$OUT/logcat.txt" 2>/dev/null || true
 rm -f "$OUT/pass.txt"
 cat "$OUT/instrument.txt"
 if [ "$(grep -c 'INSTRUMENTATION_CODE: -1' "$OUT/instrument.txt")" -lt 2 ] || \

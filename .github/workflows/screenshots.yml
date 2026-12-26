@@ -19,7 +19,7 @@ concurrency:
 jobs:
   screenshots:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
@@ -52,6 +52,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Run screenshot test on the emulator
+        timeout-minutes: 45
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 34
