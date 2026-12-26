@@ -25,6 +25,10 @@ display resized to the cover's size (`wm size 515x1025`), and captures the scree
 app's area so the status bar and the emulator's taskbar are left out. System UI demo mode is on
 as well, so nothing on screen depends on the time. On the large display the two tests skip themselves.
 
+The sidebar and quick actions scenes render with glass effects off (the app's Appearance >
+Glass effects setting): their lens and blur shaders crashed the CI emulator's software renderer
+in about half the runs.
+
 ## How it works
 
 | Piece | Path | Role |

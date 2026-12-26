@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -199,7 +201,7 @@ class WorkspaceScreenshotTest {
             "agent" to frame(56,24,dark,agentPane(24),cursor=2 to 14),
             "shell" to frame(56,16,dark,shellPane(16)),
         ))}
-        ui.setContent {RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
+        ui.setContent {SceneTheme(dark,glass=false) {
             Row(Modifier.size(width,height).background(MaterialTheme.colorScheme.background).testTag("Screenshot")) {
                 Box(Modifier.fillMaxHeight()) {
                     TerminalTabRail(sidebarWindows,"tab",true,{},::programsFor,{0},TabBarPosition.LEFT,TabRailStyle.TITLES,
@@ -229,7 +231,7 @@ class WorkspaceScreenshotTest {
             instrumentation.targetContext.resources.configuration.screenWidthDp<600)
         withClient {client->
             ui.runOnIdle {client.showPaneFramesForTest(mapOf("agent" to frame(44,40,dark,agentPane(40),cursor=2 to 14)))}
-            ui.setContent {RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
+            ui.setContent {SceneTheme(dark,glass=false) {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("Screenshot")) {
                     MultiPaneLayout(client,"session","tab",listOf(PanePlacement("agent",0f,0f,1f,1f)),focused="agent",liveBlock="agent",
                         controlled=true,programs=emptyMap(),waiting=emptySet(),fontSize=11f,
@@ -253,6 +255,17 @@ class WorkspaceScreenshotTest {
             val screen=instrumentation.uiAutomation.takeScreenshot()
             val bitmap=Bitmap.createBitmap(screen,x,y,minOf(node.size.width,screen.width-x),minOf(node.size.height,screen.height-y))
             File(out,"$name.png").outputStream().use {bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}
+        }
+    }
+
+    /**
+     * The app theme, optionally with glass effects off (Appearance > Glass effects). The sidebar and
+     * drawer scenes turn them off: their lens and blur shaders have crashed the CI emulator's
+     * software renderer.
+     */
+    @Composable private fun SceneTheme(dark: Boolean,glass: Boolean=true,content: @Composable ()->Unit) {
+        RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
+            CompositionLocalProvider(LocalGlassEffects provides glass,content=content)
         }
     }
 
