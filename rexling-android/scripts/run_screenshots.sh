@@ -5,8 +5,18 @@
 set -eu
 APKS=$1; OUT=$2
 mkdir -p "$OUT"
+# adbd restarts as root; wait until the device is back and fully booted.
+ready() {
+  adb wait-for-device
+  for _ in $(seq 1 60); do
+    [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && return 0
+    sleep 2
+  done
+  echo "device not ready" >&2; return 1
+}
 adb root >/dev/null 2>&1 || true
-adb wait-for-device
+sleep 2
+ready
 # A fixed density makes the capture scale the same on every run (1.25 px per dp).
 adb shell wm density 200
 adb shell settings put system screen_off_timeout 1800000
@@ -26,18 +36,34 @@ demo battery -e level 100 -e plugged false
 demo network -e wifi show -e level 4 -e mobile hide
 demo notifications -e visible false
 TEST=dev.shulhi.rex.WorkspaceScreenshotTest
+# Runs one instrumentation pass; if adb drops mid-run (seen on CI emulators), reconnects and
+# retries the pass once.
+pass_() {
+  for attempt in 1 2; do
+    adb shell am instrument -w -r -e class "$1" "$runner" | tr -d '\r' > "$OUT/pass.txt" || true
+    cat "$OUT/pass.txt" >> "$OUT/instrument.txt"
+    grep -q 'INSTRUMENTATION_CODE' "$OUT/pass.txt" && return 0
+    echo "instrumentation cut off (attempt $attempt); reconnecting" | tee -a "$OUT/instrument.txt" >&2
+    adb reconnect offline >/dev/null 2>&1 || true
+    ready || return 1
+  done
+  return 1
+}
+: > "$OUT/instrument.txt"
 # Pass 1: composed scenes on the large display (the quick actions tests skip themselves here).
-adb shell am instrument -w -r -e class "$TEST" "$runner" | tr -d '\r' | tee "$OUT/instrument.txt"
+pass_ "$TEST" || echo "pass 1 failed" >&2
 # Pass 2: full-screen scenes on a display resized to the Fold cover: 412 x 820 dp at density 200.
-adb shell wm size 515x1025
+adb shell wm size 515x1025 || true
 sleep 3
-adb shell am instrument -w -r -e class "$TEST#coverQuickActionsLight,$TEST#coverQuickActionsDark" "$runner" \
-  | tr -d '\r' | tee -a "$OUT/instrument.txt"
-adb shell wm size reset
-demo exit
+pass_ "$TEST#coverQuickActionsLight,$TEST#coverQuickActionsDark" || echo "pass 2 failed" >&2
+adb shell wm size reset || true
+demo exit || true
 adb pull "/sdcard/Android/data/$target/files/screenshots/." "$OUT/" || true
 adb logcat -d -t 2000 > "$OUT/logcat.txt" 2>/dev/null || true
-if grep -q 'FAILURES!!!\|INSTRUMENTATION_FAILED\|Process crashed\|INSTRUMENTATION_CODE: 0' "$OUT/instrument.txt"; then
+rm -f "$OUT/pass.txt"
+cat "$OUT/instrument.txt"
+if [ "$(grep -c 'INSTRUMENTATION_CODE: -1' "$OUT/instrument.txt")" -lt 2 ] || \
+   grep -q 'FAILURES!!!\|INSTRUMENTATION_FAILED\|Process crashed' "$OUT/instrument.txt"; then
   echo "screenshot test failed; see instrument.txt and logcat.txt" >&2
   exit 1
 fi
