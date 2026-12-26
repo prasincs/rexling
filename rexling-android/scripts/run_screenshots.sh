@@ -53,8 +53,13 @@ pass_() {
 # Pass 1: composed scenes on the large display (the quick actions tests skip themselves here).
 pass_ "$TEST" || echo "pass 1 failed" >&2
 # Pass 2: full-screen scenes on a display resized to the Fold cover: 412 x 820 dp at density 200.
+# The launcher re-lays out after the resize and, on a software-rendered emulator, can trip an
+# "isn't responding" dialog over the capture: hide error dialogs and give it time to settle.
+adb shell settings put global hide_error_dialogs 1 || true
 adb shell wm size 515x1025 || true
-sleep 3
+sleep 15
+adb shell input keyevent KEYCODE_HOME || true
+sleep 5
 pass_ "$TEST#coverQuickActionsLight,$TEST#coverQuickActionsDark" || echo "pass 2 failed" >&2
 adb shell wm size reset || true
 demo exit || true

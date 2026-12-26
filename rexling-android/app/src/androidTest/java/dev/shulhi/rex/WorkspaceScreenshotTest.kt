@@ -18,6 +18,9 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -240,7 +243,10 @@ class WorkspaceScreenshotTest {
             }}
             ui.mainClock.advanceTimeBy(1000)
             ui.waitForIdle()
-            Thread.sleep(500) // let the dialog window's frame reach the screen
+            // The drawer must be on screen, not still animating in or covered.
+            ui.waitUntil(5000) {ui.onAllNodesWithText("Quick actions").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithText("Quick actions").assertIsDisplayed()
+            Thread.sleep(1000) // let the dialog window's frame reach the screen
             // Crop the screen to the app's area: drops the status bar and the emulator's taskbar.
             val node=ui.onNodeWithTag("Screenshot").fetchSemanticsNode()
             val x=node.positionOnScreen.x.toInt();val y=node.positionOnScreen.y.toInt()
