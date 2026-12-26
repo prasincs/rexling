@@ -46,7 +46,8 @@ The workflow runs on pull requests that touch `rexling-android/`, `rexling-core/
 
 Emulator setup:
 - API 34, `google_apis`, x86_64, with the `pixel_tablet` profile.
-- Software rendering (`swiftshader_indirect`), animations off.
+- Software rendering (`swangle_indirect`: ANGLE on SwiftShader), animations off. The older
+  `swiftshader_indirect` renderer crashed the emulator during the sidebar scene in about half the runs.
 - Density forced to 200, so captures are 1.25 px per dp.
 - Baselines are only comparable with this exact setup.
 

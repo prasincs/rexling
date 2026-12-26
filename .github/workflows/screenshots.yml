@@ -62,7 +62,7 @@ jobs:
           disk-size: 6000M
           ram-size: 4096M
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
           script: sh rexling-android/scripts/run_screenshots.sh out/uitest out/screenshots
 
       - name: Emulator diagnostics
