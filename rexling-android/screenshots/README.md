@@ -15,15 +15,15 @@ Sizes follow a Pixel Fold. Each screen comes in light and dark.
 | `unfolded-three-panes-*` | Unfolded, landscape: tab bar and three split panes, left pane focused | 840 × 700 |
 | `unfolded-portrait-sidebar-*` | Unfolded, portrait: sidebar with tab titles beside two stacked panes | 700 × 840 |
 | `cover-single-pane-*` | Cover display: one terminal pane | 412 × 780 |
-| `cover-quick-actions-*` | Cover display, whole screen: the quick actions drawer open over the terminal | 412 × 820 |
+| `cover-quick-actions-*` | Cover display: the quick actions drawer open over the terminal | app area of a 412 × 820 screen |
 
 Baselines live in [`baseline/`](baseline/).
 
 The quick actions drawer opens in its own dialog window, which a capture of the test's view
 can't include. `run_screenshots.sh` therefore runs those two tests in a second pass, with the
-display resized to the cover's size (`wm size 515x1025`), and captures the whole screen. System
-UI demo mode fixes the status bar's clock, battery and network icons so those shots stay
-deterministic. On the large display the two tests skip themselves.
+display resized to the cover's size (`wm size 515x1025`), and captures the screen, cropped to the
+app's area so the status bar and the emulator's taskbar are left out. System UI demo mode is on
+as well, so nothing on screen depends on the time. On the large display the two tests skip themselves.
 
 ## How it works
 

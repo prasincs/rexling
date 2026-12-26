@@ -217,7 +217,7 @@ class WorkspaceScreenshotTest {
 
     /**
      * Cover display with the quick actions drawer open over the terminal. The drawer is a Dialog in
-     * its own window, so this captures the whole screen: run_screenshots.sh runs these tests in a
+     * its own window, so this captures the screen and crops it to the app's area: run_screenshots.sh runs these tests in a
      * second pass with the display resized to the cover's size and System UI in demo mode (fixed
      * clock and status icons). On a larger display they are skipped.
      */
@@ -227,7 +227,7 @@ class WorkspaceScreenshotTest {
         withClient {client->
             ui.runOnIdle {client.showPaneFramesForTest(mapOf("agent" to frame(44,40,dark,agentPane(40),cursor=2 to 14)))}
             ui.setContent {RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
-                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("Screenshot")) {
                     MultiPaneLayout(client,"session","tab",listOf(PanePlacement("agent",0f,0f,1f,1f)),focused="agent",liveBlock="agent",
                         controlled=true,programs=emptyMap(),waiting=emptySet(),fontSize=11f,
                         onFocus={_,_->},onView={},onImage={_,_->false},onPaste={false},imeEnterSubmits=false,
@@ -241,7 +241,11 @@ class WorkspaceScreenshotTest {
             ui.mainClock.advanceTimeBy(1000)
             ui.waitForIdle()
             Thread.sleep(500) // let the dialog window's frame reach the screen
-            val bitmap=instrumentation.uiAutomation.takeScreenshot()
+            // Crop the screen to the app's area: drops the status bar and the emulator's taskbar.
+            val node=ui.onNodeWithTag("Screenshot").fetchSemanticsNode()
+            val x=node.positionOnScreen.x.toInt();val y=node.positionOnScreen.y.toInt()
+            val screen=instrumentation.uiAutomation.takeScreenshot()
+            val bitmap=Bitmap.createBitmap(screen,x,y,minOf(node.size.width,screen.width-x),minOf(node.size.height,screen.height-y))
             File(out,"$name.png").outputStream().use {bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}
         }
     }
