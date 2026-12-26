@@ -1247,11 +1247,14 @@ private val settingsSections=SettingsCategory.entries.map {category->
                         })
                     }
                 }
-                val visibleScreen=if(chosen==liveBlock) client.terminal.value else client.paneFrames[chosen]
+                // Read the live frame when Copy is tapped: reading StateFlow.value here would not
+                // recompose on new frames, and collecting it would recompose this drawer per frame.
+                fun visibleScreen()=if(chosen==liveBlock) client.terminal.value else client.paneFrames[chosen]
+                val hasScreen=chosen==liveBlock || client.paneFrames[chosen]!=null
                 val canPaste=controlled && chosen==liveBlock
-                QuickActionsDrawer(canPaste,canPaste && model.images.state==null,visibleScreen!=null,workspaceHaze,
+                QuickActionsDrawer(canPaste,canPaste && model.images.state==null,hasScreen,workspaceHaze,
                     onPaste={pasteClipboard()},onPhoto=::chooseImage,onFile=::chooseFile,onCopy={
-                        visibleScreen?.let {screen->
+                        visibleScreen()?.let {screen->
                             (getClipboard(context) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Rex terminal",screen.plainText()))
                         }
                     },onClose=::popDrawer,onRunAction=::closeDrawers,paneActions=paneActions)
