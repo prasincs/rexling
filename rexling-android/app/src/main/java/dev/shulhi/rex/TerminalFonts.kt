@@ -135,7 +135,7 @@ class TerminalFonts(private val context: Context,private val compositeFallback: 
         private fun bundledFamily(resources: Resources,ids: List<Int?>): FontFamily {
             val faces=ids.mapIndexedNotNull {index,id->
                 id?.let {
-                    Font.Builder(resources,it).setWeight(style(index).weight).setSlant(style(index).slant).build()
+                    Font.Builder(resources,it).setWeight(weight(index)).setSlant(style(index).slant).build()
                 }
             }
             return FontFamily.Builder(faces.first()).apply {faces.drop(1).forEach {addFont(it)}}.build()
@@ -152,7 +152,10 @@ class TerminalFonts(private val context: Context,private val compositeFallback: 
             }
         }
 
-        private fun style(index: Int)=FontStyle(if(index and 1!=0) 700 else 400,
+        // A literal 400 or 700: lint cannot prove FontStyle.weight is in setWeight's 1..1000 range.
+        @androidx.annotation.IntRange(from=1,to=1000)
+        private fun weight(index: Int): Int = if(index and 1!=0) 700 else 400
+        private fun style(index: Int)=FontStyle(weight(index),
             if(index and 2!=0) FontStyle.FONT_SLANT_ITALIC else FontStyle.FONT_SLANT_UPRIGHT)
     }
 
