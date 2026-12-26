@@ -1,79 +1,68 @@
 package dev.shulhi.rex
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
 class ServerDrawerRowTest {
     @get:Rule val ui=createComposeRule()
 
-    @Test fun disconnectingAndRemovingRequireConfirmation() {
-        val shipyard=ServerProfile.create("Shipyard","https://shipyard.example")
-        val calls=mutableListOf<String>()
+    @Test fun tappingOpensTheEditorAndSwipingKeepsTheRowInPlace() {
+        val host=ServerProfile.create("Shipyard","https://shipyard.example")
+        var editing by mutableStateOf(false)
+        val status=ServerStatus("connected",version="0.1.0-preview.25")
         ui.setContent {
             RexTheme(false,ThemeCatalog.defaults[1]) {
-                var revealed by remember {mutableStateOf(false)}
-                ServerDrawerRow(shipyard,ServerStatus("connected"),selected=true,unread=false,working=false,
-                    revealed=revealed,onReveal={revealed=it},onSelect={},onEdit={},
-                    onDisconnect={calls+="disconnect"},onRemove={calls+="remove"})
+                if(editing) ServerEditor(host,onClose={editing=false},status=status) {_,_,_->null}
+                else ServerDrawerRow(host,status,selected=true,unread=false,working=false,onEdit={editing=true})
             }
         }
-        val row=ui.onNodeWithContentDescription("Server Shipyard")
-        for(action in listOf("Disconnect","Remove")) {
-            row.swipeForSwitcherActions()
-            ui.onNodeWithContentDescription("$action server").performTouchInput {click()}
-            ui.onNodeWithText("$action server?").assertIsDisplayed()
-            ui.onNodeWithText("Cancel").performClick()
-            ui.runOnIdle {
-                assertEquals(if(action=="Disconnect") emptyList<String>() else listOf("disconnect"),calls)
-            }
-            row.swipeForSwitcherActions()
-            ui.onNodeWithContentDescription("$action server").performTouchInput {click()}
-            ui.onNodeWithText(action).performClick()
-        }
-        ui.runOnIdle {assertEquals(listOf("disconnect","remove"),calls)}
+        val row=ui.onNodeWithContentDescription("Host Shipyard")
+        row.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"Connected, Viewing"))
+        ui.onNodeWithText("Connected").assertDoesNotExist()
+        val address=ui.onNodeWithText(host.endpoint,useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+        val version=ui.onNodeWithText("Rex 0.1.0-preview.25",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+        assertTrue(address.bottom<=version.top)
+        val restingBounds=row.fetchSemanticsNode().boundsInRoot
+        row.swipeForSwitcherActions()
+        assertEquals(restingBounds,row.fetchSemanticsNode().boundsInRoot)
+        row.performClick()
+        ui.onNodeWithText("Edit remote host").assertIsDisplayed()
+        ui.onNodeWithText("Shipyard").assertIsDisplayed()
     }
 
-    @Test fun swipingRevealsOneServersActionsAndTappingTheRowClosesThem() {
-        val connected=ServerProfile.create("Shipyard","https://shipyard.example")
-        val offline=ServerProfile.create("Build box","https://build.example")
-        val calls=mutableListOf<String>()
+    @Test fun disconnectInEditorRequiresConfirmationAndRemainsOpen() {
+        val host=ServerProfile.create("Shipyard","https://shipyard.example")
+        var status by mutableStateOf(ServerStatus("connected"))
+        var disconnects=0
+        var closes=0
         ui.setContent {
             RexTheme(false,ThemeCatalog.defaults[1]) {
-                var revealed by remember {mutableStateOf<String?>(null)}
-                Column {
-                    for(server in listOf(connected,offline)) {
-                        val active=server==connected
-                        ServerDrawerRow(server,if(active) ServerStatus("connected",version="0.1.0-preview.25") else ServerStatus(),
-                            selected=active,unread=false,working=false,revealed=revealed==server.id,
-                            onReveal={open->if(open) revealed=server.id else if(revealed==server.id) revealed=null},
-                            onSelect={calls+="select ${server.label}"},onEdit={calls+="edit ${server.label}"},
-                            onDisconnect={calls+="disconnect ${server.label}"},onRemove={calls+="remove ${server.label}"})
-                    }
-                }
+                ServerEditor(host,onClose={closes++},status=status,onDisconnect={
+                    disconnects++
+                    status=ServerStatus()
+                },onRemove={}) {_,_,_->null}
             }
         }
-        val shipyard=ui.onNodeWithContentDescription("Server Shipyard").assertIsSelected()
-        val buildBox=ui.onNodeWithContentDescription("Server Build box")
-        val edit=ui.onNodeWithContentDescription("Edit server")
-        val disconnect=ui.onNodeWithContentDescription("Disconnect server")
-        edit.assertDoesNotExist()
-        shipyard.swipeForSwitcherActions()
-        disconnect.assertIsDisplayed()
-        shipyard.performTouchInput {click()}
-        edit.assertDoesNotExist()
-        ui.runOnIdle {assertEquals(emptyList<String>(),calls)}
-        shipyard.swipeForSwitcherActions()
-        buildBox.swipeForSwitcherActions()
-        disconnect.assertDoesNotExist()
-        edit.performTouchInput {click()}
-        ui.runOnIdle {assertEquals(listOf("edit Build box"),calls)}
+        val disconnect=ui.onNodeWithText("Disconnect",substring=false)
+        disconnect.performScrollTo().performClick()
+        ui.onNodeWithText("Disconnect host?").assertIsDisplayed()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.runOnIdle {assertEquals(0,disconnects)}
+        disconnect.performScrollTo().performClick()
+        ui.onAllNodesWithText("Disconnect",substring=false).onLast().performClick()
+        disconnect.assertIsNotEnabled()
+        ui.onNodeWithText("Edit remote host").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(1,disconnects)
+            assertEquals(0,closes)
+        }
     }
 }

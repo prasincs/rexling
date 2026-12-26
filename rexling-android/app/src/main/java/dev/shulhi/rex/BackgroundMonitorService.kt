@@ -35,6 +35,11 @@ class BackgroundMonitorService: Service() {
     override fun onCreate() {
         super.onCreate()
         scope.launch {NetworkSettings.revision.drop(1).collectLatest {monitors.values.forEach {monitor->if(monitor.handle!=0L) NativeBridge.command(monitor.handle,"{\"type\":\"retry\"}")}}}
+        scope.launch {NetworkSettings.routeChanges.collectLatest {endpoint->
+            monitors.values.filter {it.profile.endpoint==endpoint && it.handle!=0L}.forEach {monitor->
+                NativeBridge.command(monitor.handle,"{\"type\":\"retry\"}")
+            }
+        }}
         notifications.createNotificationChannel(NotificationChannel(BackgroundAlerts.MONITOR_CHANNEL,"Background monitoring",NotificationManager.IMPORTANCE_LOW).apply {
             description="Keeps your connected servers available for attention alerts";setShowBadge(false);setSound(null,null)
         })

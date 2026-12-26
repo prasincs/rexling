@@ -45,4 +45,16 @@ class TerminalImePanTest {
         assertEquals(400,pan.position(TerminalKeyboardFocus(880f,901f,1000f),500,400))
         assertEquals(0,pan.position(null,900,0))
     }
+
+    @Test fun fullScreenDragCanReachTheBottomBelowTheCursor() {
+        val pan=TerminalImePanState()
+        val cursor=TerminalKeyboardFocus(100f,120f,740f,fullScreen=true)
+        assertEquals(-40,pan.position(cursor,500,240,40))
+        assertEquals(0f,pan.consumeDrag(280f),0f)
+        assertEquals(240,pan.position(cursor.copy(top=80f,cursorBottom=100f),500,240,40))
+        assertEquals(280,pan.headerBottomPx)
+        assertEquals(40f,pan.consumeDrag(40f),0f)
+        pan.followCursor()
+        assertEquals(-40,pan.position(cursor,500,240,40))
+    }
 }

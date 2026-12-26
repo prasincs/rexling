@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
-internal enum class NeovimShortcutLayout { GRID, CIRCULAR }
+internal enum class NeovimShortcutLayout(val label: String) { GRID("Grid"), CIRCULAR("Circular"), CAROUSEL("Carousel") }
 internal enum class NeovimShortcutEffect(val label: String,val openMillis: Int,val closeMillis: Int) {
     FAN_OUT("Fan out",260,260), SPIN("Spin",280,180), EXPAND("Expand",240,160), NONE("None",0,0);
     companion object {
@@ -20,7 +20,11 @@ internal sealed interface NeovimShortcutEntry {
 }
 
 internal object NeovimShortcuts {
-    val defaults=listOf(":w",":q",":wq",":wa",":qa",":nohlsearch").map {NeovimShortcut(it,it)}
+    val defaults=listOf(":w",":q",":wq",":wa",":qa",":nohlsearch").map {NeovimShortcut(it,it)}+listOf(
+        NeovimShortcut("Open",":nf","LazyGit"),
+        NeovimShortcut(":nt",":nt","LazyGit"),
+        NeovimShortcut(":fg",":fg","Fuzzy"),
+    )
     fun editorText(items: List<NeovimShortcut>): String = buildList {
         var group=""
         items.forEach {item->

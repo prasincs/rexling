@@ -1,0 +1,47 @@
+{
+  "upstream": "https://github.com/adobe-fonts/source-code-pro",
+  "revision": "803b7e23ec97ae58b6232ea76519a76d428ba268",
+  "license": "OFL-1.1",
+  "files": {
+    "source_code_pro_regular.ttf": {
+      "source_path": "TTF/SourceCodePro-Regular.ttf",
+      "sha256": "74bd80d3e42a08517cd7e1108ba3d86f2da29ac0f3065be95e0357956ab9db37",
+      "bytes": 210312
+    },
+    "source_code_pro_italic.ttf": {
+      "source_path": "TTF/SourceCodePro-It.ttf",
+      "sha256": "9c9e0f4d016210a3c5bdfba5262637c5b26ddff4ccc382ebbc781de5961d0042",
+      "bytes": 166548
+    },
+    "source_code_pro_medium.ttf": {
+      "source_path": "TTF/SourceCodePro-Medium.ttf",
+      "sha256": "f9dbc746f60c83f5cb1503b19f90729d8195cab6bb67f2b861d4eb257ed86536",
+      "bytes": 205728
+    },
+    "source_code_pro_medium_italic.ttf": {
+      "source_path": "TTF/SourceCodePro-MediumIt.ttf",
+      "sha256": "d34387901d96871f3521cbe69fe95e65396bed83eeb579de9abac510a683253d",
+      "bytes": 167316
+    },
+    "source_code_pro_semibold.ttf": {
+      "source_path": "TTF/SourceCodePro-Semibold.ttf",
+      "sha256": "014a0fdf42504ee1faf719a96eab5f9ffdade793f1d5c5729ad4606f2aedc765",
+      "bytes": 206536
+    },
+    "source_code_pro_semibold_italic.ttf": {
+      "source_path": "TTF/SourceCodePro-SemiboldIt.ttf",
+      "sha256": "600253b4aae951db5b90882a866718d99dfb0e40ef3db5b5d2d8433a412ebc85",
+      "bytes": 169484
+    },
+    "source_code_pro_bold.ttf": {
+      "source_path": "TTF/SourceCodePro-Bold.ttf",
+      "sha256": "b2095e0d657e6d28dc32444a9dacabab0c9241d0bf39d96371756cc9bdbc3a5f",
+      "bytes": 206804
+    },
+    "source_code_pro_bold_italic.ttf": {
+      "source_path": "TTF/SourceCodePro-BoldIt.ttf",
+      "sha256": "1b49d9304012bf8db9e5dd4104183d5c122c445d0570a2259125f71977595b90",
+      "bytes": 169140
+    }
+  }
+}

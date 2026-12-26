@@ -1,0 +1,28 @@
+{
+  "upstream": "https://github.com/dejavu-fonts/dejavu-fonts",
+  "version": "2.37",
+  "release_asset": "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.zip",
+  "release_sha256": "7576310b219e04159d35ff61dd4a4ec4cdba4f35c00e002a136f00e96a908b0a",
+  "files": {
+    "dejavu_sans_mono_regular.ttf": {
+      "source_path": "dejavu-fonts-ttf-2.37/ttf/DejaVuSansMono.ttf",
+      "sha256": "b4a6c3e4faab8773f4ff761d56451646409f29abedd68f05d38c2df667d3c582",
+      "bytes": 340712
+    },
+    "dejavu_sans_mono_italic.ttf": {
+      "source_path": "dejavu-fonts-ttf-2.37/ttf/DejaVuSansMono-Oblique.ttf",
+      "sha256": "742097840c541870e8d6dc5c9b37bb1ceeea6c0dedd1d475faf903ef9df734b0",
+      "bytes": 251932
+    },
+    "dejavu_sans_mono_bold.ttf": {
+      "source_path": "dejavu-fonts-ttf-2.37/ttf/DejaVuSansMono-Bold.ttf",
+      "sha256": "bce60f1b4421acd9ea51ba6623d7024ecbe6817a953e3654df62a5e6bdf8f769",
+      "bytes": 331992
+    },
+    "dejavu_sans_mono_bold_italic.ttf": {
+      "source_path": "dejavu-fonts-ttf-2.37/ttf/DejaVuSansMono-BoldOblique.ttf",
+      "sha256": "91713a71d550bba22c2a6b2bb2a9ad8f9a159e12e4e9f0a5b2677998ba21213e",
+      "bytes": 253580
+    }
+  }
+}

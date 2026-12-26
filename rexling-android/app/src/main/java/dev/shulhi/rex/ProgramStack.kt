@@ -28,6 +28,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.Dp
@@ -42,7 +43,9 @@ internal fun programStackPaintedWidth(count: Int,framed: Boolean=false): Dp {
     }
 }
 
-@Composable internal fun ProgramStack(programs: List<ProgramIdentity>, selected: Int, framed: Boolean=false, fixedSlot: Boolean=false,floatingShadow: Boolean=false,highlighted: Boolean=false) {
+@Composable internal fun ProgramStack(programs: List<ProgramIdentity>, selected: Int, framed: Boolean=false, fixedSlot: Boolean=false,floatingShadow: Boolean=false,highlighted: Boolean=false,
+    frontOutline: Color?=null, leadingSlotWidth: Dp?=null,unreadTag: String?=null,
+    unreadOutline: Color=MaterialTheme.colorScheme.surface) {
     val floatingShape=RoundedCornerShape(5.dp)
     val tileShadow=if(floatingShadow) Modifier.shadow(4.dp,floatingShape,clip=false) else Modifier
     val tileHighlight=if(highlighted) Modifier.border(1.dp,MaterialTheme.colorScheme.primary,floatingShape) else Modifier
@@ -52,22 +55,32 @@ internal fun programStackPaintedWidth(count: Int,framed: Boolean=false): Dp {
     val active=items[front]
     val frontY=if(framed) 4.dp else 3.5.dp
     val step=if(framed) 6.dp else 4.dp
-    val slotWidth=(if(framed) 40.dp else 28.dp)+step*if(fixedSlot) 2 else others.size
+    val slotWidth=leadingSlotWidth ?: ((if(framed) 40.dp else 28.dp)+step*if(fixedSlot) 2 else others.size)
     val paintedWidth=programStackPaintedWidth(items.size,framed)
     val start=if(fixedSlot) (slotWidth-paintedWidth)/2 else 0.dp
-    Box(Modifier.size(slotWidth,if(framed) 35.dp else 25.dp)
-        .clearAndSetSemantics {contentDescription=active.label+(if(items.size>1) ", ${items.size} panes" else "")}) {
-        for((layer,index) in others.reversed().withIndex()) {
-            val shift=step*(others.size-layer)
-            PaneProgramTile(items[index],Modifier.offset(x=start+shift,y=frontY+1.dp)
-                .size(if(framed) 32.dp else 21.dp,if(framed) 25.dp else 16.dp).then(tileShadow),framed,3f+(others.size-layer-1)*3f)
+    val frontWidth=if(framed) 34.dp else 22.dp
+    val frontHeight=if(framed) 27.dp else 18.dp
+    Box(Modifier.size(slotWidth,if(framed) 35.dp else 25.dp)) {
+        Box(Modifier.matchParentSize()
+            .clearAndSetSemantics {contentDescription=active.label+(if(items.size>1) ", ${items.size} panes" else "")}) {
+            for((layer,index) in others.reversed().withIndex()) {
+                val shift=step*(others.size-layer)
+                PaneProgramTile(items[index],Modifier.offset(x=start+shift,y=frontY+1.dp)
+                    .size(if(framed) 32.dp else 21.dp,if(framed) 25.dp else 16.dp).then(tileShadow),framed,3f+(others.size-layer-1)*3f)
+            }
+            PaneProgramTile(active,Modifier.offset(x=start,y=frontY)
+                .size(frontWidth,frontHeight).then(tileShadow).then(tileHighlight),framed,
+                rotation=if(others.isNotEmpty()) -6f else 0f,outline=frontOutline)
         }
-        PaneProgramTile(active,Modifier.offset(x=start,y=frontY)
-            .size(if(framed) 34.dp else 22.dp,if(framed) 27.dp else 18.dp).then(tileShadow).then(tileHighlight),framed,if(others.isNotEmpty()) -6f else 0f)
+        if(unreadTag!=null) {
+            Box(Modifier.offset(x=start,y=frontY).size(frontWidth,frontHeight)) {
+                UnreadDot(unreadTag,unreadOutline,yOffset=(-7.5).dp)
+            }
+        }
     }
 }
 
-@Composable internal fun PaneProgramTile(program: ProgramIdentity, modifier: Modifier, large: Boolean,rotation: Float) {
+@Composable internal fun PaneProgramTile(program: ProgramIdentity, modifier: Modifier, large: Boolean,rotation: Float,outline: Color?=null) {
     if(program.pending) {
         val shape=RoundedCornerShape(if(large) 7.dp else 5.dp)
         Box(modifier.graphicsLayer {rotationZ=rotation}.clip(shape)
@@ -95,7 +108,8 @@ internal fun programStackPaintedWidth(count: Int,framed: Boolean=false): Dp {
         val state=remember(assets,catalog) {mutableStateOf(ProgramTilePicture.cached(catalog))}
         if(state.value==null) LaunchedEffect(state) {state.value=withContext(Dispatchers.Default) {ProgramTilePicture.load(assets,catalog)}}
         val picture=state.value
-        Canvas(modifier) {picture?.draw(drawContext.canvas.nativeCanvas,size.width,size.height,rotation)}
+        val outlineArgb=outline?.toArgb()
+        Canvas(modifier) {picture?.draw(drawContext.canvas.nativeCanvas,size.width,size.height,rotation,outlineArgb)}
         return
     }
     val dark=LocalTerminalPalette.current.dark
@@ -121,7 +135,8 @@ internal fun programStackPaintedWidth(count: Int,framed: Boolean=false): Dp {
         .drawWithContent {
             drawContent()
             val inset=1.5.dp.toPx()
-            drawRoundRect(Brush.verticalGradient(listOf(Color.White.copy(alpha=.65f),Color.White.copy(alpha=.05f))),
+            drawRoundRect(Brush.verticalGradient(if(outline!=null) listOf(outline,outline)
+                else listOf(Color.White.copy(alpha=.65f),Color.White.copy(alpha=.05f))),
                 Offset(inset,inset),Size((size.width-inset*2).coerceAtLeast(0f),(size.height-inset*2).coerceAtLeast(0f)),
                 CornerRadius((radius.toPx()-inset).coerceAtLeast(0f)),style=Stroke(.65.dp.toPx()))
         },contentAlignment=Alignment.Center) {

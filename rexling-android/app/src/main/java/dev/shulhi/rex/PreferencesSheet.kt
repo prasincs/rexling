@@ -10,7 +10,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -24,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -32,32 +32,36 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable internal fun PreferencesSheet(onAppearance: ()->Unit,onFont: ()->Unit,onAlerts: ()->Unit,onAbout: ()->Unit,onClose: ()->Unit,
+@Composable internal fun PreferencesPage(section: SettingsCategory,onClose: ()->Unit,onAlerts: ()->Unit={},
+    onRemoteHosts: ()->Unit={},onPortForwards: ()->Unit={},
     shortcutGesture: ControlShortcutGesture=ControlShortcutGesture.HOLD,onShortcutGesture: (ControlShortcutGesture)->Unit={},onNeovim: ()->Unit={},
     arrowJoystickEnabled: Boolean=true,onArrowJoystick: (Boolean)->Unit={},enterSubmits: Boolean=false,onEnterSubmits: (Boolean)->Unit={},toolbarWithKeyboardOnly: Boolean=false,onToolbarWithKeyboardOnly: (Boolean)->Unit={},tabLayouts: Map<TabWidthClass,TabBarLayout> = emptyMap(),tabWidth: Pair<TabWidthClass,Int> = TabWidthClass.NARROW to 0,onTabLayout: (TabWidthClass,TabBarLayout)->Unit={_,_->},codexTitleAttention: Boolean=false,onCodexTitleAttention: (Boolean)->Unit={},
     paneLayouts: Map<PaneOrientation,Boolean> = emptyMap(),paneOrientation: PaneOrientation=currentPaneOrientation(),
     onPaneLayout: (PaneOrientation,Boolean)->Unit={_,_->},
     minimizeFloatingPanes: Boolean=false,onMinimizeFloatingPanes: (Boolean)->Unit={},onNetwork: ()->Unit={},
-    keepScreenAwake: KeepScreenAwake=KeepScreenAwake.SYSTEM,onKeepScreenAwake: (KeepScreenAwake)->Unit={},onToolbar: ()->Unit={},onControlItems: ()->Unit={},onSshKeys: ()->Unit={},hazeState: dev.chrisbanes.haze.HazeState?=null,
+    paneIndicatorStyle: PaneIndicatorStyle=PaneIndicatorStyle.DOTS,onPaneIndicatorStyle: (PaneIndicatorStyle)->Unit={},
+    keepScreenAwake: KeepScreenAwake=KeepScreenAwake.SYSTEM,onKeepScreenAwake: (KeepScreenAwake)->Unit={},onToolbar: ()->Unit={},onControlItems: ()->Unit={},onSshKeys: ()->Unit={},
     compactHeaderMode: CompactHeaderMode=CompactHeaderMode.NEVER,onCompactHeaderMode: (CompactHeaderMode)->Unit={},
     immersiveStatusBar: Boolean=false,onImmersiveStatusBar: (Boolean)->Unit={},
-    toolbarSystemColors: Boolean=false,onToolbarSystemColors: (Boolean)->Unit={}) {
-    // Built outside the sheet on purpose: the frost redraws when its host window draws, and inside the
-    // sheet that host is the sheet's own window, which then redraws itself every frame while open.
-    val frost=Modifier.drawerFrost(hazeState,BottomSheetDefaults.ExpandedShape)
-    DrawerSheet(onClose) {dismiss->
-        Column(frost.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
-            DrawerHandle(dismiss)
-            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(start=16.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically) {
-                Text("Preferences",Modifier.weight(1f),style=SettingsType.row,fontWeight=FontWeight.Bold)
-                ChromeButton(ChromeIcon.CLOSE,"Close preferences",onClick=dismiss)
+    toolbarSystemColors: Boolean=false,onToolbarSystemColors: (Boolean)->Unit={},
+    hideKeyboardAfterSending: Boolean=false,onHideKeyboardAfterSending: (Boolean)->Unit={},
+    separateSendAndNewline: Boolean=false,onSeparateSendAndNewline: (Boolean)->Unit={},
+) {
+    val scroll=rememberScrollState()
+    SettingsPage(section.title,onBack=onClose,scrollUnderHeader=true) {
+        Column(Modifier.fillMaxWidth().weight(1f).settingsVerticalScroll(scroll)
+            .padding(horizontal=16.dp).padding(top=8.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+            if(section==SettingsCategory.WORKSPACE) {
+                TabLayoutPreferences(tabLayouts,tabWidth,onTabLayout)
+                PaneLayoutPreferences(paneLayouts,paneOrientation,onPaneLayout,minimizeFloatingPanes,onMinimizeFloatingPanes)
+                SettingsSection("Pane indicator",compact=true) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp)) {
+                        PreferenceSegments(PaneIndicatorStyle.entries,paneIndicatorStyle,{it.title},
+                            showCheck=true,onSelect=onPaneIndicatorStyle)
+                    }
+                }
             }
-        Column(Modifier.fillMaxWidth().heightIn(max=600.dp).verticalScroll(rememberScrollState()).padding(horizontal=16.dp).padding(top=8.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            SettingsSection("Display",compact=true) {
-                SettingsRow("Appearance","Themes and light or dark mode",SettingsGlyph.APPEARANCE,onAppearance)
-                SettingsDivider()
-                SettingsRow("Font size","Terminal text size by window width",SettingsGlyph.FONT,onFont)
-                SettingsDivider()
+            if(section==SettingsCategory.WORKSPACE) SettingsSection("Screen",compact=true) {
                 Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     Text("Compact top bar",style=SettingsType.paneTitle)
                     PreferenceSegments(CompactHeaderMode.entries,compactHeaderMode,{it.label},showCheck=true,onSelect=onCompactHeaderMode)
@@ -87,9 +91,7 @@ import androidx.compose.ui.unit.dp
                     }
                 }
             }
-            TabLayoutPreferences(tabLayouts,tabWidth,onTabLayout)
-            PaneLayoutPreferences(paneLayouts,paneOrientation,onPaneLayout,minimizeFloatingPanes,onMinimizeFloatingPanes)
-            SettingsSection("Keyboard",compact=true) {
+            if(section==SettingsCategory.KEYBOARD) SettingsSection("Keyboard",compact=true,showTitle=false) {
                 SettingsRow("Keyboard toolbar","Choose and arrange up to seven buttons",SettingsGlyph.COMMAND,onToolbar)
                 SettingsDivider()
                 Row(Modifier.fillMaxWidth().toggleable(toolbarWithKeyboardOnly,role=androidx.compose.ui.semantics.Role.Switch,onValueChange=onToolbarWithKeyboardOnly)
@@ -117,7 +119,7 @@ import androidx.compose.ui.unit.dp
                     .padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                         Text("Use joystick for arrows",style=SettingsType.row)
-                        Text(if(arrowJoystickEnabled) "Hold and slide; double-tap for arrow buttons" else "Tap for arrow buttons",style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if(arrowJoystickEnabled) "Tap for arrow buttons. Slide for one step or push farther to repeat." else "Tap for arrow buttons",style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(checked=arrowJoystickEnabled,onCheckedChange=null)
                 }
@@ -131,6 +133,26 @@ import androidx.compose.ui.unit.dp
                     Switch(checked=enterSubmits,onCheckedChange=null)
                 }
                 SettingsDivider()
+                Row(Modifier.fillMaxWidth().toggleable(separateSendAndNewline,role=Role.Switch,onValueChange=onSeparateSendAndNewline)
+                    .padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                        Text("Adaptive toolbar Enter",style=SettingsType.row)
+                        Text("In Claude Code, Codex, OpenCode, and Pi, the toolbar offers the action your Android Enter key doesn’t.",
+                            style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked=separateSendAndNewline,onCheckedChange=null)
+                }
+                SettingsDivider()
+                Row(Modifier.fillMaxWidth().toggleable(hideKeyboardAfterSending,role=Role.Switch,onValueChange=onHideKeyboardAfterSending)
+                    .padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                        Text("Hide keyboard after sending",style=SettingsType.row)
+                        Text("After sending with the toolbar, or with Android Enter when Keyboard Enter sends is on.",
+                            style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked=hideKeyboardAfterSending,onCheckedChange=null)
+                }
+                SettingsDivider()
                 Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     Text("Ctrl shortcuts",style=SettingsType.paneTitle)
                     Text("Open the ^ shortcut list with",style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -142,14 +164,18 @@ import androidx.compose.ui.unit.dp
                 SettingsDivider()
                 SettingsRow("Neovim shortcuts","Customize the floating key menu",SettingsGlyph.COMMAND,onNeovim)
             }
-            SettingsSection("Connections",compact=true) {
+            if(section==SettingsCategory.CONNECTIONS) SettingsSection("Connections",compact=true,showTitle=false) {
+                SettingsRow("Remote hosts","Add, connect to, or edit a Rex host",SettingsGlyph.SERVER,onRemoteHosts)
+                SettingsDivider()
                 SettingsRow("Network","Built-in Tailscale and control server",SettingsGlyph.NETWORK,onNetwork)
                 SettingsDivider()
                 SettingsRow("SSH keys","Save and reuse private keys across servers",SettingsGlyph.KEY,onSshKeys)
                 SettingsDivider()
                 SettingsRow("Background alerts","Task completions and attention alerts",SettingsGlyph.ALERTS,onAlerts)
             }
-            SettingsSection("Port forwarding",compact=true) {
+            if(section==SettingsCategory.CONNECTIONS) SettingsSection("Port forwarding",compact=true) {
+                SettingsRow("Manage port forwards","View, start, and add forwards",SettingsGlyph.PORT_FORWARD,onPortForwards)
+                SettingsDivider()
                 Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)) {
                     Text("When the phone port is in use",style=SettingsType.row)
                     Text("Prefer the remote port number. Only Rexling forwards can be replaced.",style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -161,7 +187,7 @@ import androidx.compose.ui.unit.dp
                     }
                 }
             }
-            SettingsSection("Experimental",compact=true) {
+            if(section==SettingsCategory.ADVANCED) SettingsSection("Experimental",compact=true) {
                 Row(Modifier.fillMaxWidth().toggleable(value=codexTitleAttention,role=androidx.compose.ui.semantics.Role.Switch,onValueChange=onCodexTitleAttention)
                     .padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
@@ -171,10 +197,6 @@ import androidx.compose.ui.unit.dp
                     Switch(checked=codexTitleAttention,onCheckedChange=null)
                 }
             }
-            SettingsSection("App",compact=true) {
-                SettingsRow("About Rexling","Version, build and project information",SettingsGlyph.INFO,onAbout)
-            }
-        }
         }
     }
 }
@@ -290,7 +312,7 @@ private fun paneLayoutLabel(multiple: Boolean)=if(multiple) "Multiple panes" els
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable internal fun <T> PreferenceSegments(options: List<T>,selected: T,label: (T)->String,showCheck: Boolean=false,onSelect: (T)->Unit) {
+@Composable internal fun <T> PreferenceSegments(options: List<T>,selected: T?,label: (T)->String,showCheck: Boolean=false,onSelect: (T)->Unit) {
     val colors=MaterialTheme.colorScheme
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         options.forEachIndexed {index,option->
@@ -298,7 +320,7 @@ private fun paneLayoutLabel(multiple: Boolean)=if(multiple) "Multiple panes" els
             SegmentedButton(selected=active,onClick={onSelect(option)},
                 shape=SegmentedButtonDefaults.itemShape(index,options.size),icon={if(showCheck) SegmentedButtonDefaults.Icon(active)},
                 colors=SegmentedButtonDefaults.colors(activeContainerColor=colors.primaryContainer,activeContentColor=colors.onPrimaryContainer)) {
-                Text(label(option),style=SettingsType.paneDetail,fontWeight=if(active) FontWeight.SemiBold else FontWeight.Normal,
+                Text(label(option),style=SettingsType.row,fontWeight=if(active) FontWeight.SemiBold else FontWeight.Normal,
                     textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
             }
         }

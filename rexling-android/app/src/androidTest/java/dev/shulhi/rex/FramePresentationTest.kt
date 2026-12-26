@@ -1,9 +1,16 @@
 package dev.shulhi.rex
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -41,6 +48,48 @@ class FramePresentationTest {
         }}
         ui.runOnIdle {assertSame(preview,view.screen);ready.value=true}
         ui.runOnIdle {assertSame(latest,view.screen)}
+    }
+
+    @Test fun tabRevealRecedesOnlyWhenAnIncomingTabHasAFrame() {
+        val session=mutableStateOf("session")
+        val tab=mutableStateOf("first")
+        val frameReady=mutableStateOf(true)
+        val content=mutableStateOf(Color.White)
+        ui.setContent {
+            val fade=rememberTerminalTabFade(session.value,tab.value,durationMillis=180) {frameReady.value}
+            Box(Modifier.size(160.dp).testTag("Tab surface")) {
+                Box(Modifier.size(160.dp)
+                    .terminalTabReveal(Color.Black,fade,TabBarPosition.LEFT) {frameReady.value}
+                    .background(content.value).testTag("Terminal card"))
+            }
+        }
+        fun pixel()=ui.onNodeWithTag("Tab surface").captureToImage().toPixelMap()[40,40]
+        val card=ui.onNodeWithTag("Terminal card")
+        val resting=card.fetchSemanticsNode().boundsInRoot
+        assertEquals(Color.White,pixel())
+        ui.mainClock.autoAdvance=false
+        ui.runOnIdle {tab.value="second";frameReady.value=false}
+        ui.mainClock.advanceTimeBy(200)
+        assertEquals(Color.White,pixel())
+        assertEquals(resting,card.fetchSemanticsNode().boundsInRoot)
+        ui.runOnIdle {frameReady.value=true}
+        ui.mainClock.advanceTimeByFrame()
+        assertTrue(pixel().red in 0.65f..0.95f)
+        val receded=card.fetchSemanticsNode().boundsInRoot
+        assertTrue(receded.width<resting.width)
+        assertTrue(receded.center.x>resting.center.x)
+        ui.mainClock.advanceTimeBy(220)
+        assertEquals(Color.White,pixel())
+        assertEquals(resting,card.fetchSemanticsNode().boundsInRoot)
+        ui.runOnIdle {content.value=Color.Green;frameReady.value=false}
+        ui.mainClock.advanceTimeByFrame()
+        ui.runOnIdle {frameReady.value=true}
+        ui.mainClock.advanceTimeByFrame()
+        assertEquals(Color.Green,pixel())
+        ui.runOnIdle {session.value="other";tab.value="third"}
+        ui.mainClock.advanceTimeByFrame()
+        assertEquals(Color.Green,pixel())
+        ui.mainClock.autoAdvance=true
     }
 
     @Test fun aNeighborPreviewDoesNotRebindTheActiveTerminal() {

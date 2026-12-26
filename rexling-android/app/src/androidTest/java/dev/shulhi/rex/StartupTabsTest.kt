@@ -56,6 +56,28 @@ class StartupTabsTest {
         assertEquals(actions,ui.onNodeWithContentDescription("Activity").fetchSemanticsNode().boundsInRoot)
     }
 
+    @Test fun sidebarUsesSharpFallbacksAndKeepsKnownIconsDuringReconnect() {
+        val cache=WorkspacePresentation()
+        val chrome=mutableStateOf(cache.present(state().copy(phase="connecting")))
+
+        ui.setContent {RexTheme(false,ThemeCatalog.defaults[1]) {
+            TerminalTabRail(chrome.value.windows,"w",chrome.value.connected,{},panePrograms={window->
+                window.blocks.map {chrome.value.programs.getValue(it.id)}
+            },selectedPane={0},side=TabBarPosition.LEFT,style=TabRailStyle.ICONS) {}
+        }}
+
+        val generic=hasContentDescription(ProgramIdentity.Terminal.label, substring=false)
+        ui.onNode(generic,useUnmergedTree=true).assertIsDisplayed()
+        ui.runOnIdle {
+            val connected=state(codex)
+            cache.observe(connected)
+            chrome.value=cache.present(connected)
+        }
+        ui.onNodeWithContentDescription("Codex",useUnmergedTree=true).assertIsDisplayed()
+        ui.runOnIdle {chrome.value=cache.present(state().copy(phase="reconnecting"))}
+        ui.onNodeWithContentDescription("Codex",useUnmergedTree=true).assertIsDisplayed()
+    }
+
     @Test fun savedMetadataSurvivesRecreationIsEndpointScopedAndFlushesLatestTitle() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val prefs=context.getSharedPreferences("startup-tabs-test",0)

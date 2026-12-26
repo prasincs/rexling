@@ -1,5 +1,6 @@
 package dev.shulhi.rex
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -9,12 +10,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -32,6 +36,34 @@ class ArrowJoystickTest {
             }
         }}
     }
+
+    @Test @SdkSuppress(minSdkVersion=33)
+    fun steeringFaceUsesTheFrostedPopupBackdrop() {
+        ui.setContent {
+            RexTheme(false,ThemeCatalog.defaults[1]) {
+                val haze=remember {dev.chrisbanes.haze.HazeState()}
+                val backdrop=rememberKeyboardPopupBackdrop(haze)
+                CompositionLocalProvider(LocalKeyboardPopupBackdrop provides backdrop,LocalOverlayGlassLevel provides 0) {
+                    Box(Modifier.size(320.dp,320.dp)
+                        .then(if(backdrop.visiblePanels>0) backdrop.source() else Modifier)
+                        .background(Color.Red)) {
+                        ArrowJoystickDockKey(true,Modifier.align(Alignment.Center).size(40.dp,37.dp),{sent+=it})
+                    }
+                }
+            }
+        }
+        val key=ui.onNodeWithContentDescription("Arrow keys")
+        key.performTouchInput {down(center);moveTo(center+Offset(26.dp.toPx(),0f))}
+        val face=ui.onNodeWithContentDescription("Arrow joystick").assertIsDisplayed()
+        val pixels=face.captureToImage().toPixelMap()
+        val fill=pixels[pixels.width/2,pixels.height/5]
+        assertTrue("The frosted circle should show a softened red backdrop: $fill",
+            fill.red>fill.blue+.12f && fill.blue>.45f)
+        key.performTouchInput {up()}
+        face.assertDoesNotExist()
+        ui.runOnIdle {assertEquals(listOf("right"),sent)}
+    }
+
     @Test fun commandNavigationWorksWithoutControlAndDoesNotSendTerminalKeys() {
         val prompts=mutableListOf<Int>()
         ui.setContent {MaterialTheme {
@@ -48,32 +80,48 @@ class ArrowJoystickTest {
         ui.onNodeWithContentDescription("Arrow keys").performTouchInput {click()}
         ui.onNodeWithContentDescription("Arrow key popup").assertDoesNotExist()
     }
-    @Test fun neutralHoldAndTapNeverSendAKey() {
+    @Test fun aStationaryPressShowsNoPreviewAndOpensThePadOnRelease() {
         fixture();ui.mainClock.autoAdvance=false
         val key=ui.onNodeWithContentDescription("Arrow keys")
-        key.performTouchInput {down(center)};ui.mainClock.advanceTimeBy(800)
-        ui.onNodeWithContentDescription("Arrow joystick").assertIsDisplayed()
-        ui.runOnIdle {assertTrue(sent.isEmpty())}
-        key.performTouchInput {up()};ui.mainClock.advanceTimeByFrame()
+        key.performTouchInput {down(center);advanceEventTime(800)}
+        ui.mainClock.advanceTimeBy(800)
         ui.onNodeWithContentDescription("Arrow joystick").assertDoesNotExist()
-        key.performTouchInput {click()};ui.mainClock.advanceTimeByFrame()
+        ui.onNodeWithContentDescription("Arrow key popup").assertDoesNotExist()
+        key.performTouchInput {up()};ui.mainClock.advanceTimeByFrame()
+        ui.onNodeWithContentDescription("Arrow key popup").assertIsDisplayed()
         ui.runOnIdle {assertTrue(sent.isEmpty())}
     }
-    @Test fun directionSendsImmediatelyRepeatsPausesInNeutralAndStopsOnRelease() {
+    @Test fun shortPushSendsOnceAndRepeatStopsWhenBackingAwayFromTheRim() {
         fixture();ui.mainClock.autoAdvance=false
         val key=ui.onNodeWithContentDescription("Arrow keys")
-        key.performTouchInput {down(center);moveTo(center+Offset(-40f,0f))}
-        ui.mainClock.advanceTimeByFrame();ui.runOnIdle {assertEquals(listOf("one:left"),sent)}
-        ui.mainClock.advanceTimeBy(400);ui.runOnIdle {assertEquals(listOf("one:left"),sent)}
-        ui.mainClock.advanceTimeBy(160);ui.runOnIdle {assertEquals(2,sent.size)}
-        ui.mainClock.advanceTimeBy(160);ui.runOnIdle {assertEquals(3,sent.size);assertTrue(sent.all {it=="one:left"})}
-        key.performTouchInput {moveTo(center)};ui.mainClock.advanceTimeByFrame()
-        val paused=sent.size;ui.mainClock.advanceTimeBy(500);ui.runOnIdle {assertEquals(paused,sent.size)}
-        key.performTouchInput {moveTo(center+Offset(40f,0f))};ui.mainClock.advanceTimeByFrame()
-        ui.runOnIdle {assertEquals("one:right",sent.last())}
-        key.performTouchInput {up()};ui.mainClock.advanceTimeByFrame()
-        val ended=sent.size;ui.mainClock.advanceTimeBy(500);ui.runOnIdle {assertEquals(ended,sent.size)}
+        key.performTouchInput {down(center);moveTo(center+Offset(-24.dp.toPx(),0f))}
+        ui.mainClock.advanceTimeBy(850)
+        ui.runOnIdle {assertEquals(listOf("one:left"),sent)}
+
+        key.performTouchInput {moveTo(center+Offset(-55.dp.toPx(),0f))}
+        ui.mainClock.advanceTimeBy(700)
+        ui.runOnIdle {assertTrue(sent.size>=3);assertTrue(sent.all {it=="one:left"})}
+        key.performTouchInput {moveTo(center+Offset(-26.dp.toPx(),0f))}
+        ui.mainClock.advanceTimeByFrame()
+        val backedOff=sent.size
+        ui.mainClock.advanceTimeBy(700)
+        ui.runOnIdle {assertEquals(backedOff,sent.size)}
+
+        key.performTouchInput {moveTo(center);moveTo(center+Offset(-24.dp.toPx(),0f));up()}
+        ui.mainClock.advanceTimeBy(700)
+        ui.runOnIdle {assertEquals(backedOff+1,sent.size);assertEquals("one:left",sent.last())}
         ui.onNodeWithContentDescription("Arrow joystick").assertDoesNotExist()
+    }
+    @Test fun anOffCenterPressSteersFromTheTouchOrigin() {
+        fixture()
+        val key=ui.onNodeWithContentDescription("Arrow keys")
+        key.performTouchInput {
+            val start=center+Offset(-16.dp.toPx(),0f)
+            down(start)
+            moveTo(start+Offset(0f,-24.dp.toPx()))
+            up()
+        }
+        ui.runOnIdle {assertEquals(listOf("one:up"),sent)}
     }
     @Test fun returningFromUpWithSmallOvershootStaysNeutral() {
         fixture();ui.mainClock.autoAdvance=false
@@ -89,12 +137,30 @@ class ArrowJoystickTest {
         ui.runOnIdle {assertEquals(listOf("one:up","one:down"),sent)}
         key.performTouchInput {up()}
     }
+    @Test fun diagonalsPickTheDominantAxisAndKeepItThroughSmallTurns() {
+        fixture();ui.mainClock.autoAdvance=false
+        val key=ui.onNodeWithContentDescription("Arrow keys")
+        key.performTouchInput {down(center);moveTo(center+Offset(28.dp.toPx(),-27.dp.toPx()))}
+        ui.mainClock.advanceTimeByFrame()
+        ui.runOnIdle {assertEquals(listOf("one:right"),sent)}
+        key.performTouchInput {moveTo(center+Offset(27.dp.toPx(),-30.dp.toPx()))}
+        ui.mainClock.advanceTimeByFrame()
+        ui.runOnIdle {assertEquals(listOf("one:right"),sent)}
+        key.performTouchInput {moveTo(center+Offset(14.dp.toPx(),-32.dp.toPx()))}
+        ui.mainClock.advanceTimeByFrame()
+        key.performTouchInput {moveTo(center+Offset(32.dp.toPx(),-28.dp.toPx()))}
+        ui.mainClock.advanceTimeByFrame()
+        ui.runOnIdle {assertEquals(listOf("one:right","one:up"),sent)}
+        key.performTouchInput {moveTo(center+Offset(40.dp.toPx(),-14.dp.toPx()));up()}
+        ui.mainClock.advanceTimeByFrame()
+        ui.runOnIdle {assertEquals(listOf("one:right","one:up","one:right"),sent)}
+    }
     @Test fun changingDirectionCancelsThePreviousRepeatAndCancellationStopsEverything() {
         fixture();ui.mainClock.autoAdvance=false
         val key=ui.onNodeWithContentDescription("Arrow keys")
-        key.performTouchInput {down(center);moveTo(center+Offset(0f,-40f))}
+        key.performTouchInput {down(center);moveTo(center+Offset(0f,-55.dp.toPx()))}
         ui.mainClock.advanceTimeBy(400)
-        key.performTouchInput {moveTo(center+Offset(0f,40f))};ui.mainClock.advanceTimeByFrame()
+        key.performTouchInput {moveTo(center+Offset(0f,55.dp.toPx()))};ui.mainClock.advanceTimeByFrame()
         val boundary=sent.size-1
         ui.mainClock.advanceTimeBy(500);ui.runOnIdle {assertTrue(sent.drop(boundary).all {it=="one:down"})}
         key.performTouchInput {cancel()};ui.mainClock.advanceTimeByFrame()
@@ -109,16 +175,16 @@ class ArrowJoystickTest {
     @Test fun losingControlCancelsHeldRepeat() {
         val enabled=mutableStateOf(true);fixture(enabled);ui.mainClock.autoAdvance=false
         val key=ui.onNodeWithContentDescription("Arrow keys")
-        key.performTouchInput {down(center);moveTo(center+Offset(40f,0f))}
-        ui.mainClock.advanceTimeBy(400);ui.runOnIdle {enabled.value=false};ui.mainClock.advanceTimeByFrame()
+        key.performTouchInput {down(center);moveTo(center+Offset(55.dp.toPx(),0f))}
+        ui.mainClock.advanceTimeBy(600);ui.runOnIdle {enabled.value=false};ui.mainClock.advanceTimeByFrame()
         val stopped=sent.size;ui.mainClock.advanceTimeBy(500);ui.runOnIdle {assertEquals(stopped,sent.size)}
         ui.onNodeWithContentDescription("Arrow joystick").assertDoesNotExist()
         key.assertIsNotEnabled().performTouchInput {up()}
     }
-    @Test fun doubleTapOpensAndSingleTapClosesTheOriginalPopup() {
+    @Test fun singleTapTogglesTheArrowPadWithoutSendingInput() {
         fixture()
         val key=ui.onNodeWithContentDescription("Arrow keys")
-        key.performTouchInput {doubleClick()}
+        key.performTouchInput {click()}
         ui.onNodeWithContentDescription("Arrow key popup").assertIsDisplayed()
         ui.onNodeWithContentDescription("Arrow joystick").assertDoesNotExist()
         repeat(2) {ui.onNodeWithContentDescription("Left arrow").performTouchInput {click()}}
@@ -128,13 +194,15 @@ class ArrowJoystickTest {
         ui.onNodeWithContentDescription("Arrow key popup").assertDoesNotExist()
         ui.runOnIdle {assertEquals(2,sent.size)}
     }
-    @Test fun draggingWithThePopupOpenReturnsToJoystickWithoutAnAccidentalTap() {
+    @Test fun steeringTemporarilyHidesThePinnedPadAndThenRestoresIt() {
         fixture();val key=ui.onNodeWithContentDescription("Arrow keys")
-        key.performTouchInput {doubleClick()}
-        key.performTouchInput {down(center);moveTo(center+Offset(40f,0f))}
+        key.performTouchInput {click()}
+        key.performTouchInput {down(center);moveTo(center+Offset(24.dp.toPx(),0f))}
         ui.onNodeWithContentDescription("Arrow key popup").assertDoesNotExist()
         ui.onNodeWithContentDescription("Arrow joystick").assertIsDisplayed()
-        key.performTouchInput {up();advanceEventTime(100);click()}
+        key.performTouchInput {up()}
+        ui.onNodeWithContentDescription("Arrow key popup").assertIsDisplayed()
+        key.performTouchInput {click()}
         ui.onNodeWithContentDescription("Arrow key popup").assertDoesNotExist()
         ui.runOnIdle {assertEquals(listOf("one:right"),sent)}
     }
@@ -155,10 +223,10 @@ class ArrowJoystickTest {
         val target=mutableStateOf("one");val enabled=mutableStateOf(true);val joystick=mutableStateOf(true)
         fixture(enabled,target,joystick=joystick)
         val key=ui.onNodeWithContentDescription("Arrow keys")
-        key.performTouchInput {doubleClick()}
+        key.performTouchInput {click()}
         ui.runOnIdle {target.value="two"}
         ui.onNodeWithContentDescription("Arrow key popup").assertDoesNotExist()
-        key.performTouchInput {doubleClick()}
+        key.performTouchInput {click()}
         ui.runOnIdle {joystick.value=false}
         ui.onNodeWithContentDescription("Arrow key popup").assertDoesNotExist()
         key.performTouchInput {click()}
@@ -172,9 +240,25 @@ class ArrowJoystickTest {
         ui.onNodeWithContentDescription("Arrow key popup").assertDoesNotExist()
         ui.runOnIdle {assertEquals(stopped,sent.size);assertTrue(sent.all {it=="two:right"})}
     }
+    @Test fun aPinnedArrowSendsOnPressAndRepeatsWhileHeld() {
+        fixture()
+        ui.onNodeWithContentDescription("Arrow keys").performTouchInput {click()}
+        val right=ui.onNodeWithContentDescription("Right arrow").assertIsDisplayed()
+        ui.mainClock.autoAdvance=false
+        right.performTouchInput {down(center)}
+        ui.mainClock.advanceTimeByFrame()
+        ui.runOnIdle {assertEquals(listOf("one:right"),sent)}
+        ui.mainClock.advanceTimeBy(600)
+        ui.runOnIdle {assertTrue(sent.size>=3);assertTrue(sent.all {it=="one:right"})}
+        right.performTouchInput {up()}
+        ui.mainClock.advanceTimeByFrame()
+        val ended=sent.size
+        ui.mainClock.advanceTimeBy(600)
+        ui.runOnIdle {assertEquals(ended,sent.size)}
+    }
     @Test fun heldPageDownUsesSlowerRepeatAndStopsOnPaneChange() {
         val target=mutableStateOf("one");fixture(target=target)
-        ui.onNodeWithContentDescription("Arrow keys").performTouchInput {doubleClick()}
+        ui.onNodeWithContentDescription("Arrow keys").performTouchInput {click()}
         ui.onNodeWithContentDescription("Arrow key popup").assertIsDisplayed()
         ui.mainClock.autoAdvance=false
         ui.onNodeWithContentDescription("Page down").performTouchInput {down(center)}

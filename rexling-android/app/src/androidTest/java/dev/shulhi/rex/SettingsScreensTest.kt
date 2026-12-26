@@ -4,18 +4,32 @@ import android.app.Application
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import androidx.compose.ui.test.*
@@ -32,24 +46,63 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class SettingsScreensTest {
     @get:Rule val ui=createComposeRule()
+
+    @Test fun settingsHeaderStaysFixedAndBlursContentScrollingBehindIt() {
+        var topInset=0
+        ui.setContent {
+            val inset=WindowInsets.safeDrawing.getTop(LocalDensity.current)
+            SideEffect {topInset=inset}
+            MaterialTheme(colorScheme=lightColorScheme(background=Color.White)) {
+                SettingsPage("Settings",onBack={},scrollUnderHeader=true) {
+                    Column(Modifier.fillMaxWidth().weight(1f).testTag("Settings scroll area").settingsVerticalScroll()) {
+                        Box(Modifier.fillMaxWidth().height(1500.dp).background(Color.Black).testTag("Settings rows"))
+                    }
+                }
+            }
+        }
+        val header=ui.onNodeWithTag("Settings header")
+        val rows=ui.onNodeWithTag("Settings rows")
+        val before=header.fetchSemanticsNode().boundsInRoot
+        val settings=ui.onNodeWithTag("Full settings page").fetchSemanticsNode().boundsInRoot
+        val back=ui.onNodeWithContentDescription("Back")
+        assertEquals(settings.top,before.top,1f)
+        assertTrue(back.fetchSemanticsNode().boundsInRoot.top>=before.top+topInset-1f)
+        fun rowsTop(): Float {
+            val coordinates=rows.fetchSemanticsNode().layoutInfo.coordinates
+            return ui.runOnIdle {coordinates.positionInRoot().y}
+        }
+        fun headerFill(): Float {
+            val pixels=header.captureToImage().toPixelMap()
+            return pixels[pixels.width*3/4,pixels.height/2].red
+        }
+        assertTrue(rowsTop()>=before.bottom-1f)
+        assertTrue(headerFill()>.95f)
+        ui.onNodeWithTag("Settings scroll area").performTouchInput {swipeUp()}
+        assertEquals(before,header.fetchSemanticsNode().boundsInRoot)
+        assertTrue(rowsTop()<before.bottom)
+        val scrolledFill=headerFill()
+        assertTrue("Backdrop should show through the fixed header: $scrolledFill",scrolledFill in 0.55f..0.94f)
+        back.assertIsDisplayed().assertHasClickAction()
+    }
+
     @Test fun settingsRemainReadableInBothThemes() {
         var dark by mutableStateOf(false)
         ui.setContent {
             RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
                 // Match the workspace: no parent Surface providing a text color.
-                PreferencesSheet({},{},{},{},{})
+                SettingsHome(SettingsCategory.entries.map {it to it},{},{})
             }
         }
         for(isDark in listOf(false,true)) {
             ui.runOnIdle {dark=isDark}
             var layout: androidx.compose.ui.text.TextLayoutResult?=null
-            ui.onNodeWithContentDescription("Close preferences").assertIsDisplayed()
-            ui.onNodeWithText("Preferences").assertIsDisplayed().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) {action->
+            ui.onNodeWithContentDescription("Back to terminal").assertIsDisplayed()
+            ui.onNodeWithText("Settings").assertIsDisplayed().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) {action->
                 val results=mutableListOf<androidx.compose.ui.text.TextLayoutResult>();action(results);layout=results.first()
             }
             val luminance=layout!!.layoutInput.style.color.luminance()
             assertTrue("Preference header must contrast with its background: dark=$isDark luminance=$luminance",if(isDark) luminance>.5f else luminance<.3f)
-            ui.onNodeWithText("Background alerts").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("Connections").performScrollTo().assertIsDisplayed()
             ui.onNodeWithText("Portside").assertDoesNotExist()
             capture("preferences",isDark)
 
@@ -58,11 +111,12 @@ class SettingsScreensTest {
     @Test fun editingOneTabProfileDoesNotChangeTheCurrentProfile() {
         val layouts=mutableStateMapOf(TabWidthClass.MEDIUM to TabBarLayout(TabBarPosition.LEFT),TabWidthClass.WIDE to TabBarLayout())
         ui.setContent {RexTheme(false,ThemeCatalog.defaults[1]) {
-            PreferencesSheet({},{},{},{},{},tabLayouts=layouts,tabWidth=TabWidthClass.MEDIUM to 555,
+            PreferencesPage(SettingsCategory.WORKSPACE,{},tabLayouts=layouts,tabWidth=TabWidthClass.MEDIUM to 555,
                 onTabLayout={width,layout->layouts[width]=layout})
         }}
-        val medium=ui.onNodeWithText("Medium")
-        val wide=ui.onNodeWithText("Wide")
+        val inTabProfiles=hasAnyAncestor(hasTestTag("Tab width profiles"))
+        val medium=ui.onNode(hasText("Medium") and inTabProfiles)
+        val wide=ui.onNode(hasText("Wide") and inTabProfiles)
         val expanded=SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"Expanded")
         val collapsed=SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"Collapsed")
         medium.performScrollTo().assert(expanded)
@@ -97,14 +151,15 @@ class SettingsScreensTest {
         val prefs=app.getSharedPreferences(name,0)
         prefs.edit(commit=true) {putBoolean("multi_pane_unfolded",true)}
         val store=ViewModelStore()
+        val provider=ViewModelProvider.create(store,viewModelFactory {initializer {RexModel(app,name)}})
         lateinit var model: RexModel
-        ui.runOnUiThread {model=RexModel(app,name);store.put("panes",model)}
+        ui.runOnUiThread {model=provider["panes",RexModel::class]}
         var windowOrientation by mutableIntStateOf(Configuration.ORIENTATION_PORTRAIT)
         try {
             ui.setContent {RexTheme(false,ThemeCatalog.defaults[1]) {
                 val configuration=Configuration(LocalConfiguration.current).apply {orientation=windowOrientation}
                 CompositionLocalProvider(LocalConfiguration provides configuration) {
-                    PreferencesSheet({},{},{},{},{},paneLayouts=model.paneLayouts,onPaneLayout=model::changePaneLayout)
+                    PreferencesPage(SettingsCategory.WORKSPACE,{},paneLayouts=model.paneLayouts,onPaneLayout=model::changePaneLayout)
                 }
             }}
             val selectable=SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected)
@@ -123,7 +178,7 @@ class SettingsScreensTest {
             ui.onNode(hasText("Landscape") and hasText("Now")).performScrollTo().assertIsDisplayed()
             single.performScrollTo().assertIsSelected()
             ui.runOnIdle {
-                val reopened=RexModel(app,name).also {store.put("panes-reopened",it)}
+                val reopened=provider["panes-reopened",RexModel::class]
                 assertEquals(mapOf(PaneOrientation.PORTRAIT to true,PaneOrientation.LANDSCAPE to false),reopened.paneLayouts)
                 assertFalse(prefs.contains(PaneOrientation.PORTRAIT.preferenceKey))
             }
@@ -133,63 +188,43 @@ class SettingsScreensTest {
         }
     }
 
-    @Test fun compactTopBarAndCtrlShortcutUseSegmentedChoices() {
+    @Test fun compactTopBarUsesSegmentedChoices() {
         var mode by mutableStateOf(CompactHeaderMode.NEVER)
-        var gesture by mutableStateOf(ControlShortcutGesture.HOLD)
         ui.setContent {MaterialTheme {
-            PreferencesSheet({},{},{},{},{},compactHeaderMode=mode,onCompactHeaderMode={mode=it},
-                shortcutGesture=gesture,onShortcutGesture={gesture=it})
+            PreferencesPage(SettingsCategory.WORKSPACE,{},compactHeaderMode=mode,onCompactHeaderMode={mode=it})
         }}
         ui.onNodeWithText("Never").performScrollTo().assertIsSelected()
         listOf(CompactHeaderMode.ALWAYS,CompactHeaderMode.WITH_KEYBOARD,CompactHeaderMode.NEVER).forEach {next->
             ui.onNodeWithText(next.label).performScrollTo().performClick().assertIsSelected()
             ui.runOnIdle {assertEquals(next,mode)}
         }
-        ui.onNodeWithText("Hold").performScrollTo().assertIsSelected()
-        ui.onNodeWithText("Double tap").performScrollTo().performClick().assertIsSelected()
-        ui.runOnIdle {assertEquals(ControlShortcutGesture.DOUBLE_TAP,gesture)}
     }
 
     @Test fun toolbarSystemColorsAreOptIn() {
         assumeTrue(Build.VERSION.SDK_INT>=Build.VERSION_CODES.S)
         var enabled by mutableStateOf(false)
         ui.setContent {MaterialTheme {
-            PreferencesSheet({},{},{},{},{},toolbarSystemColors=enabled,onToolbarSystemColors={enabled=it})
+            PreferencesPage(SettingsCategory.KEYBOARD,{},toolbarSystemColors=enabled,onToolbarSystemColors={enabled=it})
         }}
         val setting=ui.onNodeWithText("Use system colors for toolbar").performScrollTo()
         setting.assertIsOff().performClick().assertIsOn()
         setting.performClick().assertIsOff()
     }
 
-    @Test fun scrollingTheDrawerContentCannotDismissIt() {
+    @Test fun preferencesFillsThePageWithAHeaderThatStaysVisibleWhileScrolling() {
         var open by mutableStateOf(true)
         ui.setContent {MaterialTheme {
-            if(open) PreferencesSheet({},{},{},{},onClose={open=false})
+            if(open) SettingsHome(SettingsCategory.entries.map {it to it},{},onClose={open=false})
         }}
-        val content=ui.onNode(hasScrollAction(),useUnmergedTree=true)
-        ui.onNodeWithText("About Rexling").performScrollTo()
-        repeat(4) {content.performTouchInput {swipeDown()}}
-        ui.onNodeWithText("Appearance").assertIsDisplayed()
-        ui.onNodeWithContentDescription("Close preferences").assertIsDisplayed()
-        val heading=ui.onNodeWithText("Preferences")
-        val handle=ui.onNodeWithContentDescription("Drawer handle")
+        val page=ui.onNodeWithTag("Full settings page").assertIsDisplayed()
+        assertEquals(ui.onRoot().fetchSemanticsNode().boundsInRoot,page.fetchSemanticsNode().boundsInRoot)
+        ui.onNodeWithContentDescription("Drawer handle").assertDoesNotExist()
+        ui.onNodeWithTag("Drawer surface").assertDoesNotExist()
+        val heading=ui.onNodeWithText("Settings").assertIsDisplayed()
         val restingTop=heading.fetchSemanticsNode().boundsInRoot.top
-        val shortPull=with(ui.density) {28.dp.toPx()}
-        handle.performTouchInput {down(center);moveBy(Offset(0f,shortPull))}
-        val movedTop=heading.fetchSemanticsNode().boundsInRoot.top
-        assertTrue("The entire drawer should move before the finger is released",movedTop>restingTop+shortPull/2)
-        handle.performTouchInput {up()}
-        ui.waitForIdle()
-        assertEquals("A short pull should return the drawer to rest",restingTop,heading.fetchSemanticsNode().boundsInRoot.top,1f)
-
-        val pull=with(ui.density) {88.dp.toPx()}
-        handle.performTouchInput {down(center);moveBy(Offset(0f,pull));cancel()}
-        ui.waitForIdle()
-        assertEquals("Cancelling a pull should restore the drawer",restingTop,heading.fetchSemanticsNode().boundsInRoot.top,1f)
-        handle.performTouchInput {swipe(center,center+Offset(0f,pull))}
-        ui.waitUntil(5000) {!open}
-        ui.runOnIdle {open=true}
-        ui.onNodeWithContentDescription("Close preferences").performClick()
+        ui.onNodeWithText("About Rexling").performScrollTo()
+        assertEquals(restingTop,heading.fetchSemanticsNode().boundsInRoot.top,1f)
+        ui.onNodeWithContentDescription("Back to terminal").performClick()
         ui.waitUntil(5000) {!open}
     }
     private fun capture(name: String,dark: Boolean) {

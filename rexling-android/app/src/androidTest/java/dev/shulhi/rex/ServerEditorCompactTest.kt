@@ -25,7 +25,7 @@ class ServerEditorCompactTest {
             }}
             for(value in listOf(false,true)) {
                 ui.runOnIdle {dark=value}
-                ui.onNodeWithText("Remove server").performScrollTo().assertIsDisplayed();ui.onNodeWithText("Save").assertIsDisplayed()
+                ui.onNodeWithText("Remove host").performScrollTo().assertIsDisplayed();ui.onNodeWithText("Save").assertIsDisplayed()
                 val file=ui.onNodeWithText("Import new key").fetchSemanticsNode().boundsInRoot
                 val paste=ui.onNodeWithText("Paste new key").fetchSemanticsNode().boundsInRoot
                 assertEquals(file.center.y,paste.center.y,2f)

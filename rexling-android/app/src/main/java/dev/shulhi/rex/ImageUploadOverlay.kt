@@ -2,8 +2,10 @@ package dev.shulhi.rex
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -13,17 +15,20 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
-internal val UploadPillText=SettingsType.row.copy(fontSize=12.sp,lineHeight=18.sp,letterSpacing=0.sp,fontWeight=FontWeight.SemiBold)
+internal val UploadPillText=SettingsType.section
+internal val NoticeCardShape=RoundedCornerShape(20.dp)
 
 @Composable internal fun ImageUploadOverlay(status: ImageUploadStatus,onRetry: ()->Unit,onCancel: ()->Unit,modifier: Modifier=Modifier,retryable: Boolean=true,hazeState: dev.chrisbanes.haze.HazeState?=null) {
     val localHaze=remember {dev.chrisbanes.haze.HazeState()}
@@ -32,25 +37,32 @@ internal val UploadPillText=SettingsType.row.copy(fontSize=12.sp,lineHeight=18.s
     val success=status.phase==ImagePhase.SUCCESS
     val uploading=status.phase==ImagePhase.UPLOADING && status.progress>0f
     val percent=(status.progress.coerceIn(0f,1f)*100).roundToInt()
-    val green=Color(0xff27884f)
-    val ink=Color(0xff202a3c)
-    val container by animateColorAsState(if(success) Color(0xffdef2e5) else Color(0xffe5edff),tween(200),label="Upload success fill")
-    val accent by animateColorAsState(if(success) green else scheme.primary,tween(200),label="Upload success ring")
-    val titleColor by animateColorAsState(if(success) Color(0xff1e7143) else ink,tween(200),label="Upload success text")
-    TransferNoticeSurface(modifier,hazeState ?: localHaze,container,ink,"File upload") {
+    val dark=LocalTerminalPalette.current.dark
+    val green=if(dark) Color(0xff8cdfa9) else Color(0xff27884f)
+    val ink=scheme.onSurface
+    val action=noticeActionInk(scheme,dark)
+    val surface=if(failed) scheme.surfaceVariant else scheme.surface
+    val successSurface=lerp(scheme.surface,green,if(dark) .19f else .12f)
+    val container by animateColorAsState(if(success) successSurface else surface,tween(200),label="Upload success fill")
+    val accent by animateColorAsState(if(success) green else action,tween(200),label="Upload success ring")
+    val titleColor by animateColorAsState(if(success && !dark) Color(0xff1e7143) else ink,tween(200),label="Upload success text")
+    TransferNoticeSurface(modifier,hazeState ?: localHaze,container,ink,"File upload",
+        shape=if(failed) NoticeCardShape else CircleShape,outline=accent.copy(alpha=.25f)) {
         Column(Modifier.animateContentSize(spring(dampingRatio=.9f,stiffness=500f),alignment=Alignment.BottomEnd)) {
-            Row(Modifier.then(if(failed) Modifier.fillMaxWidth() else Modifier)
-                .padding(start=8.dp,end=if(success) 8.dp else 2.dp).heightIn(min=32.dp),
+            if(failed) {
+                TransferFailureContent("Upload failed",status.error,ChromeIcon.IMAGE,scheme.error,
+                    ink,"Dismiss upload error",onCancel,
+                    retry=onRetry.takeIf {retryable},actionColor=action)
+            } else Row(Modifier.padding(start=8.dp,end=if(success) 8.dp else 2.dp).heightIn(min=32.dp),
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                if(failed) ChromeSymbol(ChromeIcon.IMAGE,Modifier.size(14.dp),Color(0xffb3261e))
-                else UploadRing(status.progress,indeterminate=!uploading && !success,color=accent,success=success)
+                UploadRing(status.progress,indeterminate=!uploading && !success,color=accent,success=success)
                 AnimatedContent(when(status.phase) {
                     ImagePhase.PREPARING->"Preparing file"
                     ImagePhase.UPLOADING->"Uploading file"
                     ImagePhase.FINISHING->"Finishing upload"
                     ImagePhase.SUCCESS->"File uploaded"
                     ImagePhase.FAILED->"Upload failed"
-                },Modifier.weight(1f,fill=failed),transitionSpec={uploadTextTransition()},label="Upload label") {label->
+                },Modifier.weight(1f,fill=false),transitionSpec={uploadTextTransition()},label="Upload label") {label->
                     val softness by transition.animateFloat(transitionSpec={tween(200)},label="Upload label softness") {
                         if(it==EnterExitState.Visible) 0f else 2.5f
                     }
@@ -59,15 +71,32 @@ internal val UploadPillText=SettingsType.row.copy(fontSize=12.sp,lineHeight=18.s
                 }
                 if(uploading) UploadPercentage(percent)
                 if(!success) IconButton(onClick=onCancel,modifier=Modifier.size(32.dp).semantics {
-                    contentDescription=if(failed) "Dismiss upload error" else "Cancel file upload"
+                    contentDescription="Cancel file upload"
                 }) {ChromeSymbol(ChromeIcon.CLOSE,Modifier.size(13.dp),ink.copy(alpha=.6f))}
             }
-            if(failed) {
-                Text(status.error,Modifier.padding(start=8.dp,end=8.dp,bottom=if(retryable) 0.dp else 8.dp),
-                    style=SettingsType.detail,color=ink.copy(alpha=.75f))
-                if(retryable) TextButton(onClick=onRetry,modifier=Modifier.align(Alignment.End).padding(end=4.dp,bottom=2.dp),
-                    colors=ButtonDefaults.textButtonColors(contentColor=scheme.primary)) {Text("Retry",style=SettingsType.section)}
+        }
+    }
+}
+
+@Composable internal fun TransferFailureContent(
+    title: String,detail: String,icon: ChromeIcon,iconColor: Color,ink: Color,dismissLabel: String,
+    onDismiss: ()->Unit,retry: (()->Unit)?=null,actionColor: Color=ink,
+) {
+    Column(Modifier.fillMaxWidth().padding(top=6.dp,bottom=if(retry==null) 12.dp else 4.dp)) {
+        Row(Modifier.fillMaxWidth().padding(start=12.dp,end=2.dp),verticalAlignment=Alignment.Top,
+            horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            ChromeSymbol(icon,Modifier.padding(top=6.dp).size(18.dp),iconColor)
+            Column(Modifier.weight(1f).padding(top=5.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                Text(title,style=SettingsType.section,color=ink)
+                if(detail.isNotBlank()) Text(detail,style=SettingsType.detail,color=ink.copy(alpha=.75f))
             }
+            IconButton(onClick=onDismiss,modifier=Modifier.size(32.dp).semantics {
+                contentDescription=dismissLabel
+            }) {ChromeSymbol(ChromeIcon.CLOSE,Modifier.size(16.dp),ink.copy(alpha=.6f))}
+        }
+        if(retry!=null) TextButton(onClick=retry,modifier=Modifier.align(Alignment.End).padding(end=4.dp),
+            colors=ButtonDefaults.textButtonColors(contentColor=actionColor)) {
+            Text("Retry",style=SettingsType.section)
         }
     }
 }
@@ -119,12 +148,16 @@ private fun uploadTextTransition() =
     }
 }
 
-/** Shared compact blue surface used by upload and forwarding notices. */
+/** Shared surface used by upload and forwarding notices. */
 @Composable internal fun TransferNoticeSurface(modifier: Modifier,hazeState: dev.chrisbanes.haze.HazeState?,
-    container: Color=Color(0xffe5edff),ink: Color=Color(0xff202a3c),title: String?,
-    content: @Composable ()->Unit) {
+    container: Color?=null,ink: Color=MaterialTheme.colorScheme.onSurface,title: String?,
+    shape: Shape=CircleShape,outline: Color?=null,content: @Composable ()->Unit) {
     val localHaze=remember {dev.chrisbanes.haze.HazeState()}
-    Surface(modifier.widthIn(max=280.dp).paneFrost(hazeState ?: localHaze,RoundedCornerShape(20.dp),edge=false,tint=container)
+    val lightGlass=LocalGlassEffects.current && MaterialTheme.colorScheme.surface.luminance()>=.45f
+    Surface(modifier.widthIn(max=280.dp)
+        .paneControlGlass(hazeState ?: localHaze,LocalWorkspaceLiquidBackdrop.current,shape,tint=container,
+            readable=shape!=CircleShape,minimumTint=if(shape!=CircleShape) .62f else 0f)
         .then(if(title!=null) Modifier.semantics {paneTitle=title} else Modifier),
-        shape=RoundedCornerShape(20.dp),color=Color.Transparent,contentColor=ink,content=content)
+        shape=shape,color=Color.Transparent,contentColor=ink,
+        border=outline?.takeUnless {lightGlass}?.let {BorderStroke(.5.dp,it)},content=content)
 }

@@ -21,18 +21,25 @@ private fun editableTerminalLabel(label: String)=label.takeUnless {
     it.lowercase() in listOf("shell","terminal","window") || Regex("(?i)(?:window|tab|block)[ _:-]+[0-9a-f-]+|Terminal \\d+").matches(it)
 }.orEmpty()
 
-@Composable internal fun TerminalRenameDialog(target: TerminalRenameTarget,enabled: Boolean,onSave: (String)->Boolean,onClose: ()->Unit) {
+@Composable internal fun TerminalRenameSheet(target: TerminalRenameTarget,enabled: Boolean,onSave: (String)->Boolean,onClose: ()->Unit,
+    hazeState: HazeState?) {
     var label by remember(target) {mutableStateOf(editableTerminalLabel(target.label))}
     var rejected by remember {mutableStateOf(false)}
     val error=terminalLabelError(label)
-    AlertDialog(onDismissRequest=onClose,title={Text(if(target.tab) "Rename tab" else "Rename pane")},text={
-        Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(label,{label=it;rejected=false},Modifier.fillMaxWidth(),label={Text("Name")},singleLine=true,isError=error!=null)
-            Text(error ?: if(rejected) "This terminal changed. Review it and try again." else "Leave empty to use the automatic title.",style=SettingsType.detail,
-                color=if(error!=null || rejected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+    CompositionLocalProvider(LocalNestedDrawer provides true) {
+        SettingsDrawer(if(target.tab) "Rename tab" else "Rename pane","Cancel renaming terminal",onClose,hazeState) {
+            Column(Modifier.fillMaxWidth().weight(1f,fill=false).verticalScroll(rememberScrollState())
+                    .padding(horizontal=16.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(label,{label=it;rejected=false},Modifier.fillMaxWidth(),label={Text("Name")},singleLine=true,
+                    isError=error!=null || rejected,supportingText={
+                        Text(error ?: if(rejected) "This terminal changed. Review it and try again." else "Leave empty to use the automatic title.",style=SettingsType.detail)
+                    })
+                DrawerActionRow("Save",enabled && error==null,onClose,{
+                    if(onSave(label.trim())) onClose() else rejected=true
+                })
+            }
         }
-    },confirmButton={TextButton(enabled=enabled && error==null,onClick={if(onSave(label.trim())) onClose() else rejected=true}) {Text("Save")}},
-        dismissButton={TextButton(onClick=onClose) {Text("Cancel")}})
+    }
 }
 
 @Composable internal fun DockPaneSheet(window: WindowItem?,programs: Map<String,ProgramIdentity>,titles: Map<String,String>,enabled: Boolean,hazeState: HazeState?,

@@ -9,6 +9,7 @@ object NativeBridge {
     @JvmStatic external fun poll(handle: Long, after: Long): String
     @JvmStatic external fun awaitUpdate(handle: Long, after: Long, timeoutMs: Long): Long
     @JvmStatic external fun readUpdate(handle: Long, after: Long): ByteArray
+    @JvmStatic external fun readUpdateInto(handle: Long, after: Long, buffer: java.nio.ByteBuffer): Int
     @JvmStatic external fun uploadCreate(request: String): Long
     @JvmStatic external fun uploadPoll(handle: Long): String
     @JvmStatic external fun uploadDestroy(handle: Long)
@@ -19,6 +20,6 @@ object NativeBridge {
     @JvmStatic external fun forwardPoll(handle: Long): String
     @JvmStatic external fun forwardDestroy(handle: Long)
     @JvmStatic external fun networkCommand(request: String): String
-    @JvmStatic external fun probeServer(endpoint: String, builtIn: Boolean, key: String): String
+    @JvmStatic external fun probeServer(endpoint: String, builtIn: Boolean, key: String, tailnet: String): String
     @JvmStatic external fun destroy(handle: Long)
 }

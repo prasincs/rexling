@@ -22,6 +22,35 @@ import java.util.concurrent.TimeUnit
 @RunWith(AndroidJUnit4::class)
 class TerminalImageInputTest {
     private val instrumentation=InstrumentationRegistry.getInstrumentation()
+    @Test fun imeEnterSubmitsPendingTextAndLeavesNewlineAndPasteAsText() {
+        instrumentation.runOnMainSync {
+            val sent = mutableListOf<String>()
+            val view = TerminalView(instrumentation.targetContext).apply {
+                controlled = true
+                onInput = { sent += it }
+            }
+            view.onImeSubmit = {
+                view.flushComposingText(restartIme = false)
+                sent += "submit"
+            }
+            val input = view.onCreateInputConnection(EditorInfo())!!
+            input.commitText("\n", 1)
+            assertEquals(listOf("\n"), sent)
+
+            view.imeEnterSubmits = true
+            input.commitText("one\ntwo", 1)
+            input.beginBatchEdit()
+            input.setComposingText("prompt", 1)
+            input.commitText("\n", 1)
+            input.endBatchEdit()
+            assertEquals(listOf("\n", "one\ntwo", "prompt", "submit"), sent)
+
+            input.sendKeyEvent(android.view.KeyEvent(0L, 0L, android.view.KeyEvent.ACTION_DOWN,
+                android.view.KeyEvent.KEYCODE_ENTER, 0, android.view.KeyEvent.META_SHIFT_ON))
+            assertEquals(TerminalInput.SHIFT_ENTER, sent.last())
+            assertEquals(1, sent.count { it == "submit" })
+        }
+    }
     @Test fun ordinaryTextInputAcceptsSuggestionsAndDictationWithoutDuplicateCommits() {
         instrumentation.runOnMainSync {
             val sent=mutableListOf<String>()

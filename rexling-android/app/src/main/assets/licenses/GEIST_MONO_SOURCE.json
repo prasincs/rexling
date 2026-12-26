@@ -1,0 +1,47 @@
+{
+  "upstream": "https://github.com/vercel/geist-font",
+  "revision": "d07fbc10040381664adb11ca590ba9402ee1914c",
+  "license": "OFL-1.1",
+  "files": {
+    "geist_mono_regular.ttf": {
+      "source_path": "fonts/GeistMono/ttf/GeistMono-Regular.ttf",
+      "sha256": "5a0de4b3d54ab272f76a1d8c84b7fb24c67bbec6591d5300e61c7bc10094b6c8",
+      "bytes": 149284
+    },
+    "geist_mono_italic.ttf": {
+      "source_path": "fonts/GeistMono/ttf/GeistMono-Italic.ttf",
+      "sha256": "c249093c0f30720afc801c9e8ca1e8c718809cf56860875a590ad69bc803dfbb",
+      "bytes": 155276
+    },
+    "geist_mono_medium.ttf": {
+      "source_path": "fonts/GeistMono/ttf/GeistMono-Medium.ttf",
+      "sha256": "6fa6a795c17a11bcbef410f52a853e8503f8e25d92762d202d907c54f5c0c0fb",
+      "bytes": 150096
+    },
+    "geist_mono_medium_italic.ttf": {
+      "source_path": "fonts/GeistMono/ttf/GeistMono-MediumItalic.ttf",
+      "sha256": "6f270eea9bfeb267c9b1ac78b24e247b0fa89fdf29e508500e93ac06361b558f",
+      "bytes": 156592
+    },
+    "geist_mono_semibold.ttf": {
+      "source_path": "fonts/GeistMono/ttf/GeistMono-SemiBold.ttf",
+      "sha256": "fd16d1b58c2178315d110eb399a92cb02bac80f8250e0b58a605fe96ee257364",
+      "bytes": 150468
+    },
+    "geist_mono_semibold_italic.ttf": {
+      "source_path": "fonts/GeistMono/ttf/GeistMono-SemiBoldItalic.ttf",
+      "sha256": "3a4aecac72eb96ae776d41d7ed4bd2369d0e356e9c2d9bd3896353c09d1767b5",
+      "bytes": 157352
+    },
+    "geist_mono_bold.ttf": {
+      "source_path": "fonts/GeistMono/ttf/GeistMono-Bold.ttf",
+      "sha256": "325de0913317e63c9b0084d3f571c6d1c9279e776e9260c62be19e1c12d1be3c",
+      "bytes": 151260
+    },
+    "geist_mono_bold_italic.ttf": {
+      "source_path": "fonts/GeistMono/ttf/GeistMono-BoldItalic.ttf",
+      "sha256": "b7c96991c157b37a59d0d44304dadd1beb75f1b053acaf6fd42567e1415ed2e3",
+      "bytes": 157784
+    }
+  }
+}

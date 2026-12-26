@@ -39,7 +39,7 @@ def main():
     version_code = int(re.search(r"(?m)^package: .*versionCode='([0-9]+)'", badging).group(1))
     label = re.search(r"(?m)^application-label:'([^']*)'$", badging).group(1)
     assert label == "Rexling", label
-    expected = {f"Java_dev_shulhi_rex_NativeBridge_{name}" for name in ["create", "command", "poll", "awaitUpdate", "readUpdate", "destroy", "uploadCreate", "uploadPoll", "uploadDestroy", "forwardCreate", "forwardPoll", "forwardDestroy", "networkCommand"]}
+    expected = {f"Java_dev_shulhi_rex_NativeBridge_{name}" for name in ["create", "command", "poll", "awaitUpdate", "readUpdate", "readUpdateInto", "destroy", "uploadCreate", "uploadPoll", "uploadDestroy", "forwardCreate", "forwardPoll", "forwardDestroy", "networkCommand"]}
     libraries = []
     profiles = []
     with zipfile.ZipFile(apk) as archive, tempfile.TemporaryDirectory(prefix="rex-apk-") as temporary:

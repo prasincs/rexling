@@ -36,13 +36,12 @@ import androidx.compose.ui.unit.dp
         (112+count.coerceIn(1,7)*72+groups.coerceAtMost(5)*24+sources.count {it.error.isNotBlank() || it.partial}*32).dp.coerceIn(208.dp,620.dp)
     }
     val scheme=MaterialTheme.colorScheme
-    val drawerSurface=Modifier.drawerFrost(hazeState,BottomSheetDefaults.ExpandedShape)
-    DrawerSheet(onClose) {dismiss->
-        Column(drawerSurface.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
+    DrawerSheet(onClose,hazeState=hazeState) {dismiss->
+        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
         DrawerHandle(dismiss)
         Column(Modifier.fillMaxWidth().height(panelHeight).padding(bottom=4.dp).semantics {paneTitle="Activity"}) {
             Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(start=16.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically) {
-                Text("Activity",Modifier.weight(1f),style=SettingsType.paneTitle)
+                Text("Activity",Modifier.weight(1f),style=SettingsType.title)
                 TextButton(onClick=onMarkAll,contentPadding=PaddingValues(horizontal=8.dp),enabled=sources.any {source->source.connected && source.items.any {it.notifiable && it.key !in source.seen}}) {Text("Mark seen",style=SettingsType.paneDetail)}
                 ChromeButton(ChromeIcon.REFRESH,"Refresh activity",sources.any {it.connected},onClick=onRefresh)
                 ChromeButton(ChromeIcon.CLOSE,"Close activity",onClick=dismiss)
@@ -66,7 +65,7 @@ import androidx.compose.ui.unit.dp
                     if(records.isNotEmpty() || source.error.isNotBlank() || source.partial) {
                         item(key="server:${source.server.id}") {
                             Row(Modifier.fillMaxWidth().padding(top=6.dp),verticalAlignment=Alignment.CenterVertically) {
-                                ServerGlyph(source.server.icon,Modifier.size(16.dp))
+                                ServerGlyph(source.server.icon,Modifier.size(16.dp),offline=!source.connected)
                                 Spacer(Modifier.width(6.dp))
                                 Text(source.server.label,Modifier.weight(1f),style=SettingsType.section,color=scheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
                                 Text(if(source.connected) "${records.size}" else "Offline",style=SettingsType.paneDetail,color=scheme.onSurfaceVariant)

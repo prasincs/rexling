@@ -30,6 +30,35 @@ class ProgramTileRenderingTest {
     private val names=listOf("codex","claude_code","neovim","vim","git","python","node","shell","htop","btop","cloudflare")
     private val resources=listOf(R.drawable.catalog_codex,R.drawable.catalog_claude_code,R.drawable.catalog_neovim,R.drawable.catalog_vim,
         R.drawable.catalog_git,R.drawable.catalog_python,R.drawable.catalog_node,R.drawable.catalog_shell,R.drawable.catalog_htop,R.drawable.catalog_btop,R.drawable.catalog_cloudflare)
+    @Test fun rexTemplateGlyphsRenderAtPaneIndicatorSize() {
+        val catalog = context.assets.open("program_glyphs.json").bufferedReader().use {
+            org.json.JSONObject(it.readText()).getJSONObject("icons")
+        }
+        val names = catalog.keys().asSequence().toSet()
+        assertTrue("Missing expected Rex glyphs", names.containsAll(setOf("hunk", "docker", "pi", "opencode")))
+        assertTrue("Incomplete Rex glyph catalog", names.size >= 172)
+        val bitmap = Bitmap.createBitmap(45, 45, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        for (tint in listOf(Color.WHITE, Color.BLACK)) {
+            for (name in names) {
+                bitmap.eraseColor(Color.TRANSPARENT)
+                requireNotNull(ProgramTilePicture.loadGlyph(context.assets, name, tint))
+                    .draw(canvas, bitmap.width.toFloat(), bitmap.height.toFloat())
+                bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                val visible = pixels.filter { Color.alpha(it) >= 128 }
+                assertTrue("$name renders blank", visible.isNotEmpty())
+                assertTrue("$name does not follow the tint", visible.all { it and 0xffffff == tint and 0xffffff })
+            }
+        }
+        bitmap.recycle()
+        val cua = BitmapFactory.decodeResource(context.resources, R.drawable.ic_program_cua)
+        assertTrue("CUA is blank", (0 until cua.height).any { y ->
+            (0 until cua.width).any { x -> Color.alpha(cua.getPixel(x, y)) >= 128 }
+        })
+        cua.recycle()
+    }
+
     @Test fun expandedCatalogRendersEveryTileAtPhoneSizes() {
         val icons=org.json.JSONObject(context.assets.open("program_tiles.json").bufferedReader().use {it.readText()}).getJSONObject("icons")
         assertEquals(ProgramCatalog.tiles,icons.keys().asSequence().toSet())

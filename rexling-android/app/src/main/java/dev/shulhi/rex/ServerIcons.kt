@@ -2,10 +2,9 @@ package dev.shulhi.rex
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -16,8 +15,11 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -25,8 +27,24 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /** Small stroke icons stay sharp at header and picker sizes. */
-@Composable internal fun ServerGlyph(icon: ServerIcon,modifier: Modifier=Modifier,color: Color=MaterialTheme.colorScheme.onSurfaceVariant) {
-    Canvas(modifier.size(20.dp)) {
+@Composable internal fun ServerGlyph(icon: ServerIcon,modifier: Modifier=Modifier,
+    color: Color=MaterialTheme.colorScheme.onSurfaceVariant,offline: Boolean=false) {
+    val strike=if(offline) Modifier.drawWithContent {
+        val inset=size.minDimension/8f
+        val start=Offset(inset,inset)
+        val end=Offset(size.width-inset,size.height-inset)
+        val gap=size.minDimension*.09f
+        val cutout=Path().apply {
+            moveTo(start.x-gap,start.y+gap)
+            lineTo(end.x-gap,end.y+gap)
+            lineTo(end.x+gap,end.y-gap)
+            lineTo(start.x+gap,start.y-gap)
+            close()
+        }
+        clipPath(cutout,ClipOp.Difference) {this@drawWithContent.drawContent()}
+        drawLine(color,start,end,strokeWidth=size.minDimension*.075f,cap=StrokeCap.Round)
+    } else Modifier
+    Canvas(modifier.size(20.dp).then(strike)) {
         val stroke=Stroke(1.6f)
         withTransform({scale(size.width/24f,size.height/24f,pivot=Offset.Zero)}) {
             fun line(x: Float,y: Float,x2: Float,y2: Float)=drawLine(color,Offset(x,y),Offset(x2,y2),1.6f)
@@ -63,9 +81,9 @@ import androidx.compose.ui.unit.dp
 
 @Composable internal fun ServerIconPicker(selected: ServerIcon,compact: Boolean=false,enabled: Boolean=true,onSelect: (ServerIcon)->Unit) {
     var open by remember {mutableStateOf(false)}
-    Box(Modifier.then(if(compact) Modifier.padding(top=8.dp) else Modifier)) {
-        Row((if(compact) Modifier.height(56.dp).width(62.dp).clip(RoundedCornerShape(10.dp))
-            .border(1.dp,MaterialTheme.colorScheme.outline,RoundedCornerShape(10.dp)) else Modifier.fillMaxWidth())
+    Box {
+        Row((if(compact) Modifier.size(width=52.dp,height=48.dp).clip(RoundedCornerShape(12.dp))
+            else Modifier.fillMaxWidth())
             .clickable(enabled=enabled,role=Role.Button) {open=true}.semantics {contentDescription="Choose server icon";stateDescription=selected.label}
             .padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=if(compact) Arrangement.Center else Arrangement.spacedBy(10.dp)) {
             ServerGlyph(selected,color=MaterialTheme.colorScheme.onSurface)
@@ -75,8 +93,6 @@ import androidx.compose.ui.unit.dp
             } else Spacer(Modifier.width(4.dp))
             ChromeSymbol(ChromeIcon.CHEVRON,Modifier.size(14.dp),MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if(compact) Text("Icon",Modifier.offset(x=9.dp,y=(-8).dp).background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal=4.dp),style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
         DropdownMenu(open,{open=false},containerColor=MaterialTheme.colorScheme.surface,tonalElevation=0.dp) {
             ServerIcon.entries.forEach {icon->
                 DropdownMenuItem(text={Text(icon.label,style=SettingsType.row)},

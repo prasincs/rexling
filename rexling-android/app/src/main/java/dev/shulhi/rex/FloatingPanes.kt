@@ -35,3 +35,14 @@ internal fun WindowItem.carouselPanes(docked: Boolean,selected: String): List<Bl
     if(layout.any {it.id==selected && it.floating && !it.minimized}) return visible.filter {it.id==selected}
     return tiledPanes().ifEmpty {visible}
 }
+
+
+/** A display-only view of a layer that is being restored using a cached frame. */
+internal fun WindowItem.previewFloatingRestore(id: String?): WindowItem {
+    val target=layout.firstOrNull {it.id==id && it.floating && it.minimized} ?: return this
+    return copy(layout=layout.map {pane->
+        if(pane.floating && (pane.id==target.id || target.layerId.isNotBlank() && pane.layerId==target.layerId))
+            pane.copy(minimized=false)
+        else pane
+    })
+}

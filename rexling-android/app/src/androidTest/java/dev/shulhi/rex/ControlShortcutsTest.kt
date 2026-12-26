@@ -8,15 +8,24 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Rule
@@ -27,6 +36,43 @@ import org.junit.runner.RunWith
 class ControlShortcutsTest {
     @get:Rule val ui=createComposeRule()
     private var toggles=0;private val sent=mutableListOf<String>()
+
+    @Test @SdkSuppress(minSdkVersion=33)
+    fun keyboardPopupKeepsItsFrostAndSamplesTheTerminalAcrossWindowPositions() {
+        val position=mutableStateOf(Alignment.TopCenter)
+        val overlayLevel=mutableIntStateOf(0)
+        ui.setContent {
+            RexTheme(false,ThemeCatalog.defaults[1]) {
+                val haze=remember {dev.chrisbanes.haze.HazeState()}
+                val backdrop=rememberKeyboardPopupBackdrop(haze)
+                CompositionLocalProvider(LocalKeyboardPopupBackdrop provides backdrop,
+                    LocalOverlayGlassLevel provides overlayLevel.intValue) {
+                    Box(Modifier.size(240.dp,360.dp).padding(top=40.dp)) {
+                        Canvas(Modifier.matchParentSize()
+                            .then(if(backdrop.visiblePanels>0) backdrop.source() else Modifier)) {
+                            drawRect(Color.Red,size=Size(size.width,size.height/2f))
+                            drawRect(Color.Blue,topLeft=Offset(0f,size.height/2f),size=Size(size.width,size.height/2f))
+                        }
+                        Popup(alignment=position.value,properties=PopupProperties(focusable=false)) {
+                            KeyboardPopupPanel(Modifier.size(120.dp,60.dp).testTag("Backdrop popup")) {}
+                        }
+                    }
+                }
+            }
+        }
+        fun sample(): Color {
+            val pixels=ui.onNodeWithTag("Backdrop popup").captureToImage().toPixelMap()
+            return pixels[pixels.width/2,pixels.height/2]
+        }
+        val high=sample()
+        assertTrue("The frosted popup should pick up red above the terminal midpoint: $high",high.red>high.blue+.12f)
+        ui.runOnIdle {overlayLevel.intValue=100}
+        assertEquals(high,sample())
+        ui.runOnIdle {position.value=Alignment.BottomCenter}
+        val low=sample()
+        assertTrue("The frosted popup should pick up blue below the terminal midpoint: $low",low.blue>low.red+.12f)
+    }
+
     private fun fixture(enabled: Boolean=true,gesture: ControlShortcutGesture=ControlShortcutGesture.HOLD,initiallyActive: Boolean=false,alignment: Alignment=Alignment.BottomCenter) {
         ui.setContent {var active by remember {mutableStateOf(initiallyActive)}
             MaterialTheme {Box(Modifier.size(320.dp,320.dp).padding(top=40.dp)) {

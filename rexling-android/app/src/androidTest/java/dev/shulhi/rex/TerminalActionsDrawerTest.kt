@@ -1,10 +1,12 @@
 package dev.shulhi.rex
 
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -23,51 +25,56 @@ class TerminalActionsDrawerTest {
 
     @Test fun actionsScrollWhileHeaderStaysVisible() {
         val open = mutableStateOf(true)
+        val connectedHosts = mutableStateOf(2)
         val events = mutableListOf<String>()
         ui.setContent {
             RexTheme(true, ThemeCatalog.defaults[0]) {
                 if (open.value) TerminalActionsDrawer(
                     title = "nvim",
                     subtitle = "Work · Shipyard",
-                    status = "Viewing terminal",
-                    dimensions = 74 to 45,
-                    controlled = false,
-                    ownership = {},
-                    quickActions = listOf(
-                        TerminalDrawerAction("Paste", ChromeIcon.PASTE, enabled = false) {},
-                        TerminalDrawerAction("Image", ChromeIcon.IMAGE, enabled = false) {},
-                        TerminalDrawerAction("Attach file", ChromeIcon.FILE, enabled = false) {},
-                        TerminalDrawerAction("Copy viewport", ChromeIcon.COPY) {},
-                        TerminalDrawerAction("Light theme", ChromeIcon.SUN) {},
+                    buttons = listOf(
+                        TerminalDrawerAction("Settings", ChromeIcon.SETTINGS, opensDrawer = true) { events += "settings" },
+                        TerminalDrawerAction("Port forwarding", ChromeIcon.PORT_FORWARD, opensDrawer = true) {},
+                        TerminalDrawerAction("Remote hosts", ChromeIcon.SERVER, opensDrawer = true,
+                            onlineHostCount = connectedHosts.value) {},
+                        TerminalDrawerAction("Light theme", ChromeIcon.SUN) { events += "theme" },
                     ),
-                    actions = listOf(
+                    sessionActions = listOf(
                         TerminalDrawerAction("New session", ChromeIcon.ADD, opensDrawer = true) {},
-                        TerminalDrawerAction("Port forwarding", ChromeIcon.SERVER, opensDrawer = true) {},
-                        TerminalDrawerAction("Servers", ChromeIcon.SERVER, opensDrawer = true) {},
+                        TerminalDrawerAction("Rename session", ChromeIcon.EDIT) {},
                         TerminalDrawerAction("Refresh sessions", ChromeIcon.REFRESH) {},
+                        TerminalDrawerAction("Close session", ChromeIcon.CLOSE, destructive = true) {},
                     ),
-                    onPreferences = {},
-                    onClosePane = { events += "close pane" },
                     onDismiss = { open.value = false; events += "dismiss" },
                 )
             }
         }
 
         ui.onNodeWithText("nvim").assertIsDisplayed()
-        val status = ui.onNodeWithText("Viewing terminal").assertIsDisplayed().fetchSemanticsNode().layoutInfo.coordinates
-        val dimensions = ui.onNodeWithText("74 × 45").assertIsDisplayed().fetchSemanticsNode().layoutInfo.coordinates
-        assertEquals(status.positionInRoot().y + status[FirstBaseline],
-            dimensions.positionInRoot().y + dimensions[FirstBaseline], 1f)
-        assertTrue(status.positionInRoot().x + status.size.width <= dimensions.positionInRoot().x)
-        ui.onNodeWithText("Paste").assertIsNotEnabled()
-        ui.onNodeWithText("Attach file").assertIsDisplayed().assertIsNotEnabled()
-        val theme = ui.onNodeWithText("Light theme").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val copy = ui.onNodeWithText("Copy viewport").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        assertTrue(theme.left >= copy.right)
-        ui.onNodeWithText("Close pane").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Quick actions").assertDoesNotExist()
+        ui.onNodeWithText("Release control").assertDoesNotExist()
+        ui.onNodeWithText("Close pane").assertDoesNotExist()
+        val buttons = listOf("Settings", "Port forwarding", "Remote hosts", "Light theme")
+        val bounds = buttons.map { ui.onNodeWithText(it).assertIsDisplayed().assertHasClickAction().fetchSemanticsNode().boundsInRoot }
+        val remoteHosts = ui.onNodeWithText("Remote hosts")
+        remoteHosts.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "2 online hosts"))
+        ui.runOnIdle { connectedHosts.value = 0 }
+        remoteHosts.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "0 online hosts"))
+        for ((left, right) in bounds.zipWithNext()) {
+            assertTrue(left.right <= right.left)
+            assertEquals(left.top, right.top, 1f)
+        }
+        ui.onNodeWithText("Settings").performClick()
+        ui.runOnIdle { assertEquals(listOf("settings"), events) }
+        ui.onNodeWithText("Close session").performScrollTo().assertIsDisplayed()
         ui.onNodeWithContentDescription("Close terminal menu").assertIsDisplayed()
-        ui.onNodeWithContentDescription("Preferences").assertIsDisplayed()
-        ui.onNodeWithText("Close pane").performClick()
-        ui.runOnIdle { assertEquals(listOf("dismiss", "close pane"), events) }
+        val rows = listOf("New session", "Rename session", "Refresh sessions", "Close session")
+        for ((upper, lower) in rows.zipWithNext()) {
+            val first = ui.onNodeWithText(upper).fetchSemanticsNode().layoutInfo.coordinates.positionInRoot().y
+            val second = ui.onNodeWithText(lower).fetchSemanticsNode().layoutInfo.coordinates.positionInRoot().y
+            assertTrue("$upper should precede $lower", first < second)
+        }
+        ui.onNodeWithText("Light theme").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf("settings", "dismiss", "theme"), events) }
     }
 }

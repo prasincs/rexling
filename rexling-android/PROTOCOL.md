@@ -1149,13 +1149,23 @@ returns to Not set up while preserving server routes and the control-server
 URL. It does not reconfigure SSH clients or increment the network retry
 revision. Native cancellation refuses a node already in Running state.
 
-## Automatic localhost forwarding
+## Terminal web link forwarding
 
-Tapping an HTTP(S) localhost, 127.0.0.1 or [::1] terminal link creates or reuses
-an outbound TCP forward through that pane's server and session. Paths, encoded
-queries, fragments and HTTPS are preserved. Browser opening is limited to the
-foreground activity; the notice also offers Open and Copy. Other links retain
-normal browser behavior, and copying a terminal link keeps its original URL.
+Tapping a terminal HTTP(S) link to localhost, 127.0.0.1 or [::1] creates or
+reuses an outbound TCP forward through that pane's server and session. Wildcard
+addresses 0.0.0.0 and [::] map to the corresponding loopback address. A running
+forward to the same host and port on the same Rex endpoint takes precedence.
+
+Other links on the scheme's default port open directly. For nonstandard ports,
+an exact match with the Rex endpoint hostname targets server localhost. Other
+hosts prompt for a route. Long-pressing a nonlocal web link and choosing
+Forward via Rex also offers the route picker. The options are to have Rex dial
+the URL host, dial its own loopback address, or open the original link directly
+on the phone. Links with user information are excluded from forwarding.
+
+Paths, encoded queries, fragments and HTTPS are preserved. Browser opening is
+limited to the foreground activity. The notice also offers Open and Copy.
+Copying a terminal link keeps its original URL.
 
 The phone listener prefers the remote port. Preferences offer Ask (default),
 Choose another phone port, or Stop the other Rexling forward. Replacement only

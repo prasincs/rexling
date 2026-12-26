@@ -37,6 +37,14 @@ class FloatingPanesTest {
         assertEquals(WorkspaceTarget("one", "a"), navigation.target(state, "one"))
         assertFalse(NavigationRequest(block = "f", id = 1).acknowledge(state.copy(navigationId = 1)).pending)
     }
+    @Test fun cachedRestoreProjectsOnlyTheRequestedLayer() {
+        val first=window.layout.single().copy(layerId="one",minimized=true)
+        val original=window.copy(layout=listOf(first,first.copy(id="sibling"),first.copy(id="other",layerId="two")))
+        val preview=original.previewFloatingRestore("f")
+        assertEquals(listOf(false,false,true),preview.layout.map {it.minimized})
+        assertEquals(listOf(true,true,true),original.layout.map {it.minimized})
+        assertSame(original,original.previewFloatingRestore(null))
+    }
     @Test fun unknownGeometryStaysSwipeableAndFloatingOnlyTabsCanMinimizeToEmpty() {
         assertEquals(window.blocks,window.copy(layout=emptyList()).tiledPanes())
         val only=window.copy(blocks=window.blocks.filter {it.id=="f"})

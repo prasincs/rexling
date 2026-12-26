@@ -7,29 +7,39 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
+internal val ColorScheme.switcherSearchTint: Color
+    get() = surfaceVariant.copy(alpha = .45f)
+
 @Composable internal fun SwitcherSearchField(
     query: String, onQuery: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier,
+    keyboardOptions: KeyboardOptions=KeyboardOptions.Default,keyboardActions: KeyboardActions=KeyboardActions.Default,
+    containerColor: Color?=null,trailing: (@Composable ()->Unit)?=null,
 ) {
     val colors = MaterialTheme.colorScheme
     val searchStyle = SettingsType.paneTitle.copy(fontWeight = FontWeight.Normal)
     BasicTextField(
         query, onQuery,
         modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(12.dp))
-            .background(colors.surfaceVariant.copy(alpha = .45f)).padding(horizontal = 12.dp, vertical = 10.dp),
+            .background(containerColor ?: colors.switcherSearchTint).padding(horizontal = 12.dp, vertical = 10.dp),
         textStyle = searchStyle.copy(color = colors.onSurface),
         singleLine = true,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
         cursorBrush = SolidColor(colors.primary),
         decorationBox = { field ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -39,17 +49,32 @@ import androidx.compose.ui.unit.dp
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     field()
                 }
+                trailing?.invoke()
             }
         },
     )
 }
 
-@Composable internal fun AllPanesPage(
+@Composable internal fun AllPanesDrawer(
+    sources: List<PaneCatalogSource>,currentServer: String,currentSession: String,currentBlock: String,
+    onBack: () -> Unit,onRefresh: () -> Unit,hazeState: dev.chrisbanes.haze.HazeState?=null,
+    onOpen: (PaneCatalogTarget) -> Boolean,
+) {
+    SettingsDrawer("All panes","Close all panes",onBack,hazeState,
+        onBack=onBack,backDescription="Back to pane list",showClose=false) {
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f,fill=false)) {
+            Column(Modifier.fillMaxWidth().height(minOf(540.dp,maxHeight))) {
+                AllPanesPage(sources,currentServer,currentSession,currentBlock,onRefresh,onOpen)
+            }
+        }
+    }
+}
+
+@Composable private fun AllPanesPage(
     sources: List<PaneCatalogSource>,
     currentServer: String,
     currentSession: String,
     currentBlock: String,
-    onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpen: (PaneCatalogTarget) -> Boolean,
 ) {
@@ -69,7 +94,6 @@ import androidx.compose.ui.unit.dp
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            ChromeButton(ChromeIcon.LEFT, "Back to sessions", onClick = onBack)
             SwitcherSearchField(search, { search = it }, "Find a pane…", Modifier.weight(1f))
             ChromeButton(ChromeIcon.REFRESH, "Refresh panes", enabled = !loading && sources.isNotEmpty()) {
                 missedPane = false

@@ -55,17 +55,17 @@ internal class SpeechBubblePositioner(private val edge: Int,private val tail: In
     }
 }
 
-@Composable internal fun rememberSpeechBubblePositioner(onBodyBounds: (IntRect)->Unit={}): SpeechBubblePositioner {
+@Composable internal fun rememberSpeechBubblePositioner(tailSize: Dp=bubbleTail,onBodyBounds: (IntRect)->Unit={}): SpeechBubblePositioner {
     val latestBounds by rememberUpdatedState(onBodyBounds)
     val density=LocalDensity.current
     val edge=with(density) {8.dp.roundToPx()}
-    val tail=with(density) {bubbleTail.roundToPx()}
+    val tail=with(density) {tailSize.roundToPx()}
     return remember(edge,tail) {SpeechBubblePositioner(edge,tail) {latestBounds(it)}}
 }
 
-@Composable internal fun SpeechBubble(positioner: SpeechBubblePositioner,modifier: Modifier=Modifier,shadowElevation: Dp=10.dp,content: @Composable ()->Unit) {
+@Composable internal fun SpeechBubble(positioner: SpeechBubblePositioner,modifier: Modifier=Modifier,shadowElevation: Dp=10.dp,surface: Modifier?=null,content: @Composable ()->Unit) {
     val shape=remember(positioner.tip,positioner.above) {SpeechBubbleShape(positioner.tip,positioner.above)}
-    Box(modifier.shadow(shadowElevation,shape).clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-        .border(1.dp,MaterialTheme.colorScheme.outline,shape)
+    Box(modifier.shadow(shadowElevation,shape).clip(shape).then(surface ?: Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
+        .border(1.dp,MaterialTheme.colorScheme.outline,shape))
         .padding(top=if(positioner.above) 0.dp else bubbleTail,bottom=if(positioner.above) bubbleTail else 0.dp)) {content()}
 }

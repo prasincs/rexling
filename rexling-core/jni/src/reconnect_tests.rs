@@ -12,6 +12,74 @@ use tokio_tungstenite::{
 const LIVE: &str = "session:live";
 const DEAD: &str = "session:gone";
 
+#[tokio::test]
+async fn background_connection_releases_control_and_resumes_only_while_usable() {
+    for (expire,close) in [(false,false),(true,false),(false,true)] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Endpoint::new(&format!("http://{}",listener.local_addr().unwrap()),Duration::from_secs(3)).unwrap();
+        let (released,release) = tokio::sync::oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let (socket,_) = listener.accept().await.unwrap();
+            let mut ws = accept_hdr_async(socket,|request:&Request,mut response:Response| {
+                response.headers_mut().insert("Sec-WebSocket-Protocol",request.headers()["Sec-WebSocket-Protocol"].clone());
+                Ok(response)
+            }).await.unwrap();
+            ws.next().await.unwrap().unwrap();
+            ws.send(Message::Text(json!({"type":"welcome","protocol":"rex.control.v1","api_revision":8,
+                "limits":{"max_message_bytes":1_048_576},"client":{"id":"client:test"}}).to_string().into())).await.unwrap();
+            let mut released = Some(released);
+            while let Some(Ok(Message::Text(message))) = ws.next().await {
+                let request: Value = serde_json::from_str(&message).unwrap();
+                let payload = match request["method"].as_str().unwrap() {
+                    "session.disown_block" => {
+                        released.take().unwrap().send(request["payload"]["block_ids"].clone()).unwrap();
+                        json!({})
+                    }
+                    "session.list" => json!({"sessions":[{"session_id":LIVE}]}),
+                    "session.view" => json!({"windows":[]}),
+                    other => panic!("unexpected control call: {other}"),
+                };
+                ws.send(Message::Text(json!({"type":"response","id":request["id"],"payload":payload}).to_string().into())).await.unwrap();
+            }
+        });
+        let shared = Arc::new(Mutex::new(Shared {
+            revision:0,json:String::new(),pending_previews:BTreeMap::new(),frame:None,key:String::new(),
+            wire:crate::updates::WireBase::default(),activity:Arc::default(),
+        }));
+        let mut actor = Actor::new(shared,Arc::new(crate::updates::Updates::default()));
+        actor.control = Some(Control::connect(endpoint.clone(),None,Trace::default()).await.unwrap());
+        actor.endpoint = Some(endpoint);
+        actor.phase = "connected".into();
+        actor.connection_epoch = 7;
+        actor.selected_session = LIVE.into();
+        actor.selected_block = "block:b".into();
+        actor.controlled = true;
+
+        actor.pause(Duration::from_secs(60)).await;
+        assert_eq!(release.await.unwrap(),json!(["block:b"]));
+        assert_eq!(actor.phase,"paused");
+        assert!(!actor.controlled && actor.control.is_some());
+        assert!(actor.background_disconnect_at.is_some());
+
+        if expire {actor.background_disconnect_at = Some(tokio::time::Instant::now());}
+        if close {
+            peer.abort();
+            assert!(peer.await.unwrap_err().is_cancelled());
+        }
+        actor.resume().await;
+        assert!(actor.background_disconnect_at.is_none());
+        if expire || close {
+            assert_eq!(actor.phase,"reconnecting");
+            assert!(actor.control.is_none() && actor.retry.is_some());
+        } else {
+            assert_eq!(actor.phase,"connected");
+            assert!(actor.control.is_some() && actor.retry.is_none());
+            assert_eq!(actor.connection_epoch,7);
+            assert_eq!(actor.sessions,json!([{"session_id":LIVE}]));
+        }
+    }
+}
+
 /// Drive one reconnect handshake. `attach` decides whether the viewed session is
 /// still there, gone, or unreachable for a reason that must stay retryable.
 async fn reconnect(

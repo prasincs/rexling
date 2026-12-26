@@ -1,5 +1,8 @@
 package dev.shulhi.rex
 
+import android.view.KeyEvent
+import androidx.test.platform.app.InstrumentationRegistry
+
 import androidx.compose.ui.unit.dp
 
 import androidx.compose.material3.MaterialTheme
@@ -12,6 +15,46 @@ import org.junit.Test
 
 class KeyboardToolbarTest {
     @get:Rule val ui=createComposeRule()
+    @Test fun escapeStaysAvailableAndQuickActionsOnlyAppearsWithTheKeyboard() {
+        var keyboardVisible by mutableStateOf(false)
+        var open by mutableStateOf(false)
+        var photos=0
+        var releases=0
+        ui.setContent {RexTheme(false,ThemeCatalog.defaults[1]) {
+            KeyboardBar(true,true,false,false,false,keyboardVisible,{},{},{},{},{},{},
+                onQuickActions={open=true},onKeyboard=null)
+            if(open) QuickActionsDrawer(true,true,true,null,{},{photos++},{},{},{open=false},
+                paneActions=listOf(TerminalDrawerAction("Release control",ChromeIcon.POINTER) {releases++}))
+        }}
+        ui.onNodeWithContentDescription("Quick actions").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Escape").assertIsDisplayed()
+        ui.runOnIdle {keyboardVisible=true}
+        ui.onNodeWithContentDescription("Escape").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Quick actions").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Choose photo").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Choose photo").assertDoesNotExist()
+        ui.runOnIdle {assertEquals(1,photos)}
+        ui.onNodeWithContentDescription("Quick actions").performClick()
+        ui.onNodeWithText("Release control").performScrollTo().performClick()
+        ui.runOnIdle {assertEquals(1,releases)}
+    }
+    @Test fun complementaryActionReusesTheEnterSlot() {
+        var action by mutableStateOf(ToolbarEnterAction.ENTER)
+        val sent = mutableListOf<ToolbarEnterAction>()
+        ui.setContent { RexTheme(false, ThemeCatalog.defaults[1]) {
+            KeyboardBar(true, true, false, false, false, true, {}, {}, {}, {}, {}, {},
+                toolbarKeys = listOf(ToolbarKey.ENTER), enterAction = action, onEnter = { sent += it }, onKeyboard = null)
+        } }
+        ui.onNodeWithContentDescription("Enter").performClick()
+        ui.runOnIdle { action = ToolbarEnterAction.NEWLINE }
+        ui.onNodeWithContentDescription("Insert newline").performClick()
+        ui.runOnIdle { action = ToolbarEnterAction.SEND }
+        ui.onNodeWithContentDescription("Send prompt").performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(ToolbarEnterAction.ENTER, ToolbarEnterAction.NEWLINE, ToolbarEnterAction.SEND), sent)
+        }
+    }
+
     @Test fun dragSortsRemovesAddsAndReplacesAtTheLimit() {
         var saved: List<ToolbarKey>?=null
         ui.setContent {RexTheme(false,ThemeCatalog.defaults[1]) {KeyboardToolbarSheet(ToolbarLayout.defaults,{saved=it},{})}}
@@ -74,7 +117,7 @@ class KeyboardToolbarTest {
         }}
         ui.onNodeWithText("Your toolbar · 7/7").performClick()
         ui.runOnIdle {assertEquals(0,dismissals)}
-        androidx.test.espresso.Espresso.pressBack()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         ui.runOnIdle {assertEquals(0,dismissals)}
         ui.onNodeWithText("Keyboard toolbar").performTouchInput {click(androidx.compose.ui.geometry.Offset(center.x,-100f))}
         ui.runOnIdle {assertEquals(0,dismissals)}

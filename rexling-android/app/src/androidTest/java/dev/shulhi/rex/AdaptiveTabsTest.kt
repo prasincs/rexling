@@ -5,9 +5,11 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalConfiguration
@@ -33,7 +35,7 @@ class AdaptiveTabsTest {
     private val names=mutableStateOf(listOf("Investigate Rex protocol","Claude","fish","nvim","Five","Six","Seven","Eight"))
     private val stacked=mutableStateOf(false)
     private val programs=listOf("codex","claude","fish","nvim").map {ProgramIdentity.resolve(listOf(it))}
-    private fun show(dark: Boolean=false,programOrder: List<ProgramIdentity> = programs,working: Boolean=false,progress: TerminalProgress?=null,onNewTab: (() -> Unit)?=null) {
+    private fun show(dark: Boolean=false,programOrder: List<ProgramIdentity> = programs,working: Boolean=false,progress: TerminalProgress?=null,onNewTab: (() -> Unit)?=null,onSwitchWorkspace: (() -> Unit)?=null) {
         ui.setContent {
             val deviceConfiguration=LocalConfiguration.current
             val windowWidth=appWidth.intValue
@@ -43,7 +45,7 @@ class AdaptiveTabsTest {
                     Box(Modifier.width(width.floatValue.dp).background(MaterialTheme.colorScheme.surface).testTag("Test dock")) {
                         TerminalTabs(List(count.intValue) {WindowItem(it.toString(),names.value[it],listOf(BlockItem("pane-$it","Terminal")))},selected.value,true,
                             onSelect={selected.value=it},panePrograms={tab->val i=tab.id.toInt();List(if(i==0 && stacked.value) 3 else 1) {offset->programOrder[(i+offset)%programOrder.size]}},selectedPane={0},
-                            paneWorking={working},paneProgress={if(it.id=="0") progress else null},onNewTab=onNewTab,actions={TerminalActions(true,true,{},{})})
+                            paneWorking={working},paneProgress={if(it.id=="0") progress else null},onNewTab=onNewTab,onSwitchWorkspace=onSwitchWorkspace,actions={TerminalActions(true,true,{},{})})
                     }
                 }
             }
@@ -76,6 +78,42 @@ class AdaptiveTabsTest {
         ui.runOnIdle {appWidth.intValue=439}
         newTab.assertDoesNotExist()
     }
+    @Test fun workspaceSwitchComesBeforeTheFirstBottomTabOnlyAtWideWidths() {
+        count.intValue=2
+        appWidth.intValue=759
+        var switched=0
+        show(onNewTab={},onSwitchWorkspace={switched++})
+        val button=ui.onNodeWithContentDescription("Switch to previous tab or session")
+        button.assertDoesNotExist()
+        ui.runOnIdle {appWidth.intValue=760}
+        button.assertIsDisplayed()
+        assertTrue(button.fetchSemanticsNode().boundsInRoot.right<=bounds(0).left)
+        button.performClick()
+        ui.runOnIdle {assertEquals(1,switched);appWidth.intValue=440}
+        button.assertDoesNotExist()
+    }
+
+    @Test fun workspaceSwitchStaysBelowTheSidebarTabsWhenTheyScroll() {
+        names.value=List(8) {"Workspace ${it+1}"}
+        val windows=names.value.mapIndexed {i,name->WindowItem(i.toString(),name,listOf(BlockItem("pane-$i","Terminal")))}
+        var switched=0
+        ui.setContent {MaterialTheme {
+            Box(Modifier.height(300.dp)) {
+                TerminalTabRail(windows,selected.value,true,{selected.value=it},{programs.take(1)},{0},TabBarPosition.LEFT,TabRailStyle.ICONS,
+                    onNewTab={},onSwitchWorkspace={switched++}) {}
+            }
+        }}
+        val button=ui.onNodeWithContentDescription("Switch to previous tab or session").assertIsDisplayed()
+        val list=ui.onNodeWithContentDescription("Tabs")
+        val fixed=button.fetchSemanticsNode().boundsInRoot
+        assertTrue(fixed.top>=list.fetchSemanticsNode().boundsInRoot.bottom)
+        list.performScrollToIndex(windows.size)
+        tab(windows.lastIndex).assertIsDisplayed().performClick()
+        assertEquals(fixed,button.fetchSemanticsNode().boundsInRoot)
+        button.performClick()
+        ui.runOnIdle {assertEquals(1,switched)}
+    }
+
     @Test fun fourTabsFitAlongsideActionsAndKeepUsefulTouchTargets() {
         show()
         repeat(4) {tab(it).assertIsDisplayed();assertInside(it)}
@@ -189,8 +227,8 @@ class AdaptiveTabsTest {
             val pixels=tab(0).captureToImage().toPixelMap()
             val y=pixels.height-centerOffset
             val center=pixels[pixels.width/2,y]
-            assertEquals(center,pixels[pixels.width/4,y])
-            assertEquals(center,pixels[pixels.width*3/4,y])
+            assertCloseMarkerColor(center,pixels[pixels.width/4,y])
+            assertCloseMarkerColor(center,pixels[pixels.width*3/4,y])
             assertNotEquals("There should be space beside the marker",center,pixels[0,y])
             assertNotEquals("The corner should be rounded",center,pixels[leadingInset,pixels.height-topOffset])
             return center
@@ -202,6 +240,62 @@ class AdaptiveTabsTest {
         val y=inactive.height-centerOffset
         assertEquals("The previous tab should lose its marker even with ongoing progress",inactive[0,y],inactive[inactive.width/2,y])
     }
+    @Test fun theBottomMarkerStretchesAcrossTheGapAndSettlesAtTheNextTab() {
+        count.intValue=2
+        names.value=listOf("First","Second")
+        show()
+        val dock=ui.onNodeWithTag("Test dock")
+        val origin=dock.fetchSemanticsNode().boundsInRoot.left
+        val x=((bounds(0).right+bounds(1).left)/2-origin).toInt()
+        val y=dock.captureToImage().height-with(ui.density) {6.5.dp.roundToPx()}
+        val before=dock.captureToImage().toPixelMap()
+        val color=before[(bounds(0).center.x-origin).toInt(),y]
+        assertNotEquals(color,before[x,y])
+        ui.mainClock.autoAdvance=false
+        tab(1).performClick()
+        ui.mainClock.advanceTimeBy(120)
+        assertEquals(color,dock.captureToImage().toPixelMap()[x,y])
+        ui.mainClock.advanceTimeBy(320)
+        val settled=dock.captureToImage().toPixelMap()
+        assertNotEquals(color,settled[x,y])
+        assertEquals(color,settled[(bounds(1).center.x-origin).toInt(),y])
+        ui.mainClock.autoAdvance=true
+    }
+
+    @Test fun theSidebarMarkerStretchesVerticallyAndLeavesTheOldTab() {
+        names.value=listOf("First","Second")
+        val windows=names.value.mapIndexed {i,name->WindowItem(i.toString(),name,listOf(BlockItem("pane-$i","Terminal")))}
+        ui.setContent {RexTheme(false,ThemeCatalog.defaults[1]) {
+            Box(Modifier.height(300.dp).testTag("Warp rail")) {
+                TerminalTabRail(windows,selected.value,true,{selected.value=it},{programs.take(1)},{0},TabBarPosition.LEFT,TabRailStyle.ICONS) {}
+            }
+        }}
+        val rail=ui.onNodeWithTag("Warp rail")
+        val origin=rail.fetchSemanticsNode().boundsInRoot.top
+        val y=((bounds(0).bottom+bounds(1).top)/2-origin).toInt()
+        val x=with(ui.density) {(6.5.dp*1.05f).roundToPx()}
+        val before=rail.captureToImage().toPixelMap()
+        val color=before[x,(bounds(0).center.y-origin).toInt()]
+        assertNotEquals(color,before[x,y])
+        ui.mainClock.autoAdvance=false
+        tab(1).performClick()
+        ui.mainClock.advanceTimeBy(120)
+        assertCloseMarkerColor(color,rail.captureToImage().toPixelMap()[x,y])
+        ui.mainClock.advanceTimeBy(320)
+        val settled=rail.captureToImage().toPixelMap()
+        assertNotEquals(color,settled[x,y])
+        assertCloseMarkerColor(color,settled[x,(bounds(1).center.y-origin).toInt()])
+        ui.mainClock.autoAdvance=true
+    }
+
+    private fun assertCloseMarkerColor(expected: Color,actual: Color) {
+        // A stretched gradient can shift the sampled accent slightly or dither by one color step.
+        assertEquals(expected.red,actual.red,.025f)
+        assertEquals(expected.green,actual.green,.025f)
+        assertEquals(expected.blue,actual.blue,.025f)
+        assertEquals(expected.alpha,actual.alpha,.01f)
+    }
+
     @Test fun theBottomTabBarDrawsAnEdgeToEdgeTopDivider() {
         show()
         val pixels=ui.onNodeWithTag("Test dock").captureToImage().toPixelMap()

@@ -2,9 +2,17 @@
 
 The default uses your phone’s network, including an existing Tailscale VPN. Existing saved HTTPS servers keep working.
 
+## Scan a Rex server QR code
+
+On the server, run `rex server tailscale pair` to show its Tailscale address as a QR code. In Rexling, tap **Pair via QR Code** on the welcome screen or in **Remote Hosts → Add Remote Host**. Rexling tries to connect as soon as it reads the address.
+
+For a tailnet address, Rexling uses its built-in Tailscale node when it is already signed in. Otherwise it uses the phone’s network or VPN. To configure built-in Tailscale before connecting or to retry with another network, use the form under **or**.
+
+Rexling scans address QR codes. Rex’s one-time `rex://pair` links require a separate pairing transport.
+
 ## SSH
 
-In Servers, add `ssh://user@host`, optionally with a port (`ssh://user@host:2222`). The host needs Rex installed and an SSH server that permits Unix socket forwarding. Rexling discovers and starts that user’s Rex server. Linux and macOS hosts are supported; Windows named-pipe hosts are not yet supported over SSH.
+In Remote Hosts, add `ssh://user@host`, optionally with a port (`ssh://user@host:2222`). The host needs Rex installed and an SSH server that permits Unix socket forwarding. Rexling discovers and starts that user’s Rex server. Linux and macOS hosts are supported; Windows named-pipe hosts are not yet supported over SSH.
 
 Import an OpenSSH or PEM private key in the server editor. Encrypted keys prompt for a passphrase during import. The imported key is stored encrypted using Android Keystore; its passphrase is not retained. This authenticates the SSH connection and does not provide SSH agent forwarding. Password authentication is not supported.
 
@@ -23,3 +31,13 @@ Leave Control server blank for Tailscale, or enter your Headscale server’s HTT
 With built-in Tailscale on, Rexling’s SSH and HTTPS connections use it. Use a tailnet short name, full DNS name, or IP address. Active peer routes are listed as direct, peer relay or Tailscale relay. Existing terminal connections reconnect after changing network settings; active uploads and forwards may need restarting.
 
 Turn built-in Tailscale off to return to the phone’s existing network or VPN. No reverse forwarding or exit-node setup is included.
+
+## Open terminal links through Rex
+
+Tap a link such as `http://worker:8888/lab` and choose **Forward via [server name]**. The Rex server resolves and connects to `worker`, so the phone only needs to reach Rex. If the link names the Rex machine but the service listens only on that machine's loopback interface, choose **Server localhost**. **Open directly** sends the original link to the phone's browser.
+
+Localhost links forward automatically. Links on a nonstandard port that match the saved Rex server hostname also use the server's localhost. To choose another route or forward a web link on a standard port, long-press it and choose **Forward via Rex**.
+
+Use **Remember** to reuse the selected route for that host and port on the current Rex server. Long-press the link and choose **Forward via Rex** to change the route or uncheck **Remember**.
+
+The browser opens a phone-local address. Sites that require their original hostname for HTTPS certificates or virtual hosting may fail through a TCP forward.

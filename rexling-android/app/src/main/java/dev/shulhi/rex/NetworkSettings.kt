@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -17,6 +18,35 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+internal enum class BuiltInTailnetState {
+    STARTING, READY, CONTROL_UNREACHABLE, SIGN_IN_REQUIRED, STOPPED
+}
+
+internal data class TailnetConnection(val id: String,val label: String,val hosts: Int,val ready: Boolean)
+
+internal fun builtInTailnetState(backend: String, health: List<String>, hasSignInUrl: Boolean): BuiltInTailnetState = when {
+    backend == "Running" -> BuiltInTailnetState.READY
+    health.any { warning ->
+        val detail = warning.lowercase()
+        ("last login error" in detail || "control server" in detail) &&
+            ("deadline exceeded" in detail || "timed out" in detail || "timeout" in detail ||
+                "connection refused" in detail || "network is unreachable" in detail)
+    } -> BuiltInTailnetState.CONTROL_UNREACHABLE
+    backend == "NeedsMachineAuth" || backend == "NeedsLogin" && hasSignInUrl -> BuiltInTailnetState.SIGN_IN_REQUIRED
+    backend == "Stopped" -> BuiltInTailnetState.STOPPED
+    else -> BuiltInTailnetState.STARTING
+}
+
+internal fun builtInTailnetState(status: JSONObject): BuiltInTailnetState {
+    val tailnet = status.optJSONObject("tailscale")
+    val health = tailnet?.optJSONArray("Health")
+    return builtInTailnetState(
+        tailnet?.optString("BackendState").orEmpty(),
+        List(health?.length() ?: 0) { health?.optString(it).orEmpty() },
+        tailnet?.optString("AuthURL").orEmpty().isNotBlank(),
+    )
+}
 
 class RexApplication: Application() {
     override fun onCreate() {
@@ -48,13 +78,48 @@ internal object NetworkSettings {
     val revision=MutableStateFlow(0L)
     /** Counts transitions of built-in Tailscale to Running, so waiting connections can retry at once. */
     val tailscaleUp=MutableStateFlow(0L)
+    val routeChanges=MutableSharedFlow<String>(extraBufferCapacity=16)
     val sshKeys=MutableStateFlow<List<SshKeyInfo>>(emptyList())
     private val serverChecks=Dispatchers.IO.limitedParallelism(2)
     val sshKeyBindings=MutableStateFlow<Map<String,String>>(emptyMap())
     private val preferences get()=context.getSharedPreferences("network",Context.MODE_PRIVATE)
     val builtIn get()=preferences.getBoolean("built_in",false)
     fun route(endpoint: String)=ServerNetworkRoute.decode(JSONObject(preferences.getString("routes","{}")!!).optString(endpoint))
-    val tailscaleEnabled get()=!preferences.getBoolean("tailscale_suspended",false) && (builtIn || preferences.getBoolean("tailscale_prepared",false) || JSONObject(preferences.getString("routes","{}")).let {routes->routes.keys().asSequence().any {routes.optString(it)=="builtin"}})
+    private fun tailnetRoutes()=JSONObject(preferences.getString("tailnet_routes","{}")!!)
+    private fun tailnetProfiles()=JSONObject(preferences.getString("tailnets","{}")!!)
+    fun tailnetProfile(endpoint: String)=tailnetRoutes().optString(endpoint)
+    fun tailnetStatus(snapshot: JSONObject,profile: String): JSONObject =
+        if(profile.isEmpty()) snapshot else snapshot.optJSONObject("tailnets")?.optJSONObject(profile) ?: JSONObject()
+    fun tailnetEnabled(profile: String): Boolean =
+        if(profile.isEmpty()) tailscaleEnabled else tailnetProfiles().optJSONObject(profile)?.let {!it.optBoolean("suspended")}==true
+    fun tailnetControl(profile: String)=
+        if(profile.isEmpty()) controlUrl else tailnetProfiles().optJSONObject(profile)?.optString("control_url").orEmpty()
+    fun tailnetHostname(profile: String)=
+        if(profile.isEmpty()) hostname else tailnetProfiles().optJSONObject(profile)?.optString("hostname").orEmpty()
+    fun tailnetConnections(snapshot: JSONObject): List<TailnetConnection> {
+        val profiles=tailnetProfiles()
+        val bindings=tailnetRoutes()
+        val routes=JSONObject(preferences.getString("routes","{}")!!)
+        val attached=routes.keys().asSequence().filter {routes.optString(it)=="builtin"}
+            .groupingBy {bindings.optString(it)}.eachCount()
+        fun ready(id: String)=tailnetStatus(snapshot,id).optJSONObject("tailscale")?.optString("BackendState")=="Running"
+        return buildList {
+            if(tailscaleEnabled || preferences.getBoolean("tailscale_prepared",false) || (attached[""] ?: 0)>0) {
+                add(TailnetConnection("","Existing Tailscale sign-in",attached[""] ?: 0,ready("")))
+            }
+            profiles.keys().asSequence().forEach {id->
+                val details=tailnetStatus(snapshot,id).optJSONObject("tailscale")
+                val name=details?.optJSONObject("CurrentTailnet")?.optString("Name").orEmpty()
+                    .ifBlank {profiles.optJSONObject(id)?.optString("label").orEmpty()}
+                    .ifBlank {"Tailscale connection"}
+                add(TailnetConnection(id,name,attached[id] ?: 0,ready(id)))
+            }
+        }
+    }
+    val tailscaleEnabled get()=!preferences.getBoolean("tailscale_suspended",false) && (builtIn || preferences.getBoolean("tailscale_prepared",false) || JSONObject(preferences.getString("routes","{}")).let {routes->
+        val scoped=tailnetRoutes()
+        routes.keys().asSequence().any {routes.optString(it)=="builtin" && scoped.optString(it).isEmpty()}
+    })
     val controlUrl get()=preferences.getString("control_url","").orEmpty()
     /** The built-in Tailscale device name; blank means the default, rexling-android. */
     val hostname get()=preferences.getString("tailscale_hostname","").orEmpty()
@@ -76,12 +141,13 @@ internal object NetworkSettings {
     }
     private fun keyLibrary()=SshKeyLibrary(preferences.getString("ssh_library",null))
     fun selectedKey(endpoint: String)=keyLibrary().selected(endpoint)
-    suspend fun checkServer(endpoint: String,route: ServerNetworkRoute,keyId: String?): ServerUrlCheck =
+    suspend fun checkServer(endpoint: String,route: ServerNetworkRoute,keyId: String?,tailnet: String=tailnetProfile(endpoint)): ServerUrlCheck =
         withContext(serverChecks) {
             awaitReady()
+            if(requiresLocalNetworkPermission(endpoint,route)) return@withContext ServerUrlCheck.LocalNetworkPermission
             val response=try {
                 val key=keyId?.let {decrypt(keyLibrary().secret(it))}.orEmpty()
-                JSONObject(NativeBridge.probeServer(endpoint,route==ServerNetworkRoute.BUILTIN,key))
+                JSONObject(NativeBridge.probeServer(endpoint,route==ServerNetworkRoute.BUILTIN,key,tailnet))
             } catch(error: Exception) {
                 if(error is CancellationException) throw error
                 return@withContext ServerUrlCheck.Error("Connection check failed")
@@ -89,7 +155,7 @@ internal object NetworkSettings {
             val failure=response.optString("error")
             if(failure.isBlank()) ServerUrlCheck.Reachable(response.optString("version","")
                 .takeUnless {response.isNull("version")}.orEmpty().filterNot {it.isISOControl()}.take(100))
-            else ServerUrlCheck.Error(serverCheckFailure(failure))
+            else serverCheckFailureState(failure)
         }
 
     fun hasKey(endpoint: String)=selectedKey(endpoint)!=null
@@ -113,6 +179,7 @@ internal object NetworkSettings {
     fun wake() {if(::context.isInitialized) scope.launch {runCatching {command("wake")}}}
     fun initialize(application: Context) {
         context=application.applicationContext as Application
+        LocalNetworkPermission.refresh(context)
         if(!preferences.getBoolean("per_server_routes",false)) {
             val app=context.getSharedPreferences("rex",Context.MODE_PRIVATE)
             val endpoints=SavedServers.decode(app.getString("servers",null),app.getString("endpoint","").orEmpty()).map {it.endpoint}
@@ -167,6 +234,12 @@ internal object NetworkSettings {
             }
         }
     }
+
+    // Runs on IO so the editor and saved-server connections use the same hostname check.
+    suspend fun requiresLocalNetworkPermission(endpoint: String,route: ServerNetworkRoute): Boolean {
+        if(android.os.Build.VERSION.SDK_INT<37 || route!=ServerNetworkRoute.PHONE || LocalNetworkPermission.available(context)) return false
+        return withContext(Dispatchers.IO) {isLocalNetworkServer(context,endpoint)}
+    }
     private fun interfaces() {
         val list=JSONArray()
         runCatching {NetworkInterface.getNetworkInterfaces()?.toList()?.forEach {item->
@@ -182,14 +255,15 @@ internal object NetworkSettings {
         command("interfaces",JSONObject().put("interfaces",list))
     }
     /** [startup] installs the saved configuration; it is not a change, so connections are not retried. */
-    private fun configure(startup: Boolean=false): String? {
+    private fun configure(notify: Boolean=true,startup: Boolean=false): String? {
         val ssh=JSONObject();val library=keyLibrary()
         library.assigned().forEach {(endpoint,id)->runCatching {ssh.put(endpoint,JSONObject().put("key",decrypt(library.secret(id))))}}
         val config=JSONObject().put("built_in",builtIn).put("control_url",controlUrl).put("hostname",hostname).put("directory",context.filesDir.resolve("tailscale").absolutePath)
             .put("built_in_suspended",preferences.getBoolean("tailscale_suspended",false)).put("built_in_enabled",tailscaleEnabled).put("routes",JSONObject(preferences.getString("routes","{}")!!))
+            .put("tailnets",tailnetProfiles()).put("tailnet_routes",tailnetRoutes())
             .put("ssh",ssh).put("trusted",JSONObject(preferences.getString("trusted","{}")!!))
-        val error=command("configure",JSONObject().put("config",config)).optString("error").takeIf {it.isNotEmpty()}
-        if(error==null && !startup) revision.value=revision.value+1
+        val error=command("configure",JSONObject().put("config",config).put("scoped",!notify)).optString("error").takeIf {it.isNotEmpty()}
+        if(error==null && notify && !startup) revision.value=revision.value+1
         return error
     }
     suspend fun save(enabled: Boolean,url: String): String? = withContext(Dispatchers.IO) {mutex.withLock {
@@ -201,27 +275,58 @@ internal object NetworkSettings {
         preferences.edit().putBoolean("built_in",enabled).apply {if(enabled) putBoolean("tailscale_suspended",false)}.putString("control_url",trimmed).commit()
         configure()
     }}
-    suspend fun saveRoute(endpoint: String,route: ServerNetworkRoute): String? = withContext(Dispatchers.IO) {mutex.withLock {
+    suspend fun saveRoute(endpoint: String,route: ServerNetworkRoute,tailnet: String=tailnetProfile(endpoint)): String? = withContext(Dispatchers.IO) {mutex.withLock {
         val routes=JSONObject(preferences.getString("routes","{}")!!)
-        if(ServerNetworkRoute.decode(routes.optString(endpoint))==route) return@withLock null
+        val bindings=tailnetRoutes()
+        if(ServerNetworkRoute.decode(routes.optString(endpoint))==route && bindings.optString(endpoint)==tailnet) return@withLock null
+        val preserveLegacy=routes.optString(endpoint)=="builtin" && bindings.optString(endpoint).isEmpty() && tailscaleEnabled
         routes.put(endpoint,route.key)
-        preferences.edit().putString("routes",routes.toString()).commit()
-        configure()
+        if(tailnet.isEmpty()) bindings.remove(endpoint) else bindings.put(endpoint,tailnet)
+        preferences.edit().putString("routes",routes.toString()).putString("tailnet_routes",bindings.toString())
+            .apply {if(preserveLegacy) putBoolean("tailscale_prepared",true)}.commit()
+        val error=configure(notify=false)
+        if(error==null) routeChanges.emit(endpoint)
+        error
     }}
-    suspend fun prepareBuiltIn(url: String,name: String=hostname): String? = withContext(Dispatchers.IO) {mutex.withLock {
+    suspend fun prepareBuiltIn(url: String,name: String=hostname,profile: String="",label: String=""): String? = withContext(Dispatchers.IO) {mutex.withLock {
         val trimmed=url.trim().trimEnd('/')
         if(trimmed.isNotEmpty()) {
             val uri=runCatching {java.net.URI(trimmed)}.getOrNull()
             if(uri==null || uri.scheme !in listOf("http","https") || uri.host.isNullOrEmpty() || uri.userInfo!=null || uri.query!=null || uri.fragment!=null) return@withLock "Enter a complete control server HTTP(S) URL"
         }
         val device=TailscaleHostname.normalize(name) ?: return@withLock TailscaleHostname.ERROR
-        preferences.edit().putBoolean("tailscale_suspended",false).putBoolean("tailscale_prepared",true).putString("control_url",trimmed).putString("tailscale_hostname",device).commit();configure()
+        if(profile.isEmpty()) {
+            preferences.edit().putBoolean("tailscale_suspended",false).putBoolean("tailscale_prepared",true)
+                .putString("control_url",trimmed).putString("tailscale_hostname",device).commit()
+        } else {
+            val profiles=tailnetProfiles()
+            val previous=profiles.optJSONObject(profile)
+            val connectionLabel=label.ifBlank {previous?.optString("label").orEmpty()}
+            val unchanged=previous!=null && !previous.optBoolean("suspended") &&
+                previous.optString("control_url")==trimmed && previous.optString("hostname")==device
+            if(unchanged && previous.optString("label")==connectionLabel) return@withLock null
+            val profileConfig=JSONObject().put("control_url",trimmed).put("hostname",device).put("label",connectionLabel)
+            preferences.edit().putString("tailnets",profiles.put(profile,profileConfig).toString()).commit()
+            if(unchanged) return@withLock null
+        }
+        val error=configure(notify=profile.isEmpty())
+        if(error==null && profile.isNotEmpty()) {
+            val bindings=tailnetRoutes()
+            for(endpoint in bindings.keys()) if(bindings.optString(endpoint)==profile) routeChanges.emit(endpoint)
+        }
+        error
     }}
-    suspend fun cancelLogin(): String? = withContext(Dispatchers.IO) {mutex.withLock {
-        val response=command("cancel_login")
+    suspend fun cancelLogin(profile: String=""): String? = withContext(Dispatchers.IO) {mutex.withLock {
+        val response=command("cancel_login",JSONObject().put("tailnet",profile))
         val error=response.optString("error").takeIf {it.isNotBlank()}
         if(error==null) {
-            preferences.edit().putBoolean("tailscale_suspended",true).putBoolean("tailscale_prepared",false).commit()
+            if(profile.isEmpty()) {
+                preferences.edit().putBoolean("tailscale_suspended",true).putBoolean("tailscale_prepared",false).commit()
+            } else {
+                val profiles=tailnetProfiles()
+                profiles.optJSONObject(profile)?.put("suspended",true)
+                preferences.edit().putString("tailnets",profiles.toString()).commit()
+            }
             // Do not reconfigure or bump the revision: phone-network SSH/Rex
             // connections must remain untouched by cancelling an enrollment.
         }
@@ -229,6 +334,35 @@ internal object NetworkSettings {
         error
     }}
     suspend fun refreshStatus()=withContext(Dispatchers.IO) {status.value=command("status")}
+    suspend fun removeTailnet(profile: String): String? = withContext(Dispatchers.IO) {mutex.withLock {
+        val routes=JSONObject(preferences.getString("routes","{}")!!)
+        val bindings=tailnetRoutes()
+        if(profile.isEmpty() && builtIn ||
+            routes.keys().asSequence().any {routes.optString(it)=="builtin" && bindings.optString(it)==profile}) {
+            return@withLock "Change the connection for every host using it before removing it."
+        }
+        val profiles=tailnetProfiles()
+        val previousProfiles=profiles.toString()
+        val previousBindings=bindings.toString()
+        val previousPrepared=preferences.getBoolean("tailscale_prepared",false)
+        val previousSuspended=preferences.getBoolean("tailscale_suspended",false)
+        if(profile.isEmpty()) {
+            preferences.edit().putBoolean("tailscale_prepared",false).putBoolean("tailscale_suspended",true).commit()
+        } else {
+            if(profiles.remove(profile)==null) return@withLock null
+            bindings.keys().asSequence().filter {bindings.optString(it)==profile}.toList().forEach {bindings.remove(it)}
+            preferences.edit().putString("tailnets",profiles.toString()).putString("tailnet_routes",bindings.toString()).commit()
+        }
+        val failure=configure(notify=false)
+        if(failure!=null) {
+            preferences.edit().putBoolean("tailscale_prepared",previousPrepared).putBoolean("tailscale_suspended",previousSuspended)
+                .putString("tailnets",previousProfiles).putString("tailnet_routes",previousBindings).commit()
+            return@withLock failure
+        }
+        val response=command("remove_tailnet_state",JSONObject().put("tailnet",profile))
+        status.value=command("status")
+        response.optString("error").takeIf {it.isNotBlank()}
+    }}
     suspend fun addKey(name: String,text: String,passphrase: String): SshKeyImportResult = withContext(Dispatchers.IO) {mutex.withLock {
         if(name.trim().isEmpty() || name.trim().length>80) return@withLock SshKeyImportResult(error="Enter a key name of up to 80 characters")
         if(text.toByteArray().size>131072) return@withLock SshKeyImportResult(error="SSH key is too large")
@@ -264,13 +398,29 @@ internal object NetworkSettings {
         val library=keyLibrary();if(endpoint !in remaining) library.assign(endpoint,null)
         val trusted=JSONObject(preferences.getString("trusted","{}")!!)
         fun authority(value: String): String? = runCatching {val uri=java.net.URI(value);val host=uri.host.removePrefix("[").removeSuffix("]");if(uri.scheme!="ssh") null else "${if(host.contains(':')) "[$host]" else host}:${if(uri.port<0) 22 else uri.port}"}.getOrNull()
-        authority(endpoint)?.let {host->if(remaining.none {authority(it)==host}) trusted.remove(host)}
         val routes=JSONObject(preferences.getString("routes","{}")!!)
-        if(endpoint !in remaining) routes.remove(endpoint)
+        val bindings=tailnetRoutes()
+        fun trustProfile(address: String)=bindings.optString(address).takeIf {routes.optString(address)=="builtin"}.orEmpty()
+        authority(endpoint)?.let {host->
+            val profile=trustProfile(endpoint)
+            if(remaining.none {authority(it)==host && trustProfile(it)==profile}) {
+                trusted.remove(if(profile.isEmpty()) host else "${profile}\n${tailnetControl(profile)}\n$host")
+            }
+        }
+        val preserveLegacy=routes.optString(endpoint)=="builtin" && bindings.optString(endpoint).isEmpty() && tailscaleEnabled
+        if(endpoint !in remaining) {
+            routes.remove(endpoint)
+            bindings.remove(endpoint)
+        }
         saveLibrary(library)
-        preferences.edit().putString("trusted",trusted.toString()).putString("routes",routes.toString()).commit();configure()
+        preferences.edit().putString("trusted",trusted.toString()).putString("routes",routes.toString())
+            .putString("tailnet_routes",bindings.toString()).apply {if(preserveLegacy) putBoolean("tailscale_prepared",true)}
+            .commit();configure(notify=false)
     }}}
-    suspend fun login(): String? = withContext(Dispatchers.IO) {awaitReady();command("login").optString("error").takeIf {it.isNotEmpty()}}
+    suspend fun login(profile: String=""): String? = withContext(Dispatchers.IO) {
+        awaitReady()
+        command("login",JSONObject().put("tailnet",profile)).optString("error").takeIf {it.isNotEmpty()}
+    }
 }
 
 /** Validation for the built-in Tailscale device name: one DNS label, as Tailscale machine names are. */

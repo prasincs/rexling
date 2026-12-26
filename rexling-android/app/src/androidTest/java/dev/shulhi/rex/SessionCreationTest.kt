@@ -16,9 +16,10 @@ class SessionCreationTest {
         val visible=mutableStateOf(true);val enabled=mutableStateOf(true)
         var accepted=false;val names=mutableListOf<String>();var dismissed=0
         ui.setContent {RexTheme(false,ThemeCatalog.defaults[1]) {
-            if(visible.value) NewSessionDialog("Shulhi MBP",enabled.value,{name->names+=name;accepted}) {dismissed++;visible.value=false}
+            if(visible.value) NewSessionSheet("Shulhi MBP",enabled.value,{name->names+=name;accepted},
+                onDismiss={visible.value=false},onCreated={dismissed++;visible.value=false},hazeState=null)
         }}
-        ui.onNodeWithText("On Shulhi MBP").assertIsDisplayed()
+        ui.onNodeWithText("Shulhi MBP").assertIsDisplayed()
         ui.onNode(hasSetTextAction()).performTextInput("New project")
         ui.onNodeWithText("Create").performClick()
         ui.onNode(hasSetTextAction()).assertTextContains("New project")

@@ -26,7 +26,7 @@ internal object PortForwards {
     var notice by mutableStateOf<String?>(null)
     var conflict by mutableStateOf<ForwardConflict?>(null)
     var linkNotice by mutableStateOf<ForwardLinkNotice?>(null)
-    private val pendingLinks=mutableMapOf<String,LoopbackLink>()
+    private val pendingLinks=mutableMapOf<String,ForwardLink>()
     private lateinit var app: Context
     private val preferences get()=app.getSharedPreferences("forwards",Context.MODE_PRIVATE)
     var policy by mutableStateOf(PortConflictPolicy.ASK);private set
@@ -51,8 +51,32 @@ internal object PortForwards {
             .put("port",v.port).put("local_port",v.localPort).put("scheme",v.scheme)}).toString()).apply()
     }
     fun update(value: PortForward) {val at=items.indexOfFirst {it.id==value.id};if(at>=0) items[at]=value}
+    private fun find(endpoint: String,host: String,port: Int)=items.firstOrNull {
+        it.endpoint==endpoint && it.host.equals(host,ignoreCase=true) && it.port==port
+    }
+    fun tapRoute(endpoint: String,link: ForwardLink)=
+        link.tapRoute(endpoint,find(endpoint,link.host,link.port)?.running==true)
+
+    private fun routePrefix(serverId: String)="link_route:$serverId:"
+    private fun routeKey(server: ServerProfile,link: ForwardLink)=
+        routePrefix(server.id)+JSONArray(listOf(server.endpoint,link.scheme,link.host,link.port)).toString()
+
+    fun rememberedRoute(server: ServerProfile,link: ForwardLink): LinkRoute? {
+        if(link.loopback) return null
+        val saved=preferences.getString(routeKey(server,link),null)
+        return LinkRoute.entries.firstOrNull {it!=LinkRoute.ASK && it.name==saved}
+    }
+
+    fun rememberRoute(server: ServerProfile,link: ForwardLink,route: LinkRoute?) {
+        if(link.loopback || route==LinkRoute.ASK) return
+        val key=routeKey(server,link)
+        val edit=preferences.edit()
+        if(route==null) edit.remove(key) else edit.putString(key,route.name)
+        edit.apply()
+    }
+
     fun start(context: Context,server: ServerProfile,session: String,host: String,port: Int,localPort: Int): String {
-        val existing=items.firstOrNull {it.endpoint==server.endpoint && it.host==host && it.port==port}
+        val existing=find(server.endpoint,host,port)
         if(existing?.running==true) return existing.id
         val item=PortForward(existing?.id ?: UUID.randomUUID().toString(),server.label,host,port,"stopped",
             serverId=server.id,endpoint=server.endpoint,session=session,localPort=localPort,generation=existing?.generation ?: 0,scheme=existing?.scheme ?: "http")
@@ -60,13 +84,14 @@ internal object PortForwards {
         persist();requestStart(context,item.id)
         return item.id
     }
-    fun openLink(context: Context,server: ServerProfile,session: String,link: LoopbackLink) {
-        val existing=items.firstOrNull {it.endpoint==server.endpoint && it.host==link.host && it.port==link.port}
+    fun openLink(context: Context,server: ServerProfile,session: String,link: ForwardLink) {
+        val existing=find(server.endpoint,link.host,link.port)
         val id=existing?.id ?: UUID.randomUUID().toString()
         if(existing==null) {
             if(items.size>=64) {notice="Remove a saved forward before adding another.";linkNotice=ForwardLinkNotice("limit","Port forwarding",error=notice.orEmpty());return}
-            items.add(PortForward(id,server.label,link.host,link.port,"stopped",serverId=server.id,endpoint=server.endpoint,session=session,localPort=link.port,scheme=java.net.URI(link.original).scheme.lowercase()));persist()
-        } else {update(existing.copy(session=if(existing.running) existing.session else session,scheme=java.net.URI(link.original).scheme.lowercase()));persist()}
+            items.add(PortForward(id,server.label,link.host,link.port,"stopped",serverId=server.id,endpoint=server.endpoint,session=session,localPort=link.port,scheme=link.scheme))
+        } else update(existing.copy(session=if(existing.running) existing.session else session,scheme=link.scheme))
+        persist()
         pendingLinks[id]=link
         linkNotice=ForwardLinkNotice(id,"${server.label} · ${link.port}")
         if(existing?.phase=="active") ready(existing) else if(existing?.running!=true) requestStart(context,id)
@@ -119,7 +144,12 @@ internal object PortForwards {
         context.startService(Intent(context,PortForwardService::class.java).setAction(PortForwardService.CLOSE).putExtra("id",id).putExtra("generation",current?.generation ?: Long.MAX_VALUE))
     }
     fun remove(context: Context,id: String) {stop(context,id);items.removeAll {it.id==id};persist()}
-    fun forgetServer(context: Context,serverId: String) {items.filter {it.serverId==serverId}.map {it.id}.forEach {remove(context,it)}}
+    fun forgetServer(context: Context,serverId: String) {
+        items.filter {it.serverId==serverId}.map {it.id}.forEach {remove(context,it)}
+        val edit=preferences.edit()
+        preferences.all.keys.filter {it.startsWith(routePrefix(serverId))}.forEach(edit::remove)
+        edit.apply()
+    }
     fun ready(item: PortForward) {
         val link=pendingLinks.remove(item.id) ?: return
         linkNotice=ForwardLinkNotice(item.id,"${item.server} · ${item.port} → ${item.boundPort}",link.forwarded(item.address),autoOpen=true)

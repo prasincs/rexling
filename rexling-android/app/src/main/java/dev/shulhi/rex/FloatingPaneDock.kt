@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -19,16 +20,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -74,6 +71,7 @@ private data class FloatingFanClip(val clearance: Float,val above: Boolean): Sha
     val grouped=panes.size>1
     val localHaze=remember {HazeState()}
     val haze=hazeState ?: localHaze
+    val liquidBackdrop=LocalWorkspaceLiquidBackdrop.current
     val notifyBackdrop by rememberUpdatedState(onExpandedChange)
     val menu=updateTransition(grouped && expanded,label="Floating pane menu")
     val showing=menu.currentState || menu.targetState || menu.isRunning
@@ -94,8 +92,20 @@ private data class FloatingFanClip(val clearance: Float,val above: Boolean): Sha
     val fanReach=(12+3*(panes.size-2).coerceIn(0,5)).dp
     val pendingCount=panes.sumOf {unread[it.id] ?: 0}
     val scheme=MaterialTheme.colorScheme
+    val tapScale=remember {Animatable(1f)}
+    var tap by remember {mutableIntStateOf(0)}
+    LaunchedEffect(tap) {
+        if(tap!=0) {
+            tapScale.animateTo(.93f,tween(55))
+            tapScale.animateTo(1f,tween(120))
+        }
+    }
     fun title(pane: BlockItem)=(programs[pane.id] ?: ProgramIdentity.Loading).paneTitle(pane.label,titles[pane.id].orEmpty())
-    fun choose(pane: BlockItem) {if(pane.id==active) onMinimize() else onOpen(pane.id);expanded=false}
+    fun choose(pane: BlockItem) {
+        tap++
+        if(pane.id==active) onMinimize() else onOpen(pane.id)
+        expanded=false
+    }
     BoxWithConstraints(modifier.fillMaxSize().layout {measurable,constraints->
         val inset=topOcclusion().coerceIn(0,constraints.maxHeight)
         val child=measurable.measure(constraints.copy(minHeight=(constraints.minHeight-inset).coerceAtLeast(0),maxHeight=constraints.maxHeight-inset))
@@ -150,6 +160,7 @@ private data class FloatingFanClip(val clearance: Float,val above: Boolean): Sha
                 horizontalAlignment=if(left==iconOnLeft) Alignment.End else Alignment.Start,verticalArrangement=Arrangement.spacedBy(rowGap)) {
                 panes.forEachIndexed {index,pane->
                     val isActive=pane.id==active
+                    val activeBorder=if(isActive) Modifier.border(1.dp,scheme.primary,CircleShape) else Modifier
                     Row(Modifier.widthIn(max=rowMaxWidth).height(rowHeight).graphicsLayer {
                         val step=rowHeight.roundToPx()+rowGap.roundToPx()
                         val scrollFromTop=if(above && scroll.maxValue!=Int.MAX_VALUE) scroll.maxValue-scroll.value else scroll.value
@@ -180,7 +191,10 @@ private data class FloatingFanClip(val clearance: Float,val above: Boolean): Sha
                         scaleX=collapsedWidth+(1f-collapsedWidth)*progress
                         scaleY=.66f+.34f*progress
                         alpha=(progress*2.5f).coerceAtMost(1f)
-                    }.shadow(4.dp,RoundedCornerShape(16.dp),clip=false).paneFrost(haze,RoundedCornerShape(16.dp),active=isActive)
+                    }.then(activeBorder).then(if(liquidBackdrop!=null)
+                        Modifier.paneControlGlass(haze,liquidBackdrop,tint=scheme.primaryContainer.takeIf {isActive},readable=true)
+                    else Modifier.paneIndicatorGlass(haze,CircleShape,blur=18.dp,
+                        tintOpacity=if(isActive) .62f else .56f,tint=scheme.primaryContainer.takeIf {isActive}))
                         .clickable(enabled=enabled && expanded,role=Role.Button) {choose(pane)}
                         .semantics {
                             contentDescription=if(isActive) "Minimize floating pane: ${title(pane)}" else "Open floating pane: ${title(pane)}"
@@ -193,14 +207,13 @@ private data class FloatingFanClip(val clearance: Float,val above: Boolean): Sha
                             Modifier.weight(1f,fill=false).padding(start=12.dp,end=8.dp).graphicsLayer {
                                 alpha=((reveal.value-.22f)/.40f).coerceIn(0f,1f)
                             },
-                            fontSize=13.sp,lineHeight=18.sp,letterSpacing=0.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis,
+                            style=SettingsType.row,maxLines=1,overflow=TextOverflow.Ellipsis,
                             color=if(isActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
                         if(left==iconOnLeft) FloatingPaneMenuIcon(programs[pane.id] ?: ProgramIdentity.Loading,pane.id,(unread[pane.id] ?: 0)>0,Modifier.padding(end=8.dp))
                     }
                 }
             }
         }
-        val capsuleShape=RoundedCornerShape(20.dp)
         Box(Modifier.absoluteOffset {
             val at=dragged ?: resting()
             IntOffset(at.x.roundToInt(),at.y.roundToInt())
@@ -233,10 +246,11 @@ private data class FloatingFanClip(val clearance: Float,val above: Boolean): Sha
                 val activity=if(pendingCount>0) "$pendingCount new activity items" else ""
                 if(menuState.isNotBlank() || activity.isNotBlank()) stateDescription=listOf(menuState,activity).filter {it.isNotBlank()}.joinToString(", ")
             },contentAlignment=Alignment.Center) {
-            TransferNoticeSurface(Modifier.size(dockWidth,dockHeight).onPlaced {onDockBounds(it.boundsInWindow())}
-                .shadow(4.dp,capsuleShape,clip=false).background(scheme.surface,capsuleShape)
-                .border(if(active!=null) 1.dp else .5.dp,if(active!=null) scheme.primary else scheme.outlineVariant,capsuleShape)
-                .testTag("Floating dock capsule"),hazeState=haze,container=scheme.surface,title=null) {
+            val activeBorder=if(active!=null) Modifier.border(1.dp,scheme.primary,CircleShape) else Modifier
+            Box(Modifier.size(dockWidth,dockHeight).workspaceNoticeObstacle().onPlaced {onDockBounds(it.boundsInWindow())}
+                .graphicsLayer {scaleX=tapScale.value;scaleY=tapScale.value}
+                .then(activeBorder).paneControlGlass(haze,liquidBackdrop)
+                .testTag("Floating dock capsule")) {
                 Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically) {
                     Box(Modifier.width(dockIconWidth).fillMaxHeight(),contentAlignment=Alignment.Center) {
                         val index=panes.indexOfFirst {it.id==active}.coerceAtLeast(0)
@@ -248,7 +262,7 @@ private data class FloatingFanClip(val clearance: Float,val above: Boolean): Sha
                     }
                     if(grouped) Box(Modifier.size(countSize).background(scheme.surfaceVariant,CircleShape)
                         .clearAndSetSemantics {},contentAlignment=Alignment.Center) {
-                        Text(panes.size.toString(),fontSize=10.sp,lineHeight=12.sp,fontWeight=FontWeight.SemiBold,color=scheme.onSurfaceVariant)
+                        Text(panes.size.toString(),style=SettingsType.detail,color=scheme.onSurfaceVariant)
                     }
                 }
             }

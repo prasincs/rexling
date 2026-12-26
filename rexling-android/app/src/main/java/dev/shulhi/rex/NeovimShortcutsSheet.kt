@@ -8,9 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -62,8 +60,8 @@ private data class NeovimEditorRow(val id: String,val node: NeovimEditNode,val c
         return
     }
     if(options) {
-        SettingsDrawer("Neovim menu","Close Neovim menu settings",{options=false},hazeState,onBack={options=false},fixed=true,backDescription="Back to Neovim shortcuts") {
-            Column(Modifier.fillMaxWidth().heightIn(max=600.dp).verticalScroll(rememberScrollState()).padding(16.dp)) {
+        SettingsDrawer("Neovim menu","Close Neovim menu settings",{options=false},hazeState,onBack={options=false},fixed=true,backDescription="Back to Neovim shortcuts",scrollUnderHeader=true) {
+            Column(Modifier.fillMaxWidth().heightIn(max=600.dp).settingsVerticalScroll().padding(16.dp)) {
                 NeovimMenuOptions(layout,onLayout,effect,onEffect,hapticsEnabled,onHaptics)
             }
         }
@@ -94,7 +92,7 @@ private data class NeovimEditorRow(val id: String,val node: NeovimEditNode,val c
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.45f)).clickable {options=true}.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Menu appearance",style=SettingsType.row)
-                        Text(if(layout==NeovimShortcutLayout.CIRCULAR) "Circular · ${effect.label}" else "Grid",style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if(layout==NeovimShortcutLayout.CIRCULAR) "${layout.label} · ${effect.label}" else layout.label,style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     ChromeSymbol(ChromeIcon.RIGHT,Modifier.size(16.dp),MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -104,7 +102,7 @@ private data class NeovimEditorRow(val id: String,val node: NeovimEditNode,val c
                 if(current==null) TextButton(onClick={renameId=null;groupDialog=true}) {Text("Add group",style=SettingsType.detail)}
                 TextButton(onClick={sourceId=null;sourceChild=null;editing=true}) {ChromeSymbol(ChromeIcon.ADD,Modifier.size(15.dp),MaterialTheme.colorScheme.primary);Spacer(Modifier.width(4.dp));Text("Add shortcut",style=SettingsType.detail)}
             }
-            LazyColumn(state=list,modifier=Modifier.fillMaxWidth().weight(1f,fill=false).heightIn(min=120.dp,max=380.dp)
+            LazyColumn(state=list,modifier=Modifier.fillMaxWidth().weight(1f,fill=false).heightIn(min=120.dp,max=380.dp).settingsTopHaze(list)
                 .semantics {contentDescription="Neovim shortcut list"}.pointerInput(groupId) {
                     detectTabDrag(start={position->
                         val touched=list.layoutInfo.visibleItemsInfo.firstOrNull {position.y>=it.offset && position.y<it.offset+it.size}

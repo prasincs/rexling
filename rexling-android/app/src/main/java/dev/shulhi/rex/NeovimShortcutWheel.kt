@@ -26,7 +26,10 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.graphicsLayer
@@ -45,7 +48,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -140,12 +142,10 @@ internal fun neovimWheelAnchorRange(pane: Rect,window: Rect,diameter: Float,edge
 }
 
 @Composable internal fun NeovimRadialShortcutButton(items: List<NeovimShortcut>,target: String,enabled: Boolean,
-    onChoose: (NeovimShortcut,String)->Unit,modifier: Modifier,position: Offset,onPosition: (Offset)->Unit,bottomInset: Dp,effect: NeovimShortcutEffect,hapticsEnabled: Boolean,hazeState: HazeState?=null,onExpandedChange: (Boolean)->Unit={}) {
+    onChoose: (NeovimShortcut,String)->Unit,modifier: Modifier,position: Offset,onPosition: (Offset)->Unit,bottomInset: Dp,effect: NeovimShortcutEffect,hapticsEnabled: Boolean,hazeState: HazeState?=null,onExpandedChange: (Boolean)->Unit={},popupBackdrop: WindowLiquidBackdrop?=null) {
     val notifyBackdrop by rememberUpdatedState(onExpandedChange)
     val localHaze=remember {HazeState()}
     val haze=hazeState ?: localHaze
-    val host=LocalView.current
-    val invalidator=remember(host) {PopupFrostInvalidator(host)}
     val wheel=remember(target,items,effect) {NeovimWheelState(items)}
     DisposableEffect(wheel) {onDispose {wheel.close();notifyBackdrop(false)}}
     val transition=key(wheel) {updateTransition(wheel.open && enabled,label="Neovim wheel visibility")}
@@ -153,7 +153,6 @@ internal fun neovimWheelAnchorRange(pane: Rect,window: Rect,diameter: Float,edge
     val reveal=if(effect==NeovimShortcutEffect.NONE) remember {mutableStateOf(1f)} else animatedReveal
     val showing=enabled && (if(effect==NeovimShortcutEffect.NONE) wheel.open else transition.currentState || transition.targetState || transition.isRunning)
     LaunchedEffect(showing) {notifyBackdrop(showing)}
-    DisposableEffect(invalidator,showing) {if(showing) invalidator.start();onDispose {invalidator.stop()}}
     // The non-focusable popup preserves a held gesture; consume Back as before.
     BackHandler(showing) {}
     val scope=rememberCoroutineScope()
@@ -242,14 +241,14 @@ internal fun neovimWheelAnchorRange(pane: Rect,window: Rect,diameter: Float,edge
                 }}
                 Popup(popupPositionProvider=provider,onDismissRequest={},
                     properties=PopupProperties(focusable=false,dismissOnClickOutside=false,dismissOnBackPress=false,clippingEnabled=false)) {
-                    NeovimShortcutWheel(wheel,width,effect,reveal,tick,haze,invalidator) {item->latestChoose(item,target)}
+                    NeovimShortcutWheel(wheel,width,effect,reveal,tick,haze,capturePopupLiquidBackdrop(popupBackdrop)) {item->latestChoose(item,target)}
                 }
             }
         }
     }
 }
 
-@Composable private fun NeovimShortcutWheel(wheel: NeovimWheelState,width: Dp,effect: NeovimShortcutEffect,reveal: State<Float>,onTick: ()->Unit,haze: HazeState,invalidator: PopupFrostInvalidator,onChoose: (NeovimShortcut)->Unit) {
+@Composable private fun NeovimShortcutWheel(wheel: NeovimWheelState,width: Dp,effect: NeovimShortcutEffect,reveal: State<Float>,onTick: ()->Unit,haze: HazeState,backdrop: WindowLiquidBackdrop?,onChoose: (NeovimShortcut)->Unit) {
     val choose by rememberUpdatedState(onChoose)
     val config=LocalViewConfiguration.current
     val pageThreshold=with(LocalDensity.current) {28.dp.toPx()}
@@ -259,6 +258,12 @@ internal fun neovimWheelAnchorRange(pane: Rect,window: Rect,diameter: Float,edge
     val accent=MaterialTheme.colorScheme.primary
     val visible=wheel.visible
     val centerSize=width*.42f
+    val tint=Color(0xff171a20)
+    val wheelGlass=if(backdrop!=null) Modifier.paneControlGlass(haze,backdrop,CircleShape,
+        tint=tint,readable=true,standaloneShadow=false,frostLevel=100) else Modifier
+    val hubGlass=if(backdrop!=null) wheelGlass
+        else Modifier.paneFrost(haze,CircleShape,darkSurface=true,edge=false,darkOutline=false)
+    val maskPaint=remember {Paint().apply {blendMode=BlendMode.DstIn}}
     Box(Modifier.size(width).onGloballyPositioned {wheel.bounds=Rect(it.localToScreen(Offset.Zero),Size(it.size.width.toFloat(),it.size.height.toFloat()))}
         .semantics {contentDescription="Neovim shortcut menu";stateDescription=if(!wheel.open) "Closing" else if(wheel.group.isEmpty()) "Shortcuts" else "Group ${wheel.group}"}) {
         Box(Modifier.fillMaxSize().systemGestureExclusion().semantics {
@@ -298,12 +303,28 @@ internal fun neovimWheelAnchorRange(pane: Rect,window: Rect,diameter: Float,edge
                 } finally {wheel.highlighted=-1}
             }
         }) {
-            repeat(wheel.slots) {index->
+            if(backdrop!=null) {
+                // Render the glass once, then reveal it through the animated sector paths.
+                Box(Modifier.fillMaxSize().graphicsLayer {compositingStrategy=CompositingStrategy.Offscreen}
+                    .drawWithContent {
+                        drawContent()
+                        val canvas=drawContext.canvas
+                        canvas.saveLayer(Rect(Offset.Zero,size),maskPaint)
+                        repeat(wheel.slots) {index->
+                            val progress=neovimWheelEffectProgress(effect,reveal.value,index,wheel.slots)
+                            if(progress>0f) {
+                                val outline=WheelFrostSector(index,wheel.slots,effect,progress).createOutline(size,layoutDirection,this)
+                                drawPath(outline.path,Color.Black.copy(alpha=(progress*3f).coerceIn(0f,1f)))
+                            }
+                        }
+                        canvas.restore()
+                    }.then(wheelGlass))
+            } else repeat(wheel.slots) {index->
                 val progress=neovimWheelEffectProgress(effect,reveal.value,index,wheel.slots)
                 if(progress>0f) {
                     val shape=remember(index,wheel.slots,effect,progress) {WheelFrostSector(index,wheel.slots,effect,progress)}
                     Box(Modifier.fillMaxSize().graphicsLayer {alpha=(progress*3f).coerceIn(0f,1f)}
-                        .paneFrost(haze,shape,darkSurface=true,edge=false,invalidator=invalidator))
+                        .paneFrost(haze,shape,darkSurface=true,edge=false,darkOutline=false))
                 }
             }
             Canvas(Modifier.fillMaxSize()) {
@@ -368,12 +389,12 @@ internal fun neovimWheelAnchorRange(pane: Rect,window: Rect,diameter: Float,edge
                         translationY=rotated.y+offset.y-label.y
                         scaleX=zoom;scaleY=zoom
                         alpha=((progress-.1f)/.9f).coerceIn(0f,1f)
-                    },fontFamily=MonoUi,fontSize=10.sp,lineHeight=12.sp,letterSpacing=0.sp,fontWeight=FontWeight.Medium,
+                    },fontFamily=MonoUi,style=SettingsType.detail,
                         maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center,color=Color.White)
                 }
             }
             Box(Modifier.align(Alignment.Center).size(centerSize).graphicsLayer {alpha=(reveal.value*6f).coerceIn(0f,1f)}
-                .paneFrost(haze,CircleShape,darkSurface=true,edge=false,invalidator=invalidator))
+                .then(hubGlass))
             Canvas(Modifier.fillMaxSize()) {
                 val hubRadius=size.minDimension*.21f
                 val hubOpacity=(reveal.value*6f).coerceIn(0f,1f)
@@ -387,11 +408,11 @@ internal fun neovimWheelAnchorRange(pane: Rect,window: Rect,diameter: Float,edge
                 onClick {if(wheel.open) wheel.center() else wheel.show();true}
             },horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                 val selected=visible.getOrNull(wheel.highlighted)
-                if(selected!=null) Text(selected.label,Modifier.clearAndSetSemantics {},fontSize=10.sp,lineHeight=12.sp,maxLines=3,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center,color=Color.White)
+                if(selected!=null) Text(selected.label,Modifier.clearAndSetSemantics {},style=SettingsType.detail,maxLines=3,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center,color=Color.White)
                 else if(wheel.group.isEmpty()) ChromeSymbol(ChromeIcon.CLOSE,Modifier.size(18.dp),Color.White.copy(alpha=.8f))
-                else {ChromeSymbol(ChromeIcon.LEFT,Modifier.size(18.dp),Color.White);Text(wheel.group,fontSize=9.sp,maxLines=1,overflow=TextOverflow.Ellipsis,color=Color.White)}
+                else {ChromeSymbol(ChromeIcon.LEFT,Modifier.size(18.dp),Color.White);Text(wheel.group,style=SettingsType.detail,maxLines=1,overflow=TextOverflow.Ellipsis,color=Color.White)}
                 if(wheel.pages>1) {
-                    Text("${wheel.page+1}/${wheel.pages}",fontFamily=MonoUi,fontSize=9.sp,lineHeight=11.sp,color=Color.White.copy(alpha=.75f))
+                    Text("${wheel.page+1}/${wheel.pages}",fontFamily=MonoUi,style=SettingsType.detail,color=Color.White)
                     Canvas(Modifier.width(30.dp).height(4.dp)) {
                         val count=wheel.pages.coerceAtMost(7)
                         repeat(count) {index->drawCircle(if(index==wheel.page%count) accent else Color.White.copy(alpha=.3f),radius=1.dp.toPx(),center=Offset(size.width*(index+.5f)/count,size.height/2))}
@@ -403,7 +424,7 @@ internal fun neovimWheelAnchorRange(pane: Rect,window: Rect,diameter: Float,edge
 }
 
 private class WheelFrostSector(val index: Int,val slots: Int,val effect: NeovimShortcutEffect,val progress: Float): Shape {
-    override fun createOutline(size: Size,layoutDirection: LayoutDirection,density: Density): Outline {
+    override fun createOutline(size: Size,layoutDirection: LayoutDirection,density: Density): Outline.Generic {
         val center=Offset(size.width/2,size.height/2)
         val outer=size.minDimension/2-with(density) {1.dp.toPx()};val inner=size.minDimension*.23f
         val step=360f/slots;val start=-90f-step/2+index*step

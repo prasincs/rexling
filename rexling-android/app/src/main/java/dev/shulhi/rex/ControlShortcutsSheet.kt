@@ -8,11 +8,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -71,7 +69,7 @@ import kotlinx.coroutines.delay
                 Text("Tap to edit · hold and drag to reorder",Modifier.weight(1f),style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick={editing=draft.size}) {ChromeSymbol(ChromeIcon.ADD,Modifier.size(16.dp),MaterialTheme.colorScheme.primary);Spacer(Modifier.width(4.dp));Text("Add shortcut",style=SettingsType.detail)}
             }
-            LazyColumn(state=list,modifier=Modifier.fillMaxWidth().weight(1f,fill=false).heightIn(min=100.dp,max=420.dp)
+            LazyColumn(state=list,modifier=Modifier.fillMaxWidth().weight(1f,fill=false).heightIn(min=100.dp,max=420.dp).settingsTopHaze(list)
                 .semantics {contentDescription="Ctrl shortcut list"}
                 .pointerInput(Unit) {detectTabDrag(start={drag.start(latest.map {it.label},list,it.y)},move={drag.move(it.y,slop,list)},end={
                     if(drag.changed()) update(drag.order.mapNotNull {label->latest.firstOrNull {it.label==label}})
@@ -131,8 +129,8 @@ import kotlinx.coroutines.delay
         val encoded=ControlKeyRecorder.encode(next)
         runCatching {ControlShortcutConfig.decode(encoded)}.onSuccess {sequence=encoded;nextControl=false;error=null}.onFailure {error=it.message}
     }
-    SettingsDrawer(if(item==null) "Add Ctrl shortcut" else "Edit Ctrl shortcut","Cancel Ctrl shortcut recording",{keyboard?.hide();onCancel()},hazeState,fixed=true) {
-        Column(Modifier.fillMaxWidth().heightIn(max=600.dp).verticalScroll(rememberScrollState()).padding(horizontal=16.dp).padding(top=8.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+    SettingsDrawer(if(item==null) "Add Ctrl shortcut" else "Edit Ctrl shortcut","Cancel Ctrl shortcut recording",{keyboard?.hide();onCancel()},hazeState,fixed=true,scrollUnderHeader=true) {
+        Column(Modifier.fillMaxWidth().heightIn(max=600.dp).settingsVerticalScroll().padding(horizontal=16.dp).padding(top=8.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Text("Ctrl is included for the first key. Each following key is added to the sequence.",style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
             if(keys.isEmpty()) Text("No keys recorded",style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant) else ControlKeyChips(keys)
             OutlinedTextField("",onValueChange={text->text.forEach {record(ControlKeyRecorder.token(it),shift=it.isUpperCase())}},modifier=Modifier.fillMaxWidth().focusRequester(focus)

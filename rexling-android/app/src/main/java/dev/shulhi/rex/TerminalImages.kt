@@ -9,30 +9,31 @@ import java.nio.ByteBuffer
 
 /** Prepare a bitmap on the packet decoder's dispatcher, before the frame reaches the view. */
 internal fun prepareTerminalBitmap(width: Int,height: Int,data: ByteBuffer): Bitmap {
-    val rgba=data.array()
-    val start=data.arrayOffset()+data.position()
-    val end=start+width*height*4
-    var alpha=start+3
-    while(alpha<end && rgba[alpha]==(-1).toByte()) alpha+=4
-    return if(alpha>=end) {
-        // Opaque RGBA bytes already match the native pixel layout of a tightly packed Android bitmap.
-        Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888).also {
-            if(it.rowBytes==width*4) {
-                it.copyPixelsFromBuffer(ByteBuffer.wrap(rgba,start,end-start))
+    val start = data.position()
+    val end = start + width * height * 4
+    var alpha = start + 3
+    while (alpha < end && data.get(alpha) == (-1).toByte()) alpha += 4
+    return if (alpha >= end) {
+        // Opaque RGBA matches the pixel layout of a tightly packed Android bitmap.
+        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+            if (it.rowBytes == width * 4) {
+                val pixels = data.duplicate()
+                pixels.limit(end)
+                it.copyPixelsFromBuffer(pixels)
                 it.setHasAlpha(false)
             } else {
-                it.setPixels(argbPixels(rgba,start,width*height),0,width,0,0,width,height)
+                it.setPixels(argbPixels(data, start, width * height), 0, width, 0, 0, width, height)
             }
         }
     } else {
-        Bitmap.createBitmap(argbPixels(rgba,start,width*height),width,height,Bitmap.Config.ARGB_8888)
+        Bitmap.createBitmap(argbPixels(data, start, width * height), width, height, Bitmap.Config.ARGB_8888)
     }
 }
 
-private fun argbPixels(rgba: ByteArray,start: Int,count: Int): IntArray = IntArray(count) {index->
-    val pixel=start+index*4
-    ((rgba[pixel+3].toInt() and 255) shl 24) or ((rgba[pixel].toInt() and 255) shl 16) or
-        ((rgba[pixel+1].toInt() and 255) shl 8) or (rgba[pixel+2].toInt() and 255)
+private fun argbPixels(rgba: ByteBuffer, start: Int, count: Int): IntArray = IntArray(count) { index ->
+    val pixel = start + index * 4
+    ((rgba.get(pixel + 3).toInt() and 255) shl 24) or ((rgba.get(pixel).toInt() and 255) shl 16) or
+        ((rgba.get(pixel + 1).toInt() and 255) shl 8) or (rgba.get(pixel + 2).toInt() and 255)
 }
 
 internal class TerminalImages {

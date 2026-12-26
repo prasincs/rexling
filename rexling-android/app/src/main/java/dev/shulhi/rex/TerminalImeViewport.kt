@@ -2,6 +2,7 @@ package dev.shulhi.rex
 
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -14,7 +15,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
-internal data class TerminalKeyboardFocus(val top: Float,val cursorBottom: Float,val contentBottom: Float)
+internal data class TerminalKeyboardFocus(val top: Float,val cursorBottom: Float,val contentBottom: Float,val fullScreen: Boolean=false)
 
 /** Keep the viewport anchored while the cursor is hidden during a repaint or scrollback. */
 internal class TerminalImePanState {
@@ -24,9 +25,23 @@ internal class TerminalImePanState {
     private var previousOcclusion=-1
     private var offset=0
     private var manualOffset by mutableStateOf<Float?>(null)
+    // An alternate-screen app can put a status line below the area that follows its cursor.
+    private val dragBottom: Float get()=if(lastFocus?.fullScreen==true) previousCoverage.coerceAtLeast(0).toFloat() else offset.toFloat()
+    private fun currentOffset(top: Float)=manualOffset?.coerceIn(top,dragBottom) ?: offset.toFloat()
+    internal val headerBottomPx: Int get() {
+        val occlusion=previousOcclusion.coerceAtLeast(0)
+        val current=currentOffset(-occlusion.toFloat()).roundToInt()
+        return (current+occlusion).coerceAtLeast(0)
+    }
+    internal fun canDragFromHeaderEdge(y: Float,edgeHeight: Float): Boolean {
+        val edge=headerBottomPx.toFloat()
+        if(previousCoverage<=0 || (edge==0f && manualOffset==null)) return false
+        return y>=edge && y<edge+edgeHeight
+    }
 
     fun position(focus: TerminalKeyboardFocus?,visibleHeight: Int,covered: Int,topOcclusion: Int=0): Int {
         if(focus!=null) lastFocus=focus
+        val contentFits=focus!=null && focus.contentBottom<=visibleHeight-topOcclusion
         if(visibleHeight!=previousHeight || covered!=previousCoverage || topOcclusion!=previousOcclusion) {
             previousHeight=visibleHeight
             previousCoverage=covered
@@ -36,23 +51,23 @@ internal class TerminalImePanState {
             // Keep short output below the header. For longer output, only move when the cursor
             // leaves the visible viewport, because status lines can change the content heuristic.
             offset=when {
-                topOcclusion>0 && focus.contentBottom<=visibleHeight-topOcclusion->-topOcclusion
+                contentFits->-topOcclusion
                 focus.top<offset+topOcclusion->floor(focus.top).toInt()-topOcclusion
                 focus.cursorBottom>offset+visibleHeight->ceil(focus.cursorBottom-visibleHeight).toInt()
                 else->offset
             }.coerceIn(-topOcclusion,covered)
         }
-        if(covered==0 && topOcclusion==0) followCursor()
-        return manualOffset?.coerceIn(-topOcclusion.toFloat(),offset.toFloat())?.roundToInt() ?: offset
+        if(contentFits || covered==0 && topOcclusion==0) followCursor()
+        return currentOffset(-topOcclusion.toFloat()).roundToInt()
     }
 
     /** Move only the visible part of the pane and return any drag left for terminal scrollback. */
     fun consumeDrag(pixels: Float): Float {
         val top=-previousOcclusion.coerceAtLeast(0).toFloat()
-        val end=offset.toFloat()
-        val before=manualOffset?.coerceIn(top,end) ?: end
+        val end=dragBottom
+        val before=currentOffset(top)
         val after=(before+pixels).coerceIn(top,end)
-        if(after!=before) manualOffset=after.takeIf {it<end}
+        if(after!=before) manualOffset=after.takeUnless {it==offset.toFloat()}
         return pixels-(after-before)
     }
 
@@ -74,9 +89,22 @@ private fun androidx.compose.ui.unit.Density.keyboardCover(ime: WindowInsets,nav
 @Composable
 internal fun Modifier.terminalImeViewport(ime: WindowInsets,navigation: WindowInsets,keyboardChrome: ()->Int={0},
     extendsUnderNavigation: Boolean=false,headerHeightSaved: ()->Int={0},headerOverlap: ()->Int={0},
-    pan: TerminalImePanState=remember {TerminalImePanState()},focus: ()->TerminalKeyboardFocus?): Modifier {
-    return stableTerminalViewport(coverage={keyboardCoverage(ime,navigation,keyboardChrome,extendsUnderNavigation,headerHeightSaved)},
+    pan: TerminalImePanState=remember {TerminalImePanState()},fitToKeyboard: Boolean=false,focus: ()->TerminalKeyboardFocus?): Modifier {
+    return stableTerminalViewport(coverage={
+        if(fitToKeyboard) 0 else keyboardCoverage(ime,navigation,keyboardChrome,extendsUnderNavigation,headerHeightSaved)
+    },
         topOcclusion={headerOverlap()},pan=pan,focus=focus)
+}
+
+/** Keep the full grid during the inset animation, then let the terminal claim the visible grid. */
+@Composable internal fun keyboardViewportFits(ime: WindowInsets,target: WindowInsets): Boolean {
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    return remember(ime,target,density) {
+        derivedStateOf {
+            val bottom=ime.getBottom(density)
+            bottom>0 && bottom==target.getBottom(density)
+        }
+    }.value
 }
 
 internal fun androidx.compose.ui.unit.Density.keyboardCoverage(
@@ -134,7 +162,8 @@ internal fun Modifier.keyboardRevealed(ime: WindowInsets,navigation: WindowInset
 
 @Composable
 internal fun KeyboardCollapsingHeader(ime: WindowInsets,navigation: WindowInsets,onHeightSaved: (Int)->Unit,
-    onOverlap: ((Int)->Unit)?=null,full: (@Composable ()->Unit)?,compact: @Composable ()->Unit) {
+    onOverlap: ((Int)->Unit)?=null,full: (@Composable ()->Unit)?,compact: @Composable ()->Unit,
+    statusBarInsets: WindowInsets?=null) {
     Layout(contents=if(full==null) listOf(compact) else listOf(full,compact),modifier=Modifier.clipToBounds()) {children,constraints->
         val compactHeader=children.last().single().measure(constraints)
         val fullHeader=if(full==null) compactHeader else children.first().single().measure(constraints)
@@ -145,7 +174,8 @@ internal fun KeyboardCollapsingHeader(ime: WindowInsets,navigation: WindowInsets
         val height=fullHeader.height-saved
         // Reclaim one pixel of workspace per pixel of keyboard coverage. Once the header has
         // shrunk, spend the remaining coverage on extending the terminal behind its glass.
-        val overlap=if(onOverlap!=null) (keyboard-saved).coerceIn(0,height) else 0
+        val statusBarHeight=statusBarInsets?.getTop(this) ?: 0
+        val overlap=if(onOverlap!=null) (keyboard-saved).coerceIn(0,height+statusBarHeight) else 0
         onOverlap?.invoke(overlap)
         onHeightSaved(saved+overlap)
         layout(fullHeader.width,height) {visible.placeRelative(0,(height-visible.height)/2)}

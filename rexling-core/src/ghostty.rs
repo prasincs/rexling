@@ -7,6 +7,7 @@ use std::{
     marker::PhantomData,
     ptr::{self, NonNull},
     rc::Rc,
+    sync::Arc,
 };
 
 type ApcFn = unsafe extern "C" fn(*mut c_void, u8, *const u8, usize);
@@ -32,8 +33,6 @@ struct RawFrame {
     cursor_blinking: u8,
     cursor_has_position: u8,
 }
-const ROW_ABOVE: u16 = 0xFF00;
-const ROW_BELOW: u16 = 0xFE00;
 unsafe extern "C" {
     fn rp_new(cols: u16, rows: u16, out: *mut *mut c_void) -> i32;
     fn rp_decode(bytes: *const u8, len: usize, out: *mut *mut c_void, offset: *mut usize) -> i32;
@@ -59,31 +58,17 @@ unsafe extern "C" {
     fn rp_scroll_prompts(term: *mut c_void,prompts: i32);
     fn rp_input_flags(term: *mut c_void, flags: *mut u8) -> i32;
     fn rp_render_hold_state(term: *mut c_void,held: *mut u8,generation: *mut u64) -> i32;
-    fn rp_wheel(term: *mut c_void, down: i32, col: i32, row: i32, cw: u32, ch: u32, out: *mut u8, capacity: usize, len: *mut usize) -> i32;
+    fn rp_wheel(term: *mut c_void, down: i32, shift: i32, col: i32, row: i32, cw: u32, ch: u32, out: *mut u8, capacity: usize, len: *mut usize) -> i32;
     fn rp_click(term: *mut c_void, col: i32, row: i32, cw: u32, ch: u32, out: *mut u8, capacity: usize, len: *mut usize) -> i32;
     fn rp_frame(
         term: *mut c_void,
         frame: *mut RawFrame,
+        begin: unsafe extern "C" fn(*mut c_void, *const RawFrame, i32, i32) -> u8,
+        row: unsafe extern "C" fn(*mut c_void, i32) -> *mut c_void,
+        plain: unsafe extern "C" fn(*mut c_void, u16, *const u8, usize, *const RawFrame, u32),
         callback: CellFn,
         userdata: *mut c_void,
     ) -> i32;
-}
-/// Move overscan cells (tagged by the shim) out of the grid into their own rows.
-fn split_overscan(cells: &mut Vec<Cell>, above: u16, below: u16) -> (Vec<Vec<Cell>>, Vec<Vec<Cell>>) {
-    let mut over: Vec<Vec<Cell>> = (0..above).map(|_| Vec::new()).collect();
-    let mut under: Vec<Vec<Cell>> = (0..below).map(|_| Vec::new()).collect();
-    cells.retain(|cell| {
-        let (tag, k) = (cell.y & 0xFF00, cell.y & 0x00FF);
-        let row = match tag {
-            ROW_ABOVE if k >= 1 && k <= above => over.get_mut((above - k) as usize),
-            ROW_BELOW if k < below => under.get_mut(k as usize),
-            ROW_ABOVE | ROW_BELOW => None,
-            _ => return true,
-        };
-        if let Some(row) = row {row.push(Cell { y: 0, ..cell.clone() });}
-        false
-    });
-    (over, under)
 }
 pub(crate) fn check(code: i32, action: &str) -> Result<()> {
     ensure!(code == 0, "libghostty {action} failed (result {code})");
@@ -112,7 +97,7 @@ pub struct Frame {
     pub cursor_blinking: bool,
     pub foreground: [u8; 3],
     pub background: [u8; 3],
-    pub cells: Vec<Cell>,
+    pub cell_rows: Vec<Arc<[Cell]>>,
     pub scroll_total: u64,
     pub scroll_offset: u64,
     pub scroll_visible: u64,
@@ -121,17 +106,20 @@ pub struct Frame {
     pub image_cell_width:u32,pub image_cell_height:u32,pub images:Vec<crate::graphics::Placement>,
     /// Scrollback rows just above the viewport, top to bottom (nearest last),
     /// for smooth sub-line scrolling. Cells keep `y` 0 within their row.
-    pub above: Vec<Vec<Cell>>,
+    pub above: Vec<Arc<[Cell]>>,
     /// Rows just below the viewport while scrolled back, top to bottom.
-    pub below: Vec<Vec<Cell>>,
+    pub below: Vec<Arc<[Cell]>>,
 }
 impl Frame {
+    pub fn cells(&self) -> impl Iterator<Item = &Cell> {
+        self.cell_rows.iter().flat_map(|row| row.iter())
+    }
+
     pub fn text(&self) -> String {
-        (0..self.rows)
-            .map(|y| {
-                self.cells
-                    .iter()
-                    .filter(|c| c.y == y && c.width > 0)
+        self.cell_rows.iter()
+            .map(|row| {
+                row.iter()
+                    .filter(|c| c.width > 0)
                     .map(|c| if c.text.is_empty() { " " } else { &c.text })
                     .collect::<String>()
                     .trim_end()
@@ -146,7 +134,7 @@ impl Frame {
     pub fn ansi(&self, local_cols: u16, local_rows: u16) -> Vec<u8> {
         use std::fmt::Write;
         let mut s = String::from("\x1b[?25l\x1b[0m\x1b[2J\x1b[H");
-        for c in &self.cells {
+        for c in self.cells() {
             if c.x >= local_cols || c.y >= local_rows || c.width == 0 {
                 continue;
             }
@@ -189,12 +177,113 @@ impl Frame {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RowLayout {
+    columns: u16,
+    rows: u16,
+    above: u16,
+    below: u16,
+    offset: u64,
+    foreground: [u8; 3],
+    background: [u8; 3],
+    input_range: (i32, i32),
+}
+
+#[derive(Default)]
+struct RowCache {
+    layout: Option<RowLayout>,
+    visible: Vec<Arc<[Cell]>>,
+    above: Vec<Arc<[Cell]>>,
+    below: Vec<Arc<[Cell]>>,
+}
+
+#[derive(Default)]
+struct RowCapture {
+    layout: Option<RowLayout>,
+    previous: Option<RowLayout>,
+    changed: Vec<(i32, Vec<Cell>)>,
+}
+
+impl RowCapture {
+    unsafe extern "C" fn begin(
+        userdata: *mut c_void, raw: *const RawFrame, input_start: i32, input_end: i32,
+    ) -> u8 {
+        let capture = unsafe { &mut *userdata.cast::<Self>() };
+        let raw = unsafe { &*raw };
+        let layout = RowLayout {
+            columns: raw.columns,
+            rows: raw.rows,
+            above: raw.overscan_above,
+            below: raw.overscan_below,
+            offset: raw.scroll_offset,
+            foreground: raw.foreground,
+            background: raw.background,
+            input_range: (input_start, input_end),
+        };
+        capture.layout = Some(layout);
+        // Ghostty tracks content and palette updates. Our viewport and input
+        // range also affect row data, so changes there require a full capture.
+        u8::from(capture.previous == Some(layout))
+    }
+
+    unsafe extern "C" fn row(userdata: *mut c_void, y: i32) -> *mut c_void {
+        let capture = unsafe { &mut *userdata.cast::<Self>() };
+        let columns = capture.layout.map_or(0, |layout| usize::from(layout.columns));
+        capture.changed.push((y, Vec::with_capacity(columns)));
+        (&mut capture.changed.last_mut().unwrap().1 as *mut Vec<Cell>).cast()
+    }
+
+    unsafe extern "C" fn plain(
+        userdata: *mut c_void, y: u16, bytes: *const u8, len: usize, raw: *const RawFrame,
+        attributes: u32,
+    ) {
+        let row = unsafe { &mut *userdata.cast::<Vec<Cell>>() };
+        let raw = unsafe { &*raw };
+        let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+        row.extend(bytes.iter().enumerate().map(|(x, &byte)| Cell {
+            x: x as u16,
+            y,
+            text: if byte == 0 { String::new() } else { char::from(byte).into() },
+            foreground: raw.foreground,
+            background: raw.background,
+            attributes,
+            width: 1,
+            hyperlink: None,
+        }));
+    }
+}
+
+impl RowCache {
+    fn apply(&mut self, capture: RowCapture) {
+        let layout = capture.layout.expect("render state supplied its row layout");
+        if self.layout != Some(layout) {
+            let empty: Arc<[Cell]> = Arc::from([]);
+            self.visible = vec![empty.clone(); usize::from(layout.rows)];
+            self.above = vec![empty.clone(); usize::from(layout.above)];
+            self.below = vec![empty; usize::from(layout.below)];
+            self.layout = Some(layout);
+        }
+        let rows = i32::from(layout.rows);
+        for (y, cells) in capture.changed {
+            let slot = if y < 0 {
+                &mut self.above[(y + i32::from(layout.above)) as usize]
+            } else if y >= rows {
+                &mut self.below[(y - rows) as usize]
+            } else {
+                &mut self.visible[y as usize]
+            };
+            *slot = cells.into();
+        }
+    }
+}
+
 pub struct Terminal {
     handle: NonNull<c_void>,
     _owner_thread: PhantomData<Rc<()>>,
     images:crate::graphics::Images,
     graphics_clock:std::time::Instant,
     render_hold:Option<(u64,u64)>,
+    row_cache: RowCache,
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
@@ -214,7 +303,7 @@ impl Terminal {
         check(unsafe { rp_new(columns, rows, &mut handle) }, "create")?;
         Ok(Self {
             handle: NonNull::new(handle).context("null terminal")?,
-            _owner_thread: PhantomData,images:Default::default(),graphics_clock:std::time::Instant::now(),render_hold:None,
+            _owner_thread: PhantomData,images:Default::default(),graphics_clock:std::time::Instant::now(),render_hold:None, row_cache: RowCache::default(),
         })
     }
     pub fn decode(bytes: &[u8]) -> Result<(Self, usize)> {
@@ -228,7 +317,7 @@ impl Terminal {
         Ok((
             Self {
                 handle: NonNull::new(handle).context("null decoded terminal")?,
-                _owner_thread: PhantomData,images:Default::default(),graphics_clock:std::time::Instant::now(),render_hold:None,
+                _owner_thread: PhantomData,images:Default::default(),graphics_clock:std::time::Instant::now(),render_hold:None, row_cache: RowCache::default(),
             },
             offset,
         ))
@@ -238,7 +327,7 @@ impl Terminal {
         let mut handle=ptr::null_mut();let mut consumed=0;
         check(unsafe {rp_decode_ready(bytes.as_ptr(),bytes.len(),&mut handle,&mut consumed)},"decode snapshot READY")?;
         Ok((Self {handle:NonNull::new(handle).context("null decoded terminal")?,
-            _owner_thread:PhantomData,images:Default::default(),graphics_clock:std::time::Instant::now(),render_hold:None},consumed))
+            _owner_thread:PhantomData,images:Default::default(),graphics_clock:std::time::Instant::now(),render_hold:None, row_cache: RowCache::default()},consumed))
     }
     fn decode_next(&mut self,bytes:&[u8])->Result<(usize,bool)> {
         let mut consumed=0;let mut finished=0;
@@ -320,9 +409,9 @@ impl Terminal {
     pub fn input_flags(&mut self) -> Result<u8> {
         let mut flags=0;check(unsafe {rp_input_flags(self.handle.as_ptr(),&mut flags)},"input modes")?;Ok(flags)
     }
-    pub fn wheel(&mut self,down: bool,col: i32,row: i32,cw: u32,ch: u32) -> Result<Vec<u8>> {
+    pub fn wheel(&mut self,down: bool,shift: bool,col: i32,row: i32,cw: u32,ch: u32) -> Result<Vec<u8>> {
         let mut bytes=[0u8;64];let mut len=0;
-        check(unsafe {rp_wheel(self.handle.as_ptr(),i32::from(down),col,row,cw,ch,bytes.as_mut_ptr(),bytes.len(),&mut len)},"wheel encoding")?;
+        check(unsafe {rp_wheel(self.handle.as_ptr(),i32::from(down),i32::from(shift),col,row,cw,ch,bytes.as_mut_ptr(),bytes.len(),&mut len)},"wheel encoding")?;
         ensure!(len<=bytes.len(),"mouse encoder exceeded buffer");Ok(bytes[..len].to_vec())
     }
     /// Encode a whole tap atomically using the application's negotiated mouse mode.
@@ -411,19 +500,18 @@ impl Terminal {
             }
         }
         let mut raw = RawFrame::default();
-        let mut cells = Vec::<Cell>::new();
-        check(
-            unsafe {
-                rp_frame(
-                    self.handle.as_ptr(),
-                    &mut raw,
-                    cell,
-                    (&mut cells as *mut Vec<Cell>).cast(),
-                )
-            },
-            "render state",
-        )?;
-        let (above, below) = split_overscan(&mut cells, raw.overscan_above, raw.overscan_below);
+        let mut capture = RowCapture { previous: self.row_cache.layout, ..RowCapture::default() };
+        let result = unsafe {
+            rp_frame(
+                self.handle.as_ptr(), &mut raw, RowCapture::begin, RowCapture::row, RowCapture::plain, cell,
+                (&mut capture as *mut RowCapture).cast(),
+            )
+        };
+        if result != 0 {
+            self.row_cache = RowCache::default();
+            check(result, "render state")?;
+        }
+        self.row_cache.apply(capture);
         let (image_cell_width,image_cell_height,images)=self.images.frame(self.handle.as_ptr(),raw.rows)?;
         let next_image_delay_ms=next_image_delay_ms.filter(|_|!images.is_empty());
         Ok(Frame {
@@ -439,7 +527,10 @@ impl Terminal {
             scroll_offset: raw.scroll_offset,
             scroll_visible: raw.scroll_visible,
             input_flags: raw.input_flags,
-            cells,image_cell_width,image_cell_height,images,next_image_delay_ms,above,below,
+            cell_rows: self.row_cache.visible.clone(),
+            above: self.row_cache.above.clone(),
+            below: self.row_cache.below.clone(),
+            image_cell_width,image_cell_height,images,next_image_delay_ms,
         })
     }
     fn theme(&mut self, event: &Value) -> Result<()> {
@@ -595,6 +686,37 @@ mod tests {
         records
     }
     #[test]
+    fn dirty_capture_reuses_unchanged_rows_and_matches_full_capture() {
+        let mut terminal = Terminal::new(12, 4).unwrap();
+        terminal.write(b"one\r\ntwo\r\nthree").unwrap();
+        let before = terminal.frame().unwrap();
+        terminal.write(b"\x1b[2;1HT").unwrap();
+        let after = terminal.frame().unwrap();
+
+        assert!(Arc::ptr_eq(&before.cell_rows[0], &after.cell_rows[0]));
+        assert!(!Arc::ptr_eq(&before.cell_rows[1], &after.cell_rows[1]));
+        assert_eq!(before.cell_rows[1][0].text, "t");
+        assert_eq!(after.cell_rows[1][0].text, "T");
+
+        for input in [
+            &b"\x1b[2;1H\x1b]8;;https://example.com\x07T\x1b]8;;\x07"[..],
+            b"\x1b]10;#fedcba\x07",
+            b"\x1b]4;1;#123456\x07\x1b[31mred\x1b[0m",
+            b"\x1b[4;1H\r\nnew line",
+            b"\x1b[?1049hfull screen",
+            b"\x1b[?1049l",
+        ] {
+            terminal.write(input).unwrap();
+            let incremental = terminal.frame().unwrap();
+            terminal.row_cache = RowCache::default();
+            let full = terminal.frame().unwrap();
+            assert_eq!(incremental.cell_rows, full.cell_rows);
+            assert_eq!(incremental.above, full.above);
+            assert_eq!(incremental.below, full.below);
+        }
+    }
+
+    #[test]
     fn renders_ready_prefix_before_history_and_restores_fragmented_history_without_jumping() {
         let mut original=Terminal::new(32,6).unwrap();
         for n in 0..1600 {original.write(format!("history row {n:04}\r\n").as_bytes()).unwrap();}
@@ -711,7 +833,7 @@ mod tests {
         assert_eq!(replica.clipboard_write.take().as_deref(),Some("ok"));
     }
     fn input_rows(frame: &Frame) -> Vec<u16> {
-        let mut rows=frame.cells.iter().filter(|c|c.attributes & (1<<30)!=0).map(|c|c.y).collect::<Vec<_>>();
+        let mut rows=frame.cells().filter(|c|c.attributes & (1<<30)!=0).map(|c|c.y).collect::<Vec<_>>();
         rows.sort();rows.dedup();rows
     }
     #[test] fn semantic_input_tracks_command_lifecycle_and_only_current_prompt() {
@@ -812,16 +934,16 @@ mod tests {
         // At the bottom: history above, nothing below; cells stay in the grid.
         assert_eq!(bottom.below.len(), 0);
         assert!(!bottom.above.is_empty() && bottom.above.len() <= 16); // RP_OVERSCAN in native/ghostty_shim.c
-        let line = |row: &Vec<Cell>| row.iter().map(|c| c.text.as_str()).collect::<String>();
+        let line = |row: &[Cell]| row.iter().map(|c| c.text.as_str()).collect::<String>();
         assert_eq!(line(bottom.above.last().unwrap()).trim(), "L17", "nearest row above the visible L18, L19, END");
-        assert!(bottom.cells.iter().all(|c| c.y < 3));
-        assert!(bottom.above.iter().flatten().all(|c| c.y == 0));
+        assert!(bottom.cells().all(|c| c.y < 3));
+        assert!(bottom.above.iter().flat_map(|row| row.iter()).all(|c| c.y == 0));
         assert!(bottom.text().contains("END"));
         // Scrolled back: rows below the viewport too, still in order.
         terminal.scroll_viewport(-5);
         let back = terminal.frame().unwrap();
         assert!(!back.below.is_empty());
-        let first_visible: String = back.cells.iter().filter(|c| c.y == 0).map(|c| c.text.as_str()).collect();
+        let first_visible: String = back.cells().filter(|c| c.y == 0).map(|c| c.text.as_str()).collect();
         let nearest_above = line(back.above.last().unwrap());
         assert_eq!(nearest_above.trim()[1..].parse::<u32>().unwrap() + 1, first_visible.trim()[1..].parse::<u32>().unwrap());
     }
@@ -874,7 +996,7 @@ mod tests {
             terminal.text().unwrap()
         );
         let frame = replica.terminal().unwrap().frame().unwrap();
-        let g = frame.cells.iter().find(|c| c.text == "g").unwrap();
+        let g = frame.cells().find(|c| c.text == "g").unwrap();
         assert_eq!(g.foreground, [12, 200, 90]);
         assert_ne!(g.attributes & 1, 0);
         let live = "\x1b_rex1;1;{\"type\":\"resize\",\"cols\":1,\"rows\":1}\x1b\\\x1b_rex1;9876543210123456789;{\"type\":\"resize\",\"cols\":55,\"rows\":9}\x1b\\after 🦀";
@@ -891,8 +1013,7 @@ mod tests {
         assert_eq!(frame.background, [17, 34, 51]);
         assert_eq!(
             frame
-                .cells
-                .iter()
+                .cells()
                 .find(|c| c.text == "T")
                 .unwrap()
                 .foreground,
@@ -939,10 +1060,10 @@ mod tests {
             .write(b"A\x1b[31mB\x1b[38;2;12;34;56mC\x1b[0m\x1b[42m \x1b[0m\x1b[48;2;244;244;244mP")
             .unwrap();
         let frame = terminal.frame().unwrap();
-        let a = &frame.cells[0];
-        let b = &frame.cells[1];
-        let c = &frame.cells[2];
-        let bg = &frame.cells[3];
+        let a = &frame.cell_rows[0][0];
+        let b = &frame.cell_rows[0][1];
+        let c = &frame.cell_rows[0][2];
+        let bg = &frame.cell_rows[0][3];
         assert_ne!(a.attributes & 128, 0);
         assert_ne!(a.attributes & 256, 0);
         assert_ne!(b.attributes & 512, 0);
@@ -951,7 +1072,7 @@ mod tests {
         assert_eq!(c.foreground, [12, 34, 56]);
         assert_ne!(bg.attributes & 1024, 0);
         assert_eq!((bg.attributes >> 19) & 255, 2);
-        let prompt = &frame.cells[4];
+        let prompt = &frame.cell_rows[0][4];
         assert_ne!(prompt.attributes & 128, 0);
         assert_eq!(prompt.attributes & (256 | 1024), 0);
         assert_eq!(prompt.background, [244, 244, 244]);
@@ -995,8 +1116,10 @@ mod tests {
         let mut terminal=Terminal::new(80,24).unwrap();
         terminal.write(b"\x1b[?1049h\x1b[?1007l\x1b[?1000h\x1b[?1006h").unwrap();
         assert_eq!(terminal.input_flags().unwrap()&7,3);
-        assert_eq!(terminal.wheel(false,4,5,10,20).unwrap(),b"\x1b[<64;5;6M");
-        assert_eq!(terminal.wheel(true,4,5,10,20).unwrap(),b"\x1b[<65;5;6M");
+        assert_eq!(terminal.wheel(false,false,4,5,10,20).unwrap(),b"\x1b[<64;5;6M");
+        assert_eq!(terminal.wheel(true,false,4,5,10,20).unwrap(),b"\x1b[<65;5;6M");
+        assert_eq!(terminal.wheel(false,true,4,5,10,20).unwrap(),b"\x1b[<68;5;6M");
+        assert_eq!(terminal.wheel(true,true,4,5,10,20).unwrap(),b"\x1b[<69;5;6M");
         let snapshot=terminal.encode().unwrap();let (mut restored,_)=Terminal::decode(&snapshot).unwrap();
         assert_eq!(restored.frame().unwrap().input_flags&7,3);
         restored.write(b"\x1b[?1000l\x1b[?1007h").unwrap();assert_eq!(restored.input_flags().unwrap()&7,6);
@@ -1007,17 +1130,17 @@ mod tests {
         let mut terminal=Terminal::new(8,5).unwrap();
         terminal.write(b"\x1b]8;id=docs;https://example.com/one\x1b\\Open docs now\x1b]8;;\x1b\\!").unwrap();
         let first=terminal.frame().unwrap();
-        let linked: Vec<_>=first.cells.iter().filter(|c|c.hyperlink.is_some()).collect();
+        let linked: Vec<_>=first.cells().filter(|c|c.hyperlink.is_some()).collect();
         assert!(linked.len()>=12);assert!(linked.iter().any(|c|c.y>0));
         assert!(linked.iter().all(|c|c.hyperlink.as_deref()==Some("https://example.com/one")));
-        assert!(first.cells.iter().any(|c|c.text=="!" && c.hyperlink.is_none()));
+        assert!(first.cells().any(|c|c.text=="!" && c.hyperlink.is_none()));
         let snapshot=terminal.encode().unwrap();let (mut restored,_)=Terminal::decode(&snapshot).unwrap();
-        assert_eq!(first.cells,restored.frame().unwrap().cells);
+        assert_eq!(first.cell_rows,restored.frame().unwrap().cell_rows);
         restored.write(b"\x1b[H\x1b]8;;https://example.com/two\x07Open\x1b]8;;\x07").unwrap();
         let next=restored.frame().unwrap();
-        assert_eq!(next.cells[0].text,first.cells[0].text);
-        assert_eq!(next.cells[0].hyperlink.as_deref(),Some("https://example.com/two"));
-        assert_ne!(next.cells[0],first.cells[0]);
+        assert_eq!(next.cell_rows[0][0].text,first.cell_rows[0][0].text);
+        assert_eq!(next.cell_rows[0][0].hyperlink.as_deref(),Some("https://example.com/two"));
+        assert_ne!(next.cell_rows[0][0],first.cell_rows[0][0]);
     }
 
     #[test]
@@ -1025,13 +1148,13 @@ mod tests {
         let mut terminal=Terminal::new(10,5).unwrap();
         terminal.write(b"https://example.com/abc\r\nNEXT").unwrap();
         let frame=terminal.frame().unwrap();
-        let flags=|row:u16|frame.cells.iter().find(|c|c.x==0 && c.y==row).unwrap().attributes;
+        let flags=|row:u16|frame.cells().find(|c|c.x==0 && c.y==row).unwrap().attributes;
         assert_ne!(flags(0)&(1<<29),0);assert_ne!(flags(0)&(1<<27),0);
         assert_ne!(flags(1)&(1<<28),0);assert_ne!(flags(1)&(1<<27),0);
         assert_ne!(flags(2)&(1<<28),0);assert_eq!(flags(2)&(1<<27),0);
         assert_eq!(flags(3)&(1<<28),0);
         let (mut restored,_)=Terminal::decode(&terminal.encode().unwrap()).unwrap();
-        assert_eq!(frame.cells,restored.frame().unwrap().cells);
+        assert_eq!(frame.cell_rows,restored.frame().unwrap().cell_rows);
     }
 
 }

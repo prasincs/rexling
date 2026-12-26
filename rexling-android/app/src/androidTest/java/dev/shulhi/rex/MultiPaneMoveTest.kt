@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.res.Configuration
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -21,15 +22,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -38,6 +43,62 @@ import org.junit.Test
 class MultiPaneMoveTest {
     @get:Rule val ui=createComposeRule()
 
+    @Test fun takeoverNoticesStayInTheirPanesAndTargetTheTappedPane() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+        val scope = CoroutineScope(Dispatchers.Main)
+        val ownership = mutableStateOf(AppState.parse("""{"otherOwnedBlocks":["left","lower"]}""").otherOwnedBlocks)
+        val takes = mutableListOf<String>()
+        val placements = listOf(
+            PanePlacement("left", 0f, 0f, .5f, 1f),
+            PanePlacement("upper", .5f, 0f, .5f, .5f),
+            PanePlacement("lower", .5f, .5f, .5f, .5f),
+        )
+        lateinit var client: RexConnection
+        ui.runOnUiThread { client = RexConnection(app, scope, "") }
+        try {
+            ui.setContent {
+                MaterialTheme {
+                    Box(Modifier.width(380.dp).height(320.dp).testTag("Workspace")) {
+                        MultiPaneLayout(
+                            client, "session", "tab", placements, focused = "left", liveBlock = "left",
+                            controlled = false, programs = emptyMap(), waiting = emptySet(), fontSize = 11f,
+                            onFocus = { _, _ -> }, onView = {}, onImage = { _, _ -> false },
+                            onPaste = { false }, imeEnterSubmits = false, keyboardChrome = { 0 },
+                            extendsUnderNavigation = false, hazeState = remember { HazeState() },
+                            captureBackdrop = false, otherOwnedBlocks = ownership.value,
+                            onTakePane = { id, _ ->
+                                takes += id
+                                ownership.value = ownership.value - id
+                            },
+                        )
+                    }
+                }
+            }
+            ui.mainClock.advanceTimeBy(450)
+            val workspace = ui.onNodeWithTag("Workspace").fetchSemanticsNode().boundsInRoot
+            val left = ui.onNodeWithTag("Takeover notice left").assertIsDisplayed()
+            val lower = ui.onNodeWithTag("Takeover notice lower").assertIsDisplayed()
+            assertTrue(left.fetchSemanticsNode().boundsInRoot.right <= workspace.center.x)
+            assertTrue(lower.fetchSemanticsNode().boundsInRoot.left >= workspace.center.x)
+            assertTrue(lower.fetchSemanticsNode().boundsInRoot.top >= workspace.center.y)
+            ui.onNodeWithTag("Takeover notice upper").assertDoesNotExist()
+            val inLowerNotice = hasAnyAncestor(hasTestTag("Takeover notice lower"))
+            for (label in listOf("Sized elsewhere", "Take over")) {
+                val layouts = mutableListOf<TextLayoutResult>()
+                ui.onNode(hasText(label) and inLowerNotice)
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+                assertEquals(12.sp, layouts.single().layoutInput.style.fontSize)
+            }
+            lower.assertHeightIsEqualTo(30.dp)
+            ui.onNode(hasText("Take over") and inLowerNotice).performClick()
+            lower.assertDoesNotExist()
+            left.assertIsDisplayed()
+            ui.runOnIdle { assertEquals(listOf("lower"), takes) }
+        } finally {
+            ui.runOnIdle { client.close(); scope.cancel() }
+        }
+    }
+
     @Test fun paneAndSidebarGuttersAreNarrowWithWideDividerTargets() {
         val app=InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
         val scope=CoroutineScope(Dispatchers.Main)
@@ -45,6 +106,8 @@ class MultiPaneMoveTest {
         val acknowledgedRatio=mutableFloatStateOf(.5f)
         val singlePane=mutableStateOf(false)
         val focusedPane=mutableStateOf("")
+        val displayedTab=mutableStateOf("tab")
+        val tabReady=mutableStateOf(true)
         val placements=listOf(
             PanePlacement("left",0f,0f,.5f,1f),
             PanePlacement("upper",.5f,0f,.5f,.5f),
@@ -60,6 +123,7 @@ class MultiPaneMoveTest {
         try {
             ui.setContent {MaterialTheme {
                 val rail=side.value
+                val tabFade=rememberTerminalTabFade("session",displayedTab.value,PaneOutlineFadeMillis,LinearEasing) {tabReady.value}
                 val primary=MaterialTheme.colorScheme.primary
                 SideEffect {accent=primary}
                 val (serverPanes,serverSplits)=if(singlePane.value) listOf(placements.first()) to emptyList()
@@ -70,11 +134,11 @@ class MultiPaneMoveTest {
                 Row(Modifier.width(380.dp).height(360.dp)) {
                     if(rail==TabBarPosition.LEFT) sidebar()
                     Box(Modifier.weight(1f).fillMaxHeight().testTag("Tiled workspace")) {
-                        MultiPaneLayout(client,"session","tab",serverPanes,focused=focusedPane.value,liveBlock="",controlled=false,
+                        MultiPaneLayout(client,"session",displayedTab.value,serverPanes,focused=focusedPane.value,liveBlock="",controlled=false,
                             programs=emptyMap(),waiting=emptySet(),fontSize=11f,onFocus={_,_->},onView={},
                             onImage={_,_->false},onPaste={false},imeEnterSubmits=false,
                             keyboardChrome={0},extendsUnderNavigation=false,hazeState=remember {HazeState()},
-                            captureBackdrop=false,splits=serverSplits)
+                            captureBackdrop=false,splits=serverSplits,tabOutlineOpacity={tabFade.value})
                     }
                     if(rail==TabBarPosition.RIGHT) sidebar()
                 }
@@ -134,8 +198,27 @@ class MultiPaneMoveTest {
                 val y=with(ui.density) {2*2.dp.roundToPx()}+paneBorder/2
                 return pixels[pixels.width/4,y]
             }
+            val unfocused=paneOutline()
+            ui.mainClock.autoAdvance=false
             ui.runOnIdle {focusedPane.value="left"}
+            ui.mainClock.advanceTimeBy(48)
+            val fading=paneOutline()
+            assertNotEquals(unfocused,fading)
+            assertNotEquals(accent,fading)
+            ui.mainClock.advanceTimeBy(260)
             assertEquals(accent,paneOutline())
+
+            ui.runOnIdle {displayedTab.value="next-tab";tabReady.value=false}
+            ui.mainClock.advanceTimeBy(300)
+            assertEquals(unfocused,paneOutline())
+            ui.runOnIdle {tabReady.value=true}
+            ui.mainClock.advanceTimeBy(112)
+            val enteringTab=paneOutline()
+            assertNotEquals(unfocused,enteringTab)
+            assertNotEquals(accent,enteringTab)
+            ui.mainClock.advanceTimeBy(260)
+            assertEquals(accent,paneOutline())
+            ui.mainClock.autoAdvance=true
             ui.runOnIdle {singlePane.value=true}
             assertTrue(paneOutline()!=accent)
             ui.onNodeWithContentDescription("Pane actions").performClick()
@@ -287,6 +370,7 @@ class MultiPaneMoveTest {
             }}
             ui.onAllNodesWithContentDescription("Pane actions, top left")[0].performClick()
             val grip=ui.onNodeWithContentDescription("Move pane").assertIsDisplayed()
+            ui.onNodeWithTag("Pane move glass").assertWidthIsEqualTo(40.dp).assertHeightIsEqualTo(40.dp)
             val zoom=ui.onNodeWithContentDescription("Zoom pane").assertIsDisplayed()
             val start=grip.fetchSemanticsNode().boundsInRoot
             assertTrue(start.right<zoom.fetchSemanticsNode().boundsInRoot.left)

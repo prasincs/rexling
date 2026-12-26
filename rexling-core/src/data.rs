@@ -16,6 +16,7 @@ pub struct Data {
     pub resume_ms: u32,
     trace: Trace,
 }
+#[derive(Clone)]
 pub struct Resume {
     token: [u8; 16],
     received: u64,

@@ -26,6 +26,24 @@ pub fn command(request: &str) -> Result<String> {
     }
     Ok(response)
 }
+
+pub(crate) async fn wait_until_ready(endpoint: &str) -> Result<()> {
+    let request = serde_json::json!({"type":"wait_ready","endpoint":endpoint}).to_string();
+    // The Go bridge normally returns at its 30-second startup deadline.
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(32),
+        tokio::task::spawn_blocking(move || command(&request)),
+    )
+    .await
+    .context("waiting for built-in Tailscale to start")?
+    .context("Network worker stopped")??;
+    let response: serde_json::Value = serde_json::from_str(&response)?;
+    if let Some(error) = response["error"].as_str() {
+        anyhow::bail!("{error}");
+    }
+    Ok(())
+}
+
 pub async fn connect(endpoint: String, timeout: std::time::Duration, probe_options: Option<String>) -> Result<tokio::net::UnixStream> {
     let socket=tokio::task::spawn_blocking(move || -> Result<std::os::unix::net::UnixStream> {
         let endpoint=CString::new(endpoint)?;

@@ -6,12 +6,14 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"golang.org/x/crypto/ssh"
 	"io"
 	"net"
 	"net/url"
 	"os"
+	"tailscale.com/ipn"
 	"testing"
 	"time"
 )
@@ -166,8 +168,12 @@ func TestDraftSSHProbeUsesItsOwnRouteAndKeyWithoutChangingSavedState(t *testing.
 	defer cancel()
 	reset(t, configuration{})
 	defer reset(t, configuration{})
-	if _, err := dialProbe(ctx, endpoint, probeOptions{Key: key}); err == nil {
-		t.Fatal("draft trusted an unknown host")
+	if _, err := dialProbe(ctx, endpoint, probeOptions{Key: key}); !errors.Is(err, errProbeUnknownSSHHost) {
+		t.Fatalf("unknown host: %v", err)
+	}
+	reset(t, configuration{Trusted: map[string]string{identity: "SHA256:old"}})
+	if _, err := dialProbe(ctx, endpoint, probeOptions{Key: key}); !errors.Is(err, errProbeChangedSSHKey) {
+		t.Fatalf("changed host key: %v", err)
 	}
 	state.Lock()
 	prompts := len(state.prompts)
@@ -309,6 +315,64 @@ func TestCancelledEnrollmentKeepsServerRoutesButDoesNotRestartTailscale(t *testi
 	}
 }
 
+func TestRemovingOneHostPreservesSharedTailnetRoute(t *testing.T) {
+	const studio, shipyard, work = "https://studio", "https://shipyard", "https://work"
+	before := configuration{
+		Routes:        map[string]string{studio: "builtin", shipyard: "builtin", work: "builtin"},
+		TailnetRoutes: map[string]string{studio: "personal", shipyard: "personal", work: "work"},
+		Tailnets:      map[string]tailnetConfig{"personal": {}, "work": {}},
+	}
+	after := before
+	after.Routes = map[string]string{shipyard: "builtin", work: "builtin"}
+	after.TailnetRoutes = map[string]string{shipyard: "personal", work: "work"}
+	if before.tailscaleEnabled() || after.tailscaleEnabled() {
+		t.Fatal("explicit profiles should not enable the legacy node")
+	}
+	if !endpointNetworkChanged(before, after, studio) || endpointNetworkChanged(before, after, shipyard) ||
+		endpointNetworkChanged(before, after, work) {
+		t.Fatal("only the removed host's route should change")
+	}
+	if after.tailnetFor(shipyard+"/") != "personal" || after.tailnetFor(work) != "work" {
+		t.Fatal("remaining hosts lost their tailnet assignment")
+	}
+	if tailnetDirectory("state", "personal", "") == tailnetDirectory("state", "work", "") {
+		t.Fatal("sign-ins must have separate state even with the same control server")
+	}
+	if tailnetDirectory("state", "", "") == tailnetDirectory("state", "personal", "") {
+		t.Fatal("existing shared state must stay separate from new sign-ins")
+	}
+	if before.hostTrustKey("personal", "machine:22") == before.hostTrustKey("work", "machine:22") {
+		t.Fatal("SSH hosts with the same address on different tailnets must have separate trust")
+	}
+}
+
+func TestRemoveTailnetStateOnlyDeletesAnUnusedProfile(t *testing.T) {
+	root := t.TempDir()
+	const removed, attached = "removed", "attached"
+	for _, profile := range []string{removed, attached} {
+		if err := os.MkdirAll(tailnetDirectory(root, profile, ""), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := configureNetwork(configuration{Directory: root,
+		Tailnets: map[string]tailnetConfig{attached: {Suspended: true}},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeTailnetState(attached); err == nil {
+		t.Fatal("removed a configured connection")
+	}
+	if err := removeTailnetState(removed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tailnetProfileDirectory(root, removed)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unused sign-in is still present: %v", err)
+	}
+	if _, err := os.Stat(tailnetDirectory(root, attached, "")); err != nil {
+		t.Fatalf("other sign-in was removed: %v", err)
+	}
+}
+
 func TestImportedSSHKeyIdentityIsStableAcrossPassphrasesAndEncoding(t *testing.T) {
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -349,5 +413,50 @@ func TestTailHostnameDefaultsAndTrims(t *testing.T) {
 	}
 	if got := tailHostname(configuration{Hostname: "  shulhi-s22 "}); got != "shulhi-s22" {
 		t.Fatalf("custom hostname = %q", got)
+	}
+}
+
+func TestTailnetStartupWaitsForRunning(t *testing.T) {
+	states := []ipn.State{ipn.NoState, ipn.NeedsLogin, ipn.Starting, ipn.Running}
+	next := func() (ipn.Notify, error) {
+		if len(states) == 0 {
+			t.Fatal("read past Running notification")
+		}
+		state := states[0]
+		states = states[1:]
+		return ipn.Notify{State: &state}, nil
+	}
+	if err := waitForTailnetStartup(next); err != nil || len(states) != 0 {
+		t.Fatalf("startup wait returned %v with %d unread states", err, len(states))
+	}
+}
+
+func TestTailnetStartupHonorsDeadline(t *testing.T) {
+	err := waitForTailnetStartup(func() (ipn.Notify, error) {
+		return ipn.Notify{}, context.DeadlineExceeded
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("startup wait returned %v", err)
+	}
+}
+
+func TestTailnetStartupUsesSelectedRoute(t *testing.T) {
+	state.Lock()
+	previous := state.config
+	state.config = configuration{
+		Suspended: true,
+		Routes:    map[string]string{"https://tailnet": "builtin", "https://phone": "phone"},
+	}
+	state.Unlock()
+	t.Cleanup(func() {
+		state.Lock()
+		state.config = previous
+		state.Unlock()
+	})
+	if err := waitForConfiguredTailnet("https://phone/"); err != nil {
+		t.Fatalf("phone network waited for the suspended tailnet: %v", err)
+	}
+	if err := waitForConfiguredTailnet("https://tailnet/"); err == nil {
+		t.Fatal("built-in route accepted a suspended tailnet")
 	}
 }

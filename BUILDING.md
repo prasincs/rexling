@@ -176,6 +176,16 @@ and monochrome alpha masks; unsupported SVG features fail generation. Original
 PNG renders are retained for visual regression comparisons. No browser or network
 is needed to regenerate the native commands.
 
+The monochrome pane glyphs are compiled separately from the installed macOS Rex
+app's SuperBlockIcons catalog. To refresh them on macOS with ImageMagick installed:
+
+```sh
+python3 rexling-android/scripts/build_program_glyphs.py --app /Applications/Rex.app
+```
+
+The generated JSON records the Rex version and source catalog checksum. The CUA
+glyph uses the catalog's embedded raster, cropped to its original viewport.
+
 ## Native upload checks
 
 Native image uploads use the Rex server directly (API revision 11+). No separate

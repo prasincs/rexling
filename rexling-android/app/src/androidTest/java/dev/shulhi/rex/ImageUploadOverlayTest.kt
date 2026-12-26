@@ -20,6 +20,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import dev.chrisbanes.haze.hazeSource
+import com.kyant.backdrop.backdrops.layerBackdrop
 
 @RunWith(AndroidJUnit4::class)
 class ImageUploadOverlayTest {
@@ -35,12 +36,16 @@ class ImageUploadOverlayTest {
             val haze=remember {dev.chrisbanes.haze.HazeState()}
             Box(Modifier.size(360.dp,420.dp).background(MaterialTheme.colorScheme.background).testTag("upload-host")) {
                 val backdrop=MaterialTheme.colorScheme.background
+                val liquidBackdrop=rememberPaneControlBackdrop(true,backdrop)
                 val text=MaterialTheme.colorScheme.onBackground
-                androidx.compose.foundation.Canvas(Modifier.fillMaxSize().hazeSource(haze)) {
+                androidx.compose.foundation.Canvas(Modifier.fillMaxSize().hazeSource(haze)
+                    .then(if(liquidBackdrop!=null) Modifier.layerBackdrop(liquidBackdrop) else Modifier)) {
                     drawRect(backdrop)
                     repeat(30) {row->drawRect(text.copy(alpha=.5f),androidx.compose.ui.geometry.Offset(4.dp.toPx(),row*14.dp.toPx()),androidx.compose.ui.geometry.Size(size.width*.8f,1.dp.toPx()))}
                 }
-                if(visible.value) ImageUploadOverlay(state.value,{retried++},{canceled++},Modifier.align(Alignment.BottomEnd).padding(16.dp).testTag("upload-pill"),retryable.value,hazeState=haze)
+                if(visible.value) CompositionLocalProvider(LocalWorkspaceLiquidBackdrop provides liquidBackdrop) {
+                    ImageUploadOverlay(state.value,{retried++},{canceled++},Modifier.align(Alignment.BottomEnd).padding(16.dp).testTag("upload-pill"),retryable.value,hazeState=haze)
+                }
             }
         }}
         fun settle() {ui.mainClock.advanceTimeBy(1000);ui.waitForIdle()}
@@ -52,7 +57,7 @@ class ImageUploadOverlayTest {
         }
         settle();val anchor=right()
         val actionAnchor=ui.onNodeWithContentDescription("Cancel file upload").fetchSemanticsNode().boundsInRoot.right
-        ui.onNodeWithText("Preparing image").assertIsDisplayed()
+        ui.onNodeWithText("Preparing file").assertIsDisplayed()
         ui.runOnIdle {state.value=state.value.copy(phase=ImagePhase.UPLOADING,progress=0f)};settle()
         ui.onNodeWithText("Uploading file").assertIsDisplayed()
         ui.onNodeWithContentDescription("0%").assertDoesNotExist()
@@ -68,6 +73,10 @@ class ImageUploadOverlayTest {
             ui.runOnIdle {state.value=state.value.copy(phase=ImagePhase.FAILED,error="The file may have been inserted. Check the original pane before trying again.");retryable.value=false};settle()
             ui.onNodeWithText("Retry").assertDoesNotExist();assertEquals(anchor,right(),.5f)
             assertEquals(actionAnchor,ui.onNodeWithContentDescription("Dismiss upload error").fetchSemanticsNode().boundsInRoot.right,.5f)
+            val failureTitle=ui.onNodeWithText("Upload failed").fetchSemanticsNode().boundsInRoot
+            val failureDetail=ui.onNodeWithText(state.value.error).fetchSemanticsNode().boundsInRoot
+            assertEquals(failureTitle.left,failureDetail.left,.5f)
+            assertTrue(failureDetail.top>=failureTitle.bottom)
             capture("upload-pill-error-${if(isDark) "dark" else "light"}.png")
             ui.onNodeWithContentDescription("Dismiss upload error").performClick()
             ui.runOnIdle {retryable.value=true};settle();ui.onNodeWithText("Retry").performClick()

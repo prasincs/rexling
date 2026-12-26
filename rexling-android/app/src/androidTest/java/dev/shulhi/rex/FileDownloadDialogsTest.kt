@@ -29,12 +29,12 @@ class FileDownloadDialogsTest {
         try {
             ui.setContent {MaterialTheme {FileDownloadDialogs(downloads) {pickerRequests++}}}
             ui.runOnIdle {downloads.offer(target)}
-            ui.onNodeWithText("Download file?").assertIsDisplayed()
-            ui.onNodeWithText("Save Rexling.apk from Mac?").assertIsDisplayed()
+            ui.onNodeWithText("Download from Mac?").assertIsDisplayed()
+            ui.onNodeWithText("Rexling.apk").assertIsDisplayed()
             ui.onNodeWithText(target.path).assertIsDisplayed()
             ui.runOnIdle {assertEquals(0,pickerRequests);assertNull(downloads.active)}
             ui.onNodeWithText("Cancel").performClick()
-            ui.onNodeWithText("Download file?").assertDoesNotExist()
+            ui.onNodeWithText("Download from Mac?").assertDoesNotExist()
             ui.runOnIdle {assertEquals(0,pickerRequests);downloads.offer(target)}
             ui.onNodeWithText("Save as…").performClick()
             ui.runOnIdle {assertEquals(1,pickerRequests)}

@@ -24,6 +24,26 @@
       "upstream_path": "fonts/ttf/JetBrainsMonoNL-BoldItalic.ttf",
       "sha256": "6c2716f2e85101f4109a8c16916061eb38176b3b10342834858d6221ec2fda1b",
       "bytes": 214132
+    },
+    "jetbrains_mono_medium.ttf": {
+      "upstream_path": "fonts/ttf/JetBrainsMonoNL-Medium.ttf",
+      "sha256": "44099e1efefba55637e0abbbf8dd3f526e59523345888a257bb01d39df4af74c",
+      "bytes": 208276
+    },
+    "jetbrains_mono_medium_italic.ttf": {
+      "upstream_path": "fonts/ttf/JetBrainsMonoNL-MediumItalic.ttf",
+      "sha256": "2a5c56075d7bec1d54fa9761d5eeef7d4267e134d86962011425503b27e61ddd",
+      "bytes": 211604
+    },
+    "jetbrains_mono_semibold.ttf": {
+      "upstream_path": "fonts/ttf/JetBrainsMonoNL-SemiBold.ttf",
+      "sha256": "2c5dc6725fdbb0dccf65adceb38fdcd95e5fc8a5b74d5c150e38a5faa02a8945",
+      "bytes": 209864
+    },
+    "jetbrains_mono_semibold_italic.ttf": {
+      "upstream_path": "fonts/ttf/JetBrainsMonoNL-SemiBoldItalic.ttf",
+      "sha256": "f813544badbdab235b1f2f9933bb978be0a87cbde0133aaa05b80a84a7d94c22",
+      "bytes": 214032
     }
   }
 }

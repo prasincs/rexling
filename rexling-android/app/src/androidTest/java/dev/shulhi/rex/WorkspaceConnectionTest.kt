@@ -4,9 +4,16 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -25,6 +32,38 @@ import org.junit.runner.RunWith
 class WorkspaceConnectionTest {
     @get:Rule val ui = createEmptyComposeRule()
 
+    @Test fun addingASessionFromTheSidebarOpensTheFormOnTheChosenHost() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue(context.packageName.endsWith(".renderbench"))
+        val preferences=context.getSharedPreferences("rex",0)
+        MockWebServer().use { server->
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            server.start(InetAddress.getByName("127.0.0.1"),0)
+            val active=ServerProfile.create("Current Rex","http://127.0.0.1:1","current-server")
+            val target=ServerProfile.create("Other Rex","http://127.0.0.1:${server.port}","other-server")
+            preferences.edit().clear()
+                .putString("servers",SavedServers.encode(listOf(active,target)))
+                .putString("active_server",active.id)
+                .commit()
+            try {
+                ActivityScenario.launch(MainActivity::class.java).use {
+                    ui.onNodeWithText("Try preview").performClick()
+                    val sidebar=hasContentDescription("Open sidebar") or
+                        hasContentDescription("Show tab titles")
+                    ui.waitUntil(10_000) {ui.onAllNodes(sidebar and hasClickAction()).fetchSemanticsNodes().isNotEmpty()}
+                    ui.onNode(sidebar and hasClickAction()).performClick()
+                    ui.onNodeWithContentDescription("New session on Other Rex").assertIsDisplayed().performClick()
+                    ui.onNodeWithText("New session").assertIsDisplayed()
+                    ui.onNode(hasText("Other Rex") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+                    ui.onNodeWithText("Create").assertIsNotEnabled()
+                    assertNotNull("The selected host should start connecting",server.takeRequest(5,TimeUnit.SECONDS))
+                }
+            } finally {
+                preferences.edit().clear().commit()
+            }
+        }
+    }
+
     @Test fun lastUsedServerReconnectsWithProgressInsteadOfTheServerForm() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         assumeTrue(context.packageName.endsWith(".renderbench"))
@@ -41,7 +80,7 @@ class WorkspaceConnectionTest {
                 .commit()
             try {
                 ActivityScenario.launch(MainActivity::class.java).use {
-                    val progress = hasText("Connecting…") or hasText("Reconnecting · input paused")
+                    val progress = hasText("Connecting…") or hasText("Reconnecting…")
                     ui.waitUntil(10_000) { ui.onAllNodes(progress).fetchSemanticsNodes().isNotEmpty() }
                     ui.onNode(progress).assertIsDisplayed()
                     ui.onNode(SemanticsMatcher.expectValue(
