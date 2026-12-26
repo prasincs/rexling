@@ -64,7 +64,8 @@ class WorkspaceScreenshotTest {
             content.getOrNull(y)?.forEach {span->span.text.forEach {chars+=it to span}}
             for(x in 0 until columns) {
                 val (c,span)=chars.getOrNull(x) ?: (' ' to Span(""))
-                cells+=TerminalCell(x,y,if(c==' ') "" else c.toString(),span.color,-1,if(span.bold) 1 else 0,1)
+                // Cells carry explicit ARGB colors: -1 is white, not "default".
+                cells+=TerminalCell(x,y,if(c==' ') "" else c.toString(),if(span.color==-1) fg else span.color,bg,if(span.bold) 1 else 0,1)
             }
         }
         return TerminalScreen(columns,rows,cursor?.first,cursor?.second,fg,bg,cells)
