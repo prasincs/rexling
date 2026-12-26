@@ -1095,6 +1095,7 @@ impl Actor {
         }
 
         let deadline = tokio::time::Instant::now() + keep_alive;
+        let was_connected = self.phase=="connected";
         // Publish "paused" first: the release below can take up to 2 s, and a "connected" state read
         // in that window would undo the app's paused state and look like a background connect.
         if self.endpoint.is_some() {
@@ -1105,7 +1106,7 @@ impl Actor {
         let released = tokio::time::timeout(Duration::from_secs(2),self.release_session_panes()).await;
         self.paused = true;
         self.retry = None;
-        if self.phase=="connected" && self.control.is_some() && matches!(released, Ok(Ok(())))
+        if was_connected && self.control.is_some() && matches!(released, Ok(Ok(())))
             && deadline>tokio::time::Instant::now() {
             self.background_disconnect_at = Some(deadline);
             self.input_acks.clear();
