@@ -26,6 +26,9 @@ upstream Rexling rather than replacing it.
   toolchains. Two clean builds of a commit give a bit-identical signed APK, and CI blocks any
   release where they differ. Each release publishes a content digest that excludes the
   signature, so you can rebuild a tag and compare.
+- **Screenshots checked in CI.** Every pull request renders the app on an emulator at Pixel Fold
+  sizes and compares each screen with a baseline, so visual changes show up as diffs
+  ([how it works](rexling-android/screenshots/README.md)).
 - **Self-hosted updates.** A small Go update server, and a publisher that accepts only APKs
   signed with one pinned certificate and refuses rollbacks. Canary builds come with release notes
   and test results.

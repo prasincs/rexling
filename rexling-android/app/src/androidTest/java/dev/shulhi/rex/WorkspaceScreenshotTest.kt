@@ -5,11 +5,15 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
@@ -179,9 +183,66 @@ class WorkspaceScreenshotTest {
         save(name)
     }
 
+    private val sidebarWindows=listOf(
+        WindowItem("tab","rexling",listOf(BlockItem("agent","claude"),BlockItem("shell","fish"))),
+        WindowItem("notes","notes",listOf(BlockItem("n1","nvim"))),
+        WindowItem("server","updatehost",listOf(BlockItem("s1","bash"))),
+    )
+    private fun programsFor(window: WindowItem)=window.blocks.map {ProgramIdentity.resolve(listOf(it.label))}
+
+    /** Unfolded portrait: the sidebar with tab titles beside two stacked panes. */
+    private fun sidebarTwoPanes(dark: Boolean,width: Dp,height: Dp,name: String)=withClient {client->
+        ui.runOnIdle {client.showPaneFramesForTest(mapOf(
+            "agent" to frame(56,24,dark,agentPane(24),cursor=2 to 14),
+            "shell" to frame(56,16,dark,shellPane(16)),
+        ))}
+        ui.setContent {RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
+            Row(Modifier.size(width,height).background(MaterialTheme.colorScheme.background).testTag("Screenshot")) {
+                Box(Modifier.fillMaxHeight()) {
+                    TerminalTabRail(sidebarWindows,"tab",true,{},::programsFor,{0},TabBarPosition.LEFT,TabRailStyle.TITLES,
+                        paneTitle={w,i->w.blocks.getOrNull(i)?.label.orEmpty()},windowWidthDp=width.value.toInt()) {}
+                }
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    MultiPaneLayout(client,"session","tab",listOf(PanePlacement("agent",0f,0f,1f,.6f),PanePlacement("shell",0f,.6f,1f,.4f)),
+                        focused="agent",liveBlock="agent",controlled=true,programs=emptyMap(),waiting=emptySet(),fontSize=11f,
+                        onFocus={_,_->},onView={},onImage={_,_->false},onPaste={false},imeEnterSubmits=false,
+                        keyboardChrome={0},extendsUnderNavigation=false,hazeState=remember {HazeState()},captureBackdrop=false,
+                        splits=listOf(PaneSplitLine("rows",false,.6f,0f,0f,1f,1f,"agent","shell")))
+                }
+            }
+        }}
+        ui.mainClock.advanceTimeBy(1000)
+        save(name)
+    }
+
+    /** Cover display with the quick actions drawer open over the terminal. */
+    private fun coverQuickActions(dark: Boolean,width: Dp,height: Dp,name: String)=withClient {client->
+        ui.runOnIdle {client.showPaneFramesForTest(mapOf("agent" to frame(44,40,dark,agentPane(40),cursor=2 to 14)))}
+        ui.setContent {RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
+            Box(Modifier.size(width,height).background(MaterialTheme.colorScheme.background).testTag("Screenshot")) {
+                MultiPaneLayout(client,"session","tab",listOf(PanePlacement("agent",0f,0f,1f,1f)),focused="agent",liveBlock="agent",
+                    controlled=true,programs=emptyMap(),waiting=emptySet(),fontSize=11f,
+                    onFocus={_,_->},onView={},onImage={_,_->false},onPaste={false},imeEnterSubmits=false,
+                    keyboardChrome={0},extendsUnderNavigation=false,hazeState=remember {HazeState()},captureBackdrop=false)
+                Box(Modifier.fillMaxSize(),contentAlignment=Alignment.BottomCenter) {
+                    QuickActionsDrawer(true,true,true,null,{},{},{},{},{},paneActions=listOf(
+                        TerminalDrawerAction("Pane list",ChromeIcon.SPLIT) {},
+                        TerminalDrawerAction("Close pane",ChromeIcon.CLOSE,destructive=true) {},
+                    ))
+                }
+            }
+        }}
+        ui.mainClock.advanceTimeBy(1000)
+        save(name)
+    }
+
     // Pixel Fold inner display in landscape and cover display, in dp.
     @Test fun unfoldedThreePanesLight()=threePanes(false,840.dp,700.dp,"unfolded-three-panes-light")
     @Test fun unfoldedThreePanesDark()=threePanes(true,840.dp,700.dp,"unfolded-three-panes-dark")
     @Test fun coverSinglePaneLight()=singlePane(false,412.dp,780.dp,"cover-single-pane-light")
     @Test fun coverSinglePaneDark()=singlePane(true,412.dp,780.dp,"cover-single-pane-dark")
+    @Test fun unfoldedPortraitSidebarLight()=sidebarTwoPanes(false,700.dp,840.dp,"unfolded-portrait-sidebar-light")
+    @Test fun unfoldedPortraitSidebarDark()=sidebarTwoPanes(true,700.dp,840.dp,"unfolded-portrait-sidebar-dark")
+    @Test fun coverQuickActionsLight()=coverQuickActions(false,412.dp,780.dp,"cover-quick-actions-light")
+    @Test fun coverQuickActionsDark()=coverQuickActions(true,412.dp,780.dp,"cover-quick-actions-dark")
 }

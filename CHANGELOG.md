@@ -5,6 +5,12 @@ One line per change: the fact, then the Rex feature it follows, if any:
 - <what changed>. [Rex iOS <version>](https://www.superlogical.com/rex/changelog?platform=ios#ios-<version>)
 No explanations, no adjectives. -->
 
+## 2026-12-26
+
+- Merged upstream builds 180–193.
+- Background keep-alive keeps the connection when the app pauses while connected.
+- CI renders the workspace on an emulator at Pixel Fold sizes and compares the screenshots with baselines.
+
 ## 2026-12-22
 
 - Touchpad two-finger scrolling and trackball scrolling move through scrollback in shells and other programs without mouse reporting, instead of selecting text.
