@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
@@ -28,6 +27,7 @@ import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -215,25 +215,35 @@ class WorkspaceScreenshotTest {
         save(name)
     }
 
-    /** Cover display with the quick actions drawer open over the terminal. */
-    private fun coverQuickActions(dark: Boolean,width: Dp,height: Dp,name: String)=withClient {client->
-        ui.runOnIdle {client.showPaneFramesForTest(mapOf("agent" to frame(44,40,dark,agentPane(40),cursor=2 to 14)))}
-        ui.setContent {RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
-            Box(Modifier.size(width,height).background(MaterialTheme.colorScheme.background).testTag("Screenshot")) {
-                MultiPaneLayout(client,"session","tab",listOf(PanePlacement("agent",0f,0f,1f,1f)),focused="agent",liveBlock="agent",
-                    controlled=true,programs=emptyMap(),waiting=emptySet(),fontSize=11f,
-                    onFocus={_,_->},onView={},onImage={_,_->false},onPaste={false},imeEnterSubmits=false,
-                    keyboardChrome={0},extendsUnderNavigation=false,hazeState=remember {HazeState()},captureBackdrop=false)
-                Box(Modifier.fillMaxSize(),contentAlignment=Alignment.BottomCenter) {
+    /**
+     * Cover display with the quick actions drawer open over the terminal. The drawer is a Dialog in
+     * its own window, so this captures the whole screen: run_screenshots.sh runs these tests in a
+     * second pass with the display resized to the cover's size and System UI in demo mode (fixed
+     * clock and status icons). On a larger display they are skipped.
+     */
+    private fun coverQuickActions(dark: Boolean,name: String) {
+        assumeTrue("needs the cover-sized display from run_screenshots.sh",
+            instrumentation.targetContext.resources.configuration.screenWidthDp<600)
+        withClient {client->
+            ui.runOnIdle {client.showPaneFramesForTest(mapOf("agent" to frame(44,40,dark,agentPane(40),cursor=2 to 14)))}
+            ui.setContent {RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                    MultiPaneLayout(client,"session","tab",listOf(PanePlacement("agent",0f,0f,1f,1f)),focused="agent",liveBlock="agent",
+                        controlled=true,programs=emptyMap(),waiting=emptySet(),fontSize=11f,
+                        onFocus={_,_->},onView={},onImage={_,_->false},onPaste={false},imeEnterSubmits=false,
+                        keyboardChrome={0},extendsUnderNavigation=false,hazeState=remember {HazeState()},captureBackdrop=false)
                     QuickActionsDrawer(true,true,true,null,{},{},{},{},{},paneActions=listOf(
                         TerminalDrawerAction("Pane list",ChromeIcon.SPLIT) {},
                         TerminalDrawerAction("Close pane",ChromeIcon.CLOSE,destructive=true) {},
                     ))
                 }
-            }
-        }}
-        ui.mainClock.advanceTimeBy(1000)
-        save(name)
+            }}
+            ui.mainClock.advanceTimeBy(1000)
+            ui.waitForIdle()
+            Thread.sleep(500) // let the dialog window's frame reach the screen
+            val bitmap=instrumentation.uiAutomation.takeScreenshot()
+            File(out,"$name.png").outputStream().use {bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}
+        }
     }
 
     // Pixel Fold inner display in landscape and cover display, in dp.
@@ -243,6 +253,6 @@ class WorkspaceScreenshotTest {
     @Test fun coverSinglePaneDark()=singlePane(true,412.dp,780.dp,"cover-single-pane-dark")
     @Test fun unfoldedPortraitSidebarLight()=sidebarTwoPanes(false,700.dp,840.dp,"unfolded-portrait-sidebar-light")
     @Test fun unfoldedPortraitSidebarDark()=sidebarTwoPanes(true,700.dp,840.dp,"unfolded-portrait-sidebar-dark")
-    @Test fun coverQuickActionsLight()=coverQuickActions(false,412.dp,780.dp,"cover-quick-actions-light")
-    @Test fun coverQuickActionsDark()=coverQuickActions(true,412.dp,780.dp,"cover-quick-actions-dark")
+    @Test fun coverQuickActionsLight()=coverQuickActions(false,"cover-quick-actions-light")
+    @Test fun coverQuickActionsDark()=coverQuickActions(true,"cover-quick-actions-dark")
 }
