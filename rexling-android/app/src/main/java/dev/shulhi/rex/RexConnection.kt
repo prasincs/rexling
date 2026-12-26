@@ -25,6 +25,8 @@ internal class RexConnection(application: Application, private val scope: Corout
         private set
     var paneFrames by mutableStateOf<Map<String,TerminalScreen>>(emptyMap())
         private set
+    /** Screenshot tests only: show fixed frames in split panes without a Rex server. */
+    @androidx.annotation.VisibleForTesting internal fun showPaneFramesForTest(frames: Map<String,TerminalScreen>) {paneFrames=frames}
     // Looked up on first use: the binder lookup can stall the main thread at startup (252 ms seen on ChromeOS).
     private val clipboard by lazy {application.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager}
     var hasSemanticPrompts by mutableStateOf(false)

@@ -185,3 +185,34 @@ COPY --from=builder /out/symbols/ /
 ############################################################################################
 FROM scratch AS dist
 COPY --from=signer /out/dist/ /
+
+############################################################################################
+# Debug app + instrumented test APKs for the emulator screenshot job, no secrets:
+# `--target uitest --output type=local,dest=...`. See .github/workflows/screenshots.yml.
+FROM toolchain AS uitest-builder
+ARG APP_ID=dev.shulhi.rex
+# x86_64 for CI emulators; arm64-v8a for an emulator on Apple Silicon (local runs only).
+ARG UITEST_ABIS=x86_64
+ENV APP_ID=${APP_ID} ABIS=${UITEST_ABIS}
+WORKDIR /src
+COPY . /src
+RUN --mount=type=cache,id=rexling-gradle,target=/cache/gradle,sharing=locked \
+    --mount=type=cache,id=rexling-go,target=/cache/go,sharing=locked \
+    --mount=type=cache,id=rexling-cargo-registry,target=/opt/cargo/registry,sharing=locked \
+    --mount=type=cache,id=rexling-cargo-git,target=/opt/cargo/git,sharing=locked \
+    --mount=type=cache,id=rexling-zig,target=/root/.cache/zig,sharing=locked \
+    --mount=type=cache,id=rexling-android-debug-key,target=/root/.android,sharing=locked \
+    --mount=type=cache,id=rexling-core-build,target=/src/rexling-core/.build,sharing=locked \
+    --mount=type=cache,id=rexling-android-dotgradle,target=/src/rexling-android/.gradle,sharing=locked \
+    --mount=type=cache,id=rexling-android-kotlin,target=/src/rexling-android/.kotlin,sharing=locked \
+    --mount=type=cache,id=rexling-android-uitest-build,target=/src/rexling-android/app/build,sharing=locked \
+    --mount=type=cache,id=rexling-android-root-build,target=/src/rexling-android/build,sharing=locked \
+    cd /src/rexling-android && REXLING_APPLICATION_ID="$APP_ID" ./scripts/gradle.sh --no-daemon --console=plain \
+      --init-script /src/selfhost/gradle/selfhost.init.gradle -Prexling.abis="$ABIS" \
+      :app:assembleDebug :app:assembleDebugAndroidTest && \
+    mkdir -p /out/uitest && \
+    cp app/build/outputs/apk/debug/app-debug.apk /out/uitest/app.apk && \
+    cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk /out/uitest/test.apk
+
+FROM scratch AS uitest
+COPY --from=uitest-builder /out/uitest/ /

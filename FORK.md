@@ -95,6 +95,15 @@ than updating it. Everything else (servers, Rex protocol, features) is upstream'
   device either way without losing data.
 - `parity/`: a daily loop that triages Rex for iOS release notes, implements one item as a canary
   and waits for approval before anything is merged.
+- Emulator screenshots in CI (`.github/workflows/screenshots.yml`): every pull request that
+  touches the app renders the workspace on an x86_64 emulator at Pixel Fold sizes (unfolded with
+  split panes or the sidebar, and the cover display with and without the quick actions drawer),
+  light and dark, from fixed sample frames with no Rex server. Each PNG is compared with a
+  committed baseline; changes fail the job and come with side-by-side diffs. Fresh emulator
+  boots reproduce the baselines pixel for pixel. Details: `rexling-android/screenshots/README.md`.
+- Weekly upstream sync: a scheduled job merges shulhi/rexling into a `sync/upstream-<date>`
+  branch, builds and tests it on an AWS spot instance, reports where upstream overlaps fork work
+  and what to re-measure, and opens a pull request. It never pushes `main`.
 
 **Builds and supply chain**
 - `selfhost/`: a containerized build (pinned, checksummed JDK, SDK, NDK, Go, Rust, Zig) that runs
