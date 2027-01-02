@@ -33,7 +33,12 @@ internal object RexlingUpdates {
     private const val latestRelease = "https://api.github.com/repos/shulhi/rexling/releases/latest"
     private const val maxApkBytes = 128L * 1024 * 1024
 
+    // Fork: latestRelease is upstream's release feed, whose APKs have another app id and signing
+    // key. Until this is retargeted at the fork's fork-* releases, the check does not contact it.
+    internal const val enabled = false
+
     suspend fun check(installedBuild: Int): RexlingUpdate? = withContext(Dispatchers.IO) {
+        check(enabled) { "Update checks are off in this fork. Builds come from the self-hosted update server." }
         parseRelease(JSONObject(readText(latestRelease, 512 * 1024)), installedBuild)
     }
 
