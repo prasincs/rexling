@@ -37,7 +37,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -50,14 +49,22 @@ internal class PaneSwipeBackdrop(val side: TabBarPosition) {
     var reveal by mutableStateOf<()->Float>({0f})
 }
 
+/** The pages to draw and their side of the shown one. A slide can go to any pane, so it takes the place of the neighbour there. */
+internal fun carouselPages(count: Int,index: Int,neighborSide: Int,slideTarget: Int=-1,slideSide: Int=0): List<Pair<Int,Int>> {
+    if(slideTarget in 0 until count && slideTarget!=index) return listOf(index to 0,slideTarget to slideSide)
+    val offsets=when(count) {0->emptyList();1->listOf(0);2->listOf(0,neighborSide);else->listOf(-1,0,1)}
+    return offsets.map {Math.floorMod(index+it,count) to it}
+}
+
 @Composable internal fun TerminalCarousel(blocks: List<BlockItem>,selectedBlock: String,liveBlock: String,
     liveScreen: TerminalScreen?,previewFrame: (String)->TerminalScreen?,programs: Map<String,ProgramIdentity>,controlled: Boolean,fontSize: Float,
     onInput: (String)->Unit,onScroll: (Int)->Unit,onWheel: (Int,Int,Int,Int,Int)->Unit,onActivate: (Boolean)->Unit,onBottom: ()->Unit,onDimensions: (Int,Int)->Unit,onSelect: (String)->Unit,onPanes: ()->Unit,
     onView: (TerminalView)->Unit,modifier: Modifier=Modifier,bindLiveView: ((String,TerminalView)->Boolean)?=null,
     onMouseClick: (Int,Int,Int,Int)->Unit={_,_,_,_->},mouseTarget: ()->String={""},onImage: (android.net.Uri,()->Unit)->Boolean={_,release->release();false},onPaste: ()->Boolean={false},imageTarget: ()->String=mouseTarget,bottomControlsInset: androidx.compose.ui.unit.Dp=0.dp,paneLayout: List<PanePlacement> = emptyList(),titles: Map<String,String> = emptyMap(),directories: Map<String,String> = emptyMap(),hazeState: HazeState?=null,captureBackdrop: Boolean=false,imeEnterSubmits: Boolean=false,keyboardChrome: ()->Int={0},squareCorners: Boolean=false,extendsUnderNavigation: Boolean=false,
     navigationClearance: Dp=0.dp,bottomOverlayInset: Dp=0.dp,headerHeightSaved: ()->Int={0},headerOverlap: ()->Int={0},floatingMotion: FloatingPaneMotion?=null,swipeBackdrop: PaneSwipeBackdrop?=null,
-    paneIndicatorStyle: PaneIndicatorStyle=PaneIndicatorStyle.DOTS,scrollbackHeaderPx: Int=0,drawUnderHeader: Boolean=false,fitToKeyboard: Boolean=false,
-    onHorizontalWheel: ((Int, Int, Int, Int, Int) -> Unit)? = null,typography: TerminalTypography=TerminalTypography()) {
+    paneIndicatorStyle: PaneIndicatorStyle=PaneIndicatorStyle.DOTS,scrollbackHeaderPx: Int=0,drawUnderHeader: Boolean=false,fitToKeyboard: Boolean=false,wideTypingInset: Dp?=null,
+    dockSwipeMap: MutableState<SwipeMap?>?=null,groupedLatestPane: String?=null,onHorizontalWheel: ((Int, Int, Int, Int, Int) -> Unit)? = null,typography: TerminalTypography=TerminalTypography(),
+    slideToSelected: Boolean=false) {
     val switchLayout=remember(paneLayout,blocks) {paneLayout.filter {p->blocks.any {it.id==p.id}}.sortedBy {it.layer}}
     val hasMinimap=blocks.all {b->switchLayout.any {it.id==b.id}}
     val localHaze=remember {HazeState()}
@@ -71,12 +78,17 @@ internal class PaneSwipeBackdrop(val side: TabBarPosition) {
     val scope=rememberCoroutineScope()
     val keepAwake=LocalKeepScreenAwake.current
     val imeHandoff=remember {TerminalImeHandoff(BlockItem::id)}
-    var visualId by remember(blocks.map {it.id}) {mutableStateOf(selectedBlock)}
+    var visualId by remember {mutableStateOf(selectedBlock)}
     var drag by remember {mutableFloatStateOf(0f)}
+    var settledSwipeOffset by remember {mutableFloatStateOf(0f)}
     var dragging by remember {mutableStateOf(false)}
     var settling by remember {mutableStateOf(false)}
-    var toast by remember {mutableStateOf(false)}
     var settlingTarget by remember {mutableStateOf<String?>(null)}
+    var slideSide by remember {mutableIntStateOf(0)}
+    if(visualId!=selectedBlock && blocks.none {it.id==visualId}) {
+        visualId=selectedBlock
+        if(settling) {drag=0f;slideSide=0;settling=false}
+    }
     LaunchedEffect(dragging || settling) {
         android.os.Trace.setCounter("Rexlink.paneMotion",if(dragging || settling) 1L else 0L)
     }
@@ -85,16 +97,6 @@ internal class PaneSwipeBackdrop(val side: TabBarPosition) {
     }}
     val latestSelect by rememberUpdatedState(onSelect)
     val index=blocks.indexOfFirst {it.id==visualId}.coerceAtLeast(0)
-    LaunchedEffect(selectedBlock,settling,dragging) {
-        if(!settling && !dragging && visualId!=selectedBlock) {
-            Snapshot.withMutableSnapshot {visualId=selectedBlock;settlingTarget=selectedBlock;drag=0f;toast=true}
-        }
-    }
-    // Start the dismissal timer only after motion ends, without hiding the badge
-    // between the animation and its post-switch display.
-    LaunchedEffect(visualId,toast,dragging,settling) {
-        if(toast && !dragging && !settling) {delay(1000);toast=false}
-    }
     BoxWithConstraints(if(swipeBackdrop==null) modifier.clipToBounds() else modifier) {
         val cardWidth=maxWidth.coerceAtLeast(80.dp)
         val cardLeft=0.dp
@@ -109,42 +111,53 @@ internal class PaneSwipeBackdrop(val side: TabBarPosition) {
             onDispose {swipeBackdrop?.reveal={0f}}
         }
         val candidate by remember(stride,blocks) {derivedStateOf {
-            if(settling || toast) blocks.indexOfFirst {it.id==(settlingTarget ?: visualId)}.coerceAtLeast(0) else {
+            if(settling) blocks.indexOfFirst {it.id==(settlingTarget ?: visualId)}.coerceAtLeast(0) else {
                 val current=blocks.indexOfFirst {it.id==visualId}.coerceAtLeast(0)
                 if(blocks.isEmpty()) 0 else Math.floorMod(current+if(drag< -stride*.12f) 1 else if(drag>stride*.12f) -1 else 0,blocks.size)
             }
         }}
         val flingSpeed=with(LocalDensity.current){450.dp.toPx()}
-        fun finish(dx: Float,velocity: Float) {
-            val step=if(dx < -stride*.18f || (dx< -20f && velocity < -flingSpeed)) 1 else if(dx > stride*.18f || (dx>20f && velocity>flingSpeed)) -1 else 0
-            val target=if(blocks.isEmpty()) 0 else Math.floorMod(index+step,blocks.size)
-            Snapshot.withMutableSnapshot {
-                settlingTarget=blocks.getOrNull(target)?.id;toast=target!=index;settling=true;dragging=false
-            }
-            if(target!=index) blocks.getOrNull(target)?.let {latestSelect(it.id)}
+        fun settle(target: String,step: Int) {
+            val from=visualId
+            Snapshot.withMutableSnapshot {settlingTarget=target;settling=true;dragging=false}
             scope.launch {
                 val animation=Animatable(drag)
-                animation.animateTo(if(target==index) 0f else if(step>0) -stride else stride,tween(190)) {drag=value}
-                Snapshot.withMutableSnapshot {
-                    if(target!=index) visualId=blocks[target].id
-                    drag=0f;settling=false
+                animation.animateTo(if(target==from) 0f else -step*stride,tween(190)) {if(visualId==from) drag=value}
+                if(visualId==from) Snapshot.withMutableSnapshot {
+                    visualId=target
+                    settledSwipeOffset=if(target==from) 0f else step.toFloat()
+                    dockSwipeMap?.value=null
+                    drag=0f;slideSide=0;settling=false
                 }
             }
         }
+        fun finish(dx: Float,velocity: Float) {
+            val step=if(dx < -stride*.18f || (dx< -20f && velocity < -flingSpeed)) 1 else if(dx > stride*.18f || (dx>20f && velocity>flingSpeed)) -1 else 0
+            val target=blocks.getOrNull(if(blocks.isEmpty()) 0 else Math.floorMod(index+step,blocks.size))?.id ?: visualId
+            settle(target,step)
+            if(target!=visualId) latestSelect(target)
+        }
+        LaunchedEffect(selectedBlock,settling,dragging) {
+            if(settling || dragging || visualId==selectedBlock) return@LaunchedEffect
+            val target=blocks.indexOfFirst {it.id==selectedBlock}
+            if(slideToSelected && target>=0) {
+                slideSide=if(target>index) 1 else -1
+                settle(selectedBlock,slideSide)
+            } else Snapshot.withMutableSnapshot {visualId=selectedBlock;settlingTarget=selectedBlock;drag=0f}
+        }
         // Two-pane rings share one neighbor: render it on the gesture side so
         // each real pane keeps one AndroidView and one stable key.
-        val offsets=when(blocks.size) {0->emptyList();1->listOf(0);2->listOf(0,if(drag>0) -1 else 1);else->listOf(-1,0,1)}
-        val showSwitch=(dragging || settling || toast) && blocks.size>1 && blocks.getOrNull(candidate)!=null
-        val showProgramIndicator=blocks.size>1 && paneIndicatorStyle==PaneIndicatorStyle.PROGRAM_ICONS
-        val programIndicatorLift=if(showProgramIndicator) 4.dp else 0.dp
+        val neighborSide by remember { derivedStateOf { if(drag>0) -1 else 1 } }
         val showScrollToLatest by remember(visualId,liveBlock,liveScreen,previewFrame) {
             derivedStateOf {
                 val frame=liveScreen.takeIf {visualId==liveBlock} ?: previewFrame(visualId) ?: imeHandoff.frame(visualId)
                 (frame?.scroll?.below ?: 0)>0
             }
         }
-        val scrollbackBottomExtension=if(showProgramIndicator) with(density) {paneIndicatorStripHeight.toPx()} else 0f
-        val pages=offsets.map {offset->blocks[Math.floorMod(index+offset,blocks.size)] to offset}
+        val chromeClearance = wideTypingInset ?: if(keyboardOpen) 106.dp else maxOf(bottomOverlayInset, navigationInsets.asPaddingValues().calculateBottomPadding() + 60.dp)
+        val scrollbackBottomExtension=with(density) { chromeClearance.toPx() }
+        val slideTarget=if(slideSide==0) -1 else blocks.indexOfFirst {it.id==settlingTarget}
+        val pages=carouselPages(blocks.size,index,neighborSide,slideTarget,slideSide).map {(page,offset)->blocks[page] to offset}
         val retained=imeHandoff.retainFor(pages.map {it.first})
         val minimizing=floatingMotion?.minimizing?.takeIf {snapshot->
             snapshot.carouselPane!=null && paneLayout.any {it.id==snapshot.id && it.minimized}
@@ -154,8 +167,8 @@ internal class PaneSwipeBackdrop(val side: TabBarPosition) {
             minimizing?.carouselPane?.let {it to 0},
         )
         val motion=dragging || settling
-        val showLatestButton=showScrollToLatest && !motion && minimizing==null
-        val controlBackdrop=rememberPaneControlBackdrop(showProgramIndicator || showLatestButton || showSwitch,Color(palette.background))
+        val showLatestButton=visualId!=groupedLatestPane && showScrollToLatest && !motion && minimizing==null
+        val controlBackdrop=rememberPaneControlBackdrop(showLatestButton,Color(palette.background))
         val railExtension=if(motion && swipeBackdrop!=null) Modifier.layout {measurable,constraints->
             // Give the haze source room behind the rail and report the original viewport width.
             val inset=swipeBackdrop.railWidth
@@ -172,8 +185,8 @@ internal class PaneSwipeBackdrop(val side: TabBarPosition) {
             }
         } else Modifier
         Box(Modifier.fillMaxSize().then(railExtension)
-            .then(if(showSwitch || captureBackdrop || (motion && swipeBackdrop!=null) ||
-                (controlBackdrop==null && (showProgramIndicator || showLatestButton))) Modifier.captureHaze(haze) else Modifier)
+            .then(if(captureBackdrop || (motion && swipeBackdrop!=null) ||
+                (controlBackdrop==null && showLatestButton)) Modifier.captureHaze(haze) else Modifier)
             .then(if(controlBackdrop!=null) Modifier.layerBackdrop(controlBackdrop) else Modifier)
             .clipToBounds().then(pageInset)) {
         for((block,offset) in mountedPages) {
@@ -185,7 +198,7 @@ internal class PaneSwipeBackdrop(val side: TabBarPosition) {
             key(block.id) {
                 DisposableEffect(block.id,floatingMotion) {onDispose {imeHandoff.remove(block.id);floatingMotion?.forget(block.id)}}
                 val trackFloating=center && paneLayout.any {it.id==block.id && it.floating}
-                val shape=if(squareCorners) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(21.dp)
+                val shape=if(motion) RoundedCornerShape(28.dp) else if(squareCorners) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(21.dp)
                 var keyboardFocus by remember {mutableStateOf<TerminalKeyboardFocus?>(null)}
                 val keyboardPan=remember {TerminalImePanState()}
                 Box(Modifier.width(cardWidth).fillMaxHeight().graphicsLayer {
@@ -199,7 +212,15 @@ internal class PaneSwipeBackdrop(val side: TabBarPosition) {
                     .clip(shape).background(Color(palette.background))
                     .paneScrim(backdrop) {(abs(pageOffset+drag)/stride).coerceIn(0f,1f)*.48f}
                     .then(if(center || retiring || outgoing!=null) Modifier else Modifier.clickable(role=Role.Button){latestSelect(block.id)})) {
-                    CarouselPageFrame(block.id,preferredFrame,previewFrame,imeHandoff) {frame->
+                    val files = LocalFilesWorkspace.current
+                    if (files != null && block.id in files.browsers) {
+                        Box(Modifier.fillMaxSize().draggable(rememberDraggableState { delta ->
+                            if (!settling) { dragging = true; settledSwipeOffset = 0f; drag += delta }
+                        }, Orientation.Horizontal, enabled = center && blocks.size > 1,
+                            onDragStopped = { velocity -> if (!settling) finish(drag, velocity) })) {
+                            FilesPane(files, block.id, center, with(density) { scrollbackHeaderPx.toDp() }, chromeClearance) { if (!center) latestSelect(block.id) }
+                        }
+                    } else CarouselPageFrame(block.id,preferredFrame,previewFrame,imeHandoff) {frame->
                         Box(Modifier.fillMaxSize()) {
                             if(frame!=null) AndroidView(
                                 factory={TerminalView(it)},modifier=Modifier.fillMaxSize().terminalImeViewport(imeInsets,navigationInsets,keyboardChrome,
@@ -217,9 +238,7 @@ internal class PaneSwipeBackdrop(val side: TabBarPosition) {
                                         if(view.keyboardPan==null) keyboardPan.followCursor()
                                     }
                                     view.onDimensions=if(center && block.id==liveBlock) onDimensions else {_,_->}
-                                    val bottomPadding=if(bottomControlsInset>0.dp || blocks.size>1) 28 else 6
-                                    val bottomClearance=if(fitToKeyboard) 0 else navigationClearance.value.roundToInt()
-                                    view.setTerminalPaddingDp(12,8,bottomPadding+bottomClearance,headerGutter=scrollbackHeaderPx)
+                                    view.setTerminalPaddingDp(12, 0, chromeClearance.value.roundToInt(), headerGutter=scrollbackHeaderPx,bottomDensity=density.density)
                                     view.drawUnderHeader=drawUnderHeader && center
                                     view.scrollbackBottomExtension=scrollbackBottomExtension
                                     view.palette=palette;view.textSp=fontSize;view.typography=typography
@@ -245,7 +264,8 @@ internal class PaneSwipeBackdrop(val side: TabBarPosition) {
                                     view.onScroll=if(center && block.id==liveBlock) onScroll else {_->}
                                     view.onPaneDrag=if(center) {dx,active ->
                                         if(!settling) {
-                                            dragging=active;toast=false
+                                            settledSwipeOffset=0f
+                                            dragging=active
                                             drag=if(blocks.size<2) dx*.2f else dx
                                             if(!active) drag=0f
                                         }
@@ -257,98 +277,36 @@ internal class PaneSwipeBackdrop(val side: TabBarPosition) {
                             else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
                                 val color=MaterialTheme.colorScheme.onSurfaceVariant
                                 if(center) OpeningTerminalLabel(color)
-                                else Text(block.label,fontFamily=MonoUi,style=SettingsType.row,color=color)
+                                else Text(block.label,fontFamily=MonoUi,style=ChromeType.row,color=color)
                             }
+                            if(!keyboardOpen && bottomOverlayInset>4.dp) DockContentFade(Color(palette.background),chromeClearance)
                         }
                     }
                 }
             }
         }
         }
-        if(blocks.size>1) {
-            val indicatorControl=Modifier.draggable(
-                state=rememberDraggableState {if(dragging && !settling) drag+=it},
-                orientation=Orientation.Horizontal,enabled=!settling,
-                onDragStarted={if(!settling) {dragging=true;toast=false}},
-                onDragStopped={velocity->if(dragging && !settling) finish(drag,velocity)},
-            ).clickable(role=Role.Button,onClick=onPanes)
-                .semantics {contentDescription="Pane position indicator";stateDescription="Pane ${candidate+1} of ${blocks.size}"}
-            Box(Modifier.align(Alignment.BottomCenter).padding(bottom=bottomOverlayInset+programIndicatorLift).fillMaxWidth()
-                .height(paneIndicatorStripHeight),contentAlignment=Alignment.Center) {
-                when(paneIndicatorStyle) {
-                    PaneIndicatorStyle.DOTS -> PanePositionIndicator(index,blocks.size,offset={-drag/stride},modifier=indicatorControl)
-                    PaneIndicatorStyle.PROGRAM_ICONS -> {
-                        val keyboardMovingOrOpen by remember(imeInsets,density) {
-                            derivedStateOf {imeInsets.getBottom(density)>0}
-                        }
-                        val rebound=remember {Animatable(0f)}
-                        var wasKeyboardUp by remember {mutableStateOf(false)}
-                        LaunchedEffect(keyboardMovingOrOpen) {
-                            val closing=wasKeyboardUp && !keyboardMovingOrOpen
-                            wasKeyboardUp=keyboardMovingOrOpen
-                            rebound.snapTo(0f)
-                            if(closing) rebound.animateTo(0f,
-                                spring(dampingRatio=.65f,stiffness=Spring.StiffnessMediumLow),
-                                initialVelocity=with(density) {(-150).dp.toPx()})
-                        }
-                        ProgramPanePositionIndicator(index,blocks,programs,haze,
-                            modifier=Modifier.align(if(keyboardOpen) Alignment.TopCenter else Alignment.Center)
-                                .offset {IntOffset(0,rebound.value.roundToInt())}.then(indicatorControl),
-                            backdrop=controlBackdrop,offset={-drag/stride})
-                    }
-                }
-            }
-        }
+
         if(showLatestButton) {
             val edge=8.dp
-            val hasRoomBesideIndicator=maxWidth>=programIndicatorWidth(blocks.size)+(scrollToLatestHitSize+edge*2)*2
-            val alignWithIndicator=showProgramIndicator && hasRoomBesideIndicator && bottomControlsInset==0.dp
-            val indicatorClearance=if(showProgramIndicator && !hasRoomBesideIndicator) 24.dp else 0.dp
-            val latestBottomInset=if(alignWithIndicator) 0.dp else edge+maxOf(bottomControlsInset,indicatorClearance)
-            val indicatorSlack=paneIndicatorStripHeight-programIndicatorHeight
-            val indicatorBottomInset=programIndicatorLift+if(keyboardOpen) indicatorSlack else indicatorSlack/2
-            val latestGlassInset=(scrollToLatestHitSize-scrollToLatestGlassSize)/2
-            // Align the glass edges while keeping the full button target inside the viewport.
-            val latestOffset=if(alignWithIndicator) latestGlassInset-indicatorBottomInset else 0.dp
             ScrollToLatestButton(haze,Modifier.align(Alignment.BottomEnd)
-                .padding(end=edge,bottom=latestBottomInset+bottomOverlayInset),
-                launchDestination=visualId==liveBlock,visualOffset=latestOffset,backdrop=controlBackdrop,onClick=onBottom)
+                .padding(end=edge,bottom=edge+maxOf(chromeClearance,bottomControlsInset)),
+                launchDestination=visualId==liveBlock,backdrop=controlBackdrop,onClick=onBottom)
         }
-        if(showSwitch) {
-            val block=blocks[candidate]
-            val program=programs[block.id] ?: ProgramIdentity.Loading
-            Column(Modifier.align(Alignment.BottomCenter).padding(bottom=34.dp+bottomOverlayInset+programIndicatorLift)
-                .widthIn(max=(maxWidth-32.dp).coerceIn(80.dp,240.dp))
-                .semantics {contentDescription="Pane switch indicator";stateDescription=block.id},
-                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                if(hasMinimap) PaneSwitchMinimap(switchLayout,block.id,Modifier.size(74.dp,48.dp),hazeState=haze,backdrop=controlBackdrop)
-                PaneSwitchCaption(haze,program,program.paneTitle(block.label,titles[block.id].orEmpty()),
-                    directories[block.id].orEmpty(),backdrop=controlBackdrop)
+        if(dockSwipeMap!=null) {
+            val target=if(motion && slideSide==0 && blocks.size>1) blocks.getOrNull(candidate)?.id else null
+            DisposableEffect(dockSwipeMap,switchLayout,target,visualId,stride,blocks) {
+                dockSwipeMap.value=target?.let {
+                    val from=blocks.indexOfFirst {block->block.id==visualId}.coerceAtLeast(0)
+                    SwipeMap(if(hasMinimap) switchLayout else emptyList(),it,visualId,
+                        blocks[Math.floorMod(from-1,blocks.size)].id,blocks[(from+1)%blocks.size].id) {
+                        if(dragging || settling) (-drag/stride).coerceIn(-1f,1f) else settledSwipeOffset
+                    }
+                }
+                onDispose {dockSwipeMap.value=null}
             }
         }
-    }
-}
 
-@Composable internal fun PaneSwitchCaption(
-    haze: HazeState,program: ProgramIdentity,title: String,directory: String,
-    backdrop: Backdrop?=LocalWorkspaceLiquidBackdrop.current,
-) {
-    val colors=MaterialTheme.colorScheme
-    val darkBadge=colors.surface.luminance()<.45f
-    val glass=if(backdrop==null) Modifier.noticeGlass(haze,CircleShape,blur=18.dp,tintOpacity=.56f,lightOutline=true)
-        else Modifier.paneControlGlass(haze,backdrop,readable=true)
-    Row(glass
-        .semantics {contentDescription="Pane switch caption"}.padding(horizontal=12.dp,vertical=4.dp),
-        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-        PaneProgramTile(program,Modifier.size(22.dp,18.dp),false,0f)
-        Column(Modifier.weight(1f,fill=false)) {
-            Text(title,color=colors.onSurface,
-                style=SettingsType.section.copy(platformStyle=androidx.compose.ui.text.PlatformTextStyle(includeFontPadding=false)),
-                maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            Text(directory,fontFamily=MonoUi,style=SettingsType.detail,maxLines=1,
-                overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                color=if(darkBadge) colors.onSurface else colors.onSurfaceVariant)
-        }
     }
 }
 

@@ -14,11 +14,17 @@ Rexling scans address QR codes. Rex’s one-time `rex://pair` links require a se
 
 In Remote Hosts, add `ssh://user@host`, optionally with a port (`ssh://user@host:2222`). The host needs Rex installed and an SSH server that permits Unix socket forwarding. Rexling discovers and starts that user’s Rex server. Linux and macOS hosts are supported; Windows named-pipe hosts are not yet supported over SSH.
 
-Import an OpenSSH or PEM private key in the server editor. Encrypted keys prompt for a passphrase during import. The imported key is stored encrypted using Android Keystore; its passphrase is not retained. This authenticates the SSH connection and does not provide SSH agent forwarding. Password authentication is not supported.
+Import your private key in the server editor. Rexling accepts OpenSSH keys with or without a passphrase (RSA, ECDSA, Ed25519 and `ssh-mldsa44-ed25519`). For conventional keys, it also accepts unencrypted PKCS#8 PEM files and traditional RSA or EC PEM files. EC keys in PEM files must use named curves.
+
+For encrypted keys, enter the passphrase during import. Rexling encrypts the saved key using Android Keystore and does not retain the passphrase. Password authentication and SSH agent forwarding are not supported.
+
+For hybrid post-quantum authentication (ML-DSA-44 and Ed25519), run `ssh-keygen -t mldsa44-ed25519` with OpenSSH 10.6 or later. Authorize the public key from the `.pub` file on a server that accepts `ssh-mldsa44-ed25519`. Rexling can also verify host keys of this type.
+
+SSH negotiates key exchange separately from user and host authentication. The hybrid `mlkem768x25519-sha256` key exchange also works with conventional authentication keys.
 
 For Tailscale SSH, leave the key unset. This works when the host accepts keyless authentication under its Tailscale SSH policy. Browser approval messages appear automatically, with Copy Message and Open Browser actions.
 
-Before first connection, verify the displayed host fingerprint against the host. A changed key requires a new explicit trust decision. Removing a server forgets its key and its trusted host fingerprint unless another saved SSH server uses the same host and port.
+Before first connection, verify the displayed host fingerprint against the host. A changed key requires a new explicit trust decision. Removing a server unlinks its private key but keeps it in the key library. Rexling forgets the host fingerprint unless another saved server uses the same host and port on the same network profile.
 
 An explicit remote Rex socket can be specified as a URL path, such as `ssh://user@host/tmp/rex.sock`. Otherwise Rexling uses Rex’s CLI to discover the socket. A missing Rex installation is reported rather than installed automatically.
 

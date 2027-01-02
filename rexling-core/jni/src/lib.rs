@@ -1,4 +1,7 @@
+// The state snapshot is one large json! call.
+#![recursion_limit = "256"]
 mod activity;
+mod host_events;
 mod progress;
 mod engine;
 mod updates;
@@ -33,9 +36,24 @@ fn string(env: &mut JNIEnv, value: String) -> jstring {
 pub extern "system" fn Java_dev_shulhi_rex_NativeBridge_create(
     mut env: JNIEnv,
     _class: JClass,
+    browser: jni::objects::JObject,
 ) -> jlong {
     let result = std::panic::catch_unwind(|| -> anyhow::Result<u64> {
-        let session = Session::spawn()?;
+        let open_url: Option<engine::OpenUrl> = if browser.is_null() { None } else {
+            let vm = env.get_java_vm()?;
+            let handler = env.new_global_ref(browser)?;
+            Some(Box::new(move |url| {
+                let mut env = vm.attach_current_thread()?;
+                let argument = env.new_string(url)?;
+                let result = env.call_method(&handler, "test", "(Ljava/lang/Object;)Z", &[(&argument).into()]);
+                if env.exception_check()? {
+                    env.exception_clear()?;
+                    anyhow::bail!("Android could not open the URL");
+                }
+                Ok(result?.z()?)
+            }))
+        };
+        let session = Session::spawn_with_browser(open_url)?;
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         sessions()
             .lock()
@@ -124,7 +142,7 @@ pub extern "system" fn Java_dev_shulhi_rex_NativeBridge_awaitUpdate(
 ) -> jlong {
     std::panic::catch_unwind(|| {
         let notifier=sessions().lock().ok().and_then(|s|s.get(&(handle as u64)).map(|s|s.updates.clone()));
-        notifier.map_or(-1,|n|n.wait(after.max(0) as u64,timeout_ms.clamp(1,1000) as u64))
+        notifier.map_or(-1,|n|n.wait(after.max(0) as u64,timeout_ms.clamp(0,1000) as u64))
     }).unwrap_or(-1)
 }
 #[unsafe(no_mangle)]
@@ -188,6 +206,48 @@ pub extern "system" fn Java_dev_shulhi_rex_NativeBridge_uploadPoll(mut env:JNIEn
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_shulhi_rex_NativeBridge_uploadDestroy(_env:JNIEnv,_class:JClass,handle:jlong) {uploads::destroy(handle as u64);}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shulhi_rex_NativeBridge_browserDownloadSelection(
+    mut env: JNIEnv, _class: JClass, endpoint: JString, session: JString, browser: JString,
+) -> jstring {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<_> {
+        let url: String = env.get_string(&endpoint)?.into();
+        let session: String = env.get_string(&session)?.into();
+        let browser: String = env.get_string(&browser)?.into();
+        let endpoint = rex_core::transport::Endpoint::new(&url, std::time::Duration::from_secs(10))?;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        runtime.block_on(rex_core::download::selected_file(endpoint, &session, &browser))
+    }));
+    let reply = match result {
+        Ok(Ok((block, path))) => serde_json::json!({"block":block, "path":path}),
+        Ok(Err(error)) => serde_json::json!({"error":error.to_string()}),
+        Err(_) => serde_json::json!({"error":"Could not read the selected file."}),
+    };
+    string(&mut env, reply.to_string())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shulhi_rex_NativeBridge_browserFolder(
+    mut env: JNIEnv, _class: JClass, endpoint: JString, session: JString, browser: JString, path: JString, prefix: JString,
+) -> jstring {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<_> {
+        let url: String = env.get_string(&endpoint)?.into();
+        let session: String = env.get_string(&session)?.into();
+        let browser: String = env.get_string(&browser)?.into();
+        let path: String = env.get_string(&path)?.into();
+        let prefix: String = env.get_string(&prefix)?.into();
+        let endpoint = rex_core::transport::Endpoint::new(&url, std::time::Duration::from_secs(10))?;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        runtime.block_on(rex_core::download::browser_folder(endpoint, &session, &browser, &path, &prefix))
+    }));
+    let reply = match result {
+        Ok(Ok(listing)) => listing,
+        Ok(Err(error)) => serde_json::json!({"error":error.to_string()}),
+        Err(_) => serde_json::json!({"error":"Could not read this folder."}),
+    };
+    string(&mut env, reply.to_string())
+}
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_shulhi_rex_NativeBridge_downloadCreate(mut env:JNIEnv,_class:JClass,request:JString)->jlong {
@@ -270,4 +330,34 @@ pub extern "system" fn Java_dev_shulhi_rex_NativeBridge_probeServer(
         Err(_) => serde_json::json!({"error":"Connection check failed"}),
     };
     string(&mut env,response.to_string())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shulhi_rex_NativeBridge_alertReply(
+    mut env: JNIEnv, _class: JClass, request: JString,
+) -> jstring {
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<()> {
+        let raw: String=env.get_string(&request)?.into();
+        let request=serde_json::from_str(&raw)?;
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        runtime.block_on(async {tokio::time::timeout(std::time::Duration::from_secs(15),activity::reply(&request)).await?})
+    }));
+    string(&mut env,match result {
+        Ok(Ok(()))=>String::new(),
+        Ok(Err(error))=>error.to_string(),
+        Err(_)=>"Reply could not be confirmed".into(),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shulhi_rex_NativeBridge_alertPreview(
+    mut env: JNIEnv, _class: JClass, request: JString,
+) -> jstring {
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<String> {
+        let raw: String=env.get_string(&request)?.into();
+        let request=serde_json::from_str(&raw)?;
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        runtime.block_on(async {tokio::time::timeout(std::time::Duration::from_secs(4),activity::notification_preview(&request)).await?})
+    }));
+    string(&mut env,result.ok().and_then(Result::ok).unwrap_or_default())
 }

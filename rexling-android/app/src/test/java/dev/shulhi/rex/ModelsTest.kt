@@ -49,6 +49,12 @@ class ModelsTest {
         assertEquals(0L,TerminalScroll().available)
         assertEquals("\u001b[5~",TerminalInput.key("pageup"))
     }
+    @Test fun parsesAPaneShownForSomeoneElsesFocusMove() {
+        assertTrue(AppState.parse("""{"followed":true}""").followed)
+        assertTrue(AppState.parse("""{"focusMoved":true}""").focusMoved)
+        val state=AppState.parse("{}")
+        assertFalse(state.followed || state.focusMoved)
+    }
     @Test fun disconnectedStateAllowsMissingOptionalCollections() {
         val state = AppState.parse("""{"revision":1,"phase":"disconnected"}""")
         assertFalse(state.connected)
@@ -120,16 +126,6 @@ class ModelsTest {
         assertEquals(null,TailscaleHostname.normalize("phone-"))
         assertEquals(null,TailscaleHostname.normalize("my phone"))
         assertEquals(null,TailscaleHostname.normalize("phone.local"))
-    }
-
-    @Test fun tabBarLayoutRoundTripsAndFallsBackPerScreen() {
-        val left=TabBarLayout(TabBarPosition.LEFT,TabRailStyle.TITLES)
-        assertEquals(left,TabBarLayout.decode(left.encode(),TabBarLayout()))
-        val unfoldedDefault=TabBarLayout(style=TabRailStyle.TITLES)
-        assertEquals(unfoldedDefault,TabBarLayout.decode(null,unfoldedDefault))
-        assertEquals(TabBarLayout(),TabBarLayout.decode("SIDEWAYS,ICONS",TabBarLayout()))
-        assertEquals(TabBarLayout(TabBarPosition.RIGHT,TabRailStyle.ICONS),TabBarLayout.decode("RIGHT,BOGUS",TabBarLayout()))
-        assertEquals(false,TabBarLayout().side);assertEquals(true,left.side)
     }
 
     @Test fun tabWidthClassesFollowTheAppWindow() {

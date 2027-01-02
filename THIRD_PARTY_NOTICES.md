@@ -21,7 +21,7 @@ replace licenses or grant trademark rights for the following upstream material.
 | Haze backdrop blur | Apache 2.0; Chris Banes and contributors, pinned to 1.5.4; https://github.com/chrisbanes/haze |
 | Backdrop liquid glass and Shapes | Apache 2.0; Kyant, packaged from Maven Central; https://github.com/Kyant0/AndroidLiquidGlass and https://github.com/Kyant0/Shapes |
 | PNG decoder (`png` Rust crate) | MIT OR Apache 2.0; pinned in `rexling-core/Cargo.lock`; retained `assets/licenses/PNG_LICENSE-MIT.txt` and `PNG_LICENSE-APACHE.txt` |
-| Embedded Tailscale and SSH transport | Tailscale 1.104.1 (BSD-3-Clause), Go SSH crypto and transitive dependencies; pinned in `rexling-network/go.mod` and `go.sum`, full retained licenses in Android `assets/licenses/NETWORK_LICENSES.txt` |
+| Embedded Tailscale and SSH transport | Tailscale and Tailcat (BSD-3-Clause), Go SSH crypto and transitive dependencies; pinned in `rexling-network/go.mod` and `go.sum`, full retained licenses in Android `assets/licenses/NETWORK_LICENSES.txt` |
 | Rust / AndroidX / other dependencies | Their respective upstream licenses; pinned dependency versions in Cargo.lock and the Gradle manifests |
 
 The launcher artwork supplied for Rexling is retained with its preparation

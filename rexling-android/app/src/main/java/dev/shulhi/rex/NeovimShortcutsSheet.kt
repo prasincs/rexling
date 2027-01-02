@@ -86,21 +86,21 @@ private data class NeovimEditorRow(val id: String,val node: NeovimEditNode,val c
         Column(Modifier.fillMaxWidth().heightIn(max=620.dp).padding(horizontal=16.dp).padding(top=8.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             if(current==null) {
                 Row(Modifier.fillMaxWidth().toggleable(enabled,role=Role.Switch,onValueChange=onEnabled),verticalAlignment=Alignment.CenterVertically) {
-                    Text("Enable Neovim shortcuts",Modifier.weight(1f),style=SettingsType.row)
+                    Text("Enable Neovim shortcuts",Modifier.weight(1f),style=PreferenceType.row)
                     Switch(enabled,onCheckedChange=null)
                 }
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.45f)).clickable {options=true}.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Menu appearance",style=SettingsType.row)
-                        Text(if(layout==NeovimShortcutLayout.CIRCULAR) "${layout.label} · ${effect.label}" else layout.label,style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Menu appearance",style=PreferenceType.row)
+                        Text(if(layout==NeovimShortcutLayout.CIRCULAR) "${layout.label} · ${effect.label}" else layout.label,style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     ChromeSymbol(ChromeIcon.RIGHT,Modifier.size(16.dp),MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                Text("Hold and drag within a section",Modifier.weight(1f),style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                if(current==null) TextButton(onClick={renameId=null;groupDialog=true}) {Text("Add group",style=SettingsType.detail)}
-                TextButton(onClick={sourceId=null;sourceChild=null;editing=true}) {ChromeSymbol(ChromeIcon.ADD,Modifier.size(15.dp),MaterialTheme.colorScheme.primary);Spacer(Modifier.width(4.dp));Text("Add shortcut",style=SettingsType.detail)}
+                Text("Hold and drag within a section",Modifier.weight(1f),style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                if(current==null) TextButton(onClick={renameId=null;groupDialog=true}) {Text("Add group",style=PreferenceType.detail)}
+                TextButton(onClick={sourceId=null;sourceChild=null;editing=true}) {ChromeSymbol(ChromeIcon.ADD,Modifier.size(15.dp),MaterialTheme.colorScheme.primary);Spacer(Modifier.width(4.dp));Text("Add shortcut",style=PreferenceType.detail)}
             }
             LazyColumn(state=list,modifier=Modifier.fillMaxWidth().weight(1f,fill=false).heightIn(min=120.dp,max=380.dp).settingsTopHaze(list)
                 .semantics {contentDescription="Neovim shortcut list"}.pointerInput(groupId) {
@@ -125,15 +125,15 @@ private data class NeovimEditorRow(val id: String,val node: NeovimEditNode,val c
                         .clickable(role=Role.Button) {ungroupedExpanded=!ungroupedExpanded}
                         .semantics {contentDescription="Ungrouped shortcuts";stateDescription=if(ungroupedExpanded) "Expanded" else "Collapsed"}
                         .padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically) {
-                        Text("Ungrouped · ${nodes.count {it.group==null}}",Modifier.weight(1f),style=SettingsType.section,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Ungrouped · ${nodes.count {it.group==null}}",Modifier.weight(1f),style=PreferenceType.section,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         ChromeSymbol(ChromeIcon.CHEVRON,Modifier.size(16.dp).graphicsLayer {rotationZ=if(ungroupedExpanded) 180f else 0f},MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if(ungroupedExpanded && nodes.none {it.group==null}) Text("Shortcuts here appear directly on the menu.",Modifier.padding(start=4.dp,bottom=8.dp),style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    if(ungroupedExpanded && nodes.none {it.group==null}) Text("Shortcuts here appear directly on the menu.",Modifier.padding(start=4.dp,bottom=8.dp),style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if(rows.isEmpty() && current!=null) item {Text("Add a shortcut to this group.",Modifier.padding(12.dp),style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+                if(rows.isEmpty() && current!=null) item {Text("Add a shortcut to this group.",Modifier.padding(12.dp),style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)}
                 display.forEach {row->
                     if(current==null && row.group && row.id==display.firstOrNull {it.group}?.id) item(key="groups-heading") {
-                        Text("Groups",Modifier.padding(start=4.dp,top=8.dp,bottom=4.dp),style=SettingsType.section,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Groups",Modifier.padding(start=4.dp,top=8.dp,bottom=4.dp),style=PreferenceType.section,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     item(key=row.id) {
                     val title=if(row.group) row.node.group.orEmpty() else row.shortcut!!.label
@@ -143,8 +143,8 @@ private data class NeovimEditorRow(val id: String,val node: NeovimEditNode,val c
                         .semantics {contentDescription=if(row.group) "Open Neovim group $title" else "Edit Neovim shortcut $title"}
                         .padding(start=12.dp,top=6.dp,bottom=6.dp),verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                            Text(title,style=SettingsType.row,maxLines=1,overflow=TextOverflow.Ellipsis)
-                            if(row.group) Text("${row.node.shortcuts.size} shortcuts",style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(title,style=PreferenceType.row,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            if(row.group) Text("${row.node.shortcuts.size} shortcuts",style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             else NeovimShortcutChips(row.shortcut!!.keys)
                         }
                         if(row.group) ChromeButton(ChromeIcon.EDIT,"Rename Neovim group $title") {renameId=row.node.id;groupDialog=true}
@@ -159,13 +159,13 @@ private data class NeovimEditorRow(val id: String,val node: NeovimEditNode,val c
                     }
                 }
             }
-            error?.let {Text(it,style=SettingsType.detail,color=MaterialTheme.colorScheme.error)}
+            error?.let {Text(it,style=PreferenceType.detail,color=MaterialTheme.colorScheme.error)}
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-                TextButton(onClick={update(NeovimShortcutEditor.fromItems(NeovimShortcuts.defaults));groupId=null}) {Text("Reset defaults",style=SettingsType.detail)}
+                TextButton(onClick={update(NeovimShortcutEditor.fromItems(NeovimShortcuts.defaults));groupId=null}) {Text("Reset defaults",style=PreferenceType.detail)}
                 Button(onClick={runCatching {
                     NeovimShortcutEditor.validate(nodes,populated=true)
                     onSave(NeovimShortcuts.editorText(NeovimShortcutEditor.flatten(nodes)))
-                }.fold(onSuccess={error=it;if(it==null) onClose()},onFailure={error=it.message})}) {Text("Save",style=SettingsType.row)}
+                }.fold(onSuccess={error=it;if(it==null) onClose()},onFailure={error=it.message})}) {Text("Save",style=PreferenceType.row)}
             }
         }
     }
@@ -184,7 +184,7 @@ private data class NeovimEditorRow(val id: String,val node: NeovimEditNode,val c
 @Composable private fun NeovimGroupDialog(initial: String,onClose: ()->Unit,onSave: (String)->String?) {
     var name by rememberSaveable {mutableStateOf(initial)}
     var error by remember {mutableStateOf<String?>(null)}
-    AlertDialog(onDismissRequest=onClose,title={Text(if(initial.isEmpty()) "Add group" else "Rename group",style=SettingsType.row)},text={
-        Column {OutlinedTextField(name,{name=it;error=null},label={Text("Group name")},singleLine=true);error?.let {Text(it,style=SettingsType.detail,color=MaterialTheme.colorScheme.error)}}
+    RexAlertDialog(onDismissRequest=onClose,title={Text(if(initial.isEmpty()) "Add group" else "Rename group",style=PreferenceType.row)},text={
+        Column {OutlinedTextField(name,{name=it;error=null},label={Text("Group name")},singleLine=true);error?.let {Text(it,style=PreferenceType.detail,color=MaterialTheme.colorScheme.error)}}
     },confirmButton={TextButton(onClick={error=onSave(name)}) {Text("Done")}},dismissButton={TextButton(onClick=onClose) {Text("Cancel")}})
 }

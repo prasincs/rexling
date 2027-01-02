@@ -1,0 +1,1 @@
+**Before updating:** This release removes Classic UI, including the setting to switch back. If you prefer Classic UI, skip this update and stay on [Rexling 2026.12.24 (build 193)](https://github.com/shulhi/rexling/releases/tag/2026.12.24-build193-fe401bfb0f). Updating switches you to Material 3 Expressive.

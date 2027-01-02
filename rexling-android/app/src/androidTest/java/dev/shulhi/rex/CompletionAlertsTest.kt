@@ -35,7 +35,9 @@ class CompletionAlertsTest {
         private val state=AtomicReference(JSONObject().put("state","done").put("msg","Old completion").put("updated_at","old"))
         private val liveTitle=AtomicReference("")
         private val sockets=CopyOnWriteArrayList<Pair<WebSocket,java.util.concurrent.atomic.AtomicInteger>>()
+        val attached=java.util.concurrent.ConcurrentHashMap.newKeySet<WebSocket>()
         val calls=CopyOnWriteArrayList<String>()
+        val inputs=CopyOnWriteArrayList<JSONObject>()
         private val server=MockWebServer().apply {
             dispatcher=object: Dispatcher() {
                 override fun dispatch(request: RecordedRequest)=MockResponse().setHeader("Sec-WebSocket-Protocol","rex.control.v1")
@@ -48,25 +50,30 @@ class CompletionAlertsTest {
                                 return
                             }
                             val method=request.getString("method");calls+=method
+                            if(method=="session.attach_all" && request.optJSONObject("payload")?.optString("event_scope")=="all") attached+=webSocket
                             val payload=when(method) {
+                                "com.superlogical.terminal.input"->{inputs+=request;JSONObject().put("bytes_written",10)}
                                 "session.attach_all","session.list"->JSONObject("""{"sessions":[{"session_id":"s","label":"Test session"}]}""")
                                 "server.whoami"->JSONObject("""{"principal":{"display":"Loopback"}}""")
                                 "session.view"->JSONObject("""{"windows":[{"window_id":"w","label":"Test tab","layers":[{"blocks":[{"block_id":"b","label":"Test pane","creator_name":"com.superlogical.terminal"}]}]}]}""")
                                 "com.superlogical.terminal.program_status"->JSONObject().put("records",JSONArray().put(JSONObject(state.get().toString()).put("id","").put("title","Fixture task").put("owner",JSONObject().put("pid",1).put("name","codex"))))
+                                "com.superlogical.terminal.format"->JSONObject().put("content","› Previous prompt\n\n• Which dinosaur should be Rexling’s mascot?\n\n› Ask Codex to do anything").put("eof",true)
                                 "com.superlogical.terminal.title"->JSONObject().put("title",liveTitle.get()).put("owner",JSONObject().put("pid",1).put("name","codex"))
                                 "com.superlogical.terminal.process"->JSONObject("""{"foreground":{"pid":1,"name":"codex"}}""")
                                 else->JSONObject()
                             }
                             webSocket.send(JSONObject().put("type","response").put("id",request.getString("id")).put("payload",payload).toString())
                         }
-                        override fun onClosed(webSocket: WebSocket,code: Int,reason: String) {sockets.removeAll {it.first===webSocket}}
+                        override fun onFailure(webSocket: WebSocket,t: Throwable,response: okhttp3.Response?) {attached.remove(webSocket);sockets.removeAll {it.first===webSocket}}
+                        override fun onClosing(webSocket: WebSocket,code: Int,reason: String) {webSocket.close(code,null)}
+                        override fun onClosed(webSocket: WebSocket,code: Int,reason: String) {attached.remove(webSocket);sockets.removeAll {it.first===webSocket}}
                     })
             }
             start(java.net.InetAddress.getByName("127.0.0.1"),0)
         }
         val endpoint get()=server.url("/").toString().trimEnd('/')
-        fun report(status: String,version: String) {
-            state.set(JSONObject().put("state",status).put("msg",version).put("updated_at",version))
+        fun report(status: String,version: String,message: String=version) {
+            state.set(JSONObject().put("state",status).put("msg",message).put("updated_at",version))
             changed("program_status_changed",JSONObject())
         }
         fun title(value: String) {
@@ -81,6 +88,49 @@ class CompletionAlertsTest {
         }
         override fun close() {sockets.forEach {runCatching {it.first.close(1000,"Fixture finished")}};server.shutdown()}
     }
+    @Test fun retainedConnectionCarriesAlertsUntilExpiry() {
+        Peer().use {peer->
+            val terminal=NativeBridge.create()
+            val monitor=NativeBridge.create()
+            fun command(handle: Long,value: JSONObject) {
+                assertEquals("",NativeBridge.command(handle,value.toString()))
+            }
+            fun snapshot(handle: Long)=JSONObject(NativeBridge.poll(handle,0).ifBlank {"{}"})
+            fun observed(message: String)=snapshot(monitor).optJSONArray("activity")?.optJSONObject(0)?.optString("message")==message
+            try {
+                val connect=JSONObject().put("type","connect").put("server",peer.endpoint)
+                command(terminal,connect)
+                command(monitor,JSONObject().put("type","monitor").put("host","test-host"))
+                command(monitor,connect)
+                until("Two independent connections must start") {peer.attached.size==2 && observed("Old completion")}
+                command(terminal,JSONObject().put("type","pause").put("keepAliveSeconds",60).put("alertHost","test-host"))
+                until("Monitor should borrow the retained socket") {snapshot(monitor).optBoolean("sharedAlertConnection") && peer.attached.size==1}
+                val warmSocket=peer.attached.single()
+                command(terminal,JSONObject().put("type","resume"))
+                until("Warm return must reuse the terminal socket and restore the monitor") {
+                    snapshot(terminal).optString("phase")=="connected" && !snapshot(monitor).optBoolean("sharedAlertConnection") &&
+                        peer.attached.size==2 && warmSocket in peer.attached
+                }
+                command(terminal,JSONObject().put("type","pause").put("keepAliveSeconds",6).put("alertHost","test-host"))
+                until("The monitor must release its dedicated connection") {
+                    snapshot(monitor).optBoolean("sharedAlertConnection") && peer.attached.size==1
+                }
+                val sharedSocket=peer.attached.single()
+                peer.report("blocked","shared question")
+                until("Missing event from retained connection") {observed("shared question")}
+                until("Dedicated monitor did not reconnect after expiry") {
+                    !snapshot(monitor).optBoolean("sharedAlertConnection") && snapshot(monitor).optString("phase")=="connected" &&
+                        peer.attached.size==1 && sharedSocket !in peer.attached
+                }
+                peer.report("done","after expiry")
+                until("Missing event after keep-open expiry") {observed("after expiry")}
+            } finally {
+                NativeBridge.destroy(terminal)
+                NativeBridge.destroy(monitor)
+            }
+        }
+    }
+
     @Test fun newCompletionsNotifyInBackgroundAndScreenOffWithoutReplayingHistory() {
         val prefs=BackgroundAlerts.preferences(context);val original=prefs.all.toMap()
         val manager=context.getSystemService(NotificationManager::class.java)
@@ -90,7 +140,7 @@ class CompletionAlertsTest {
             fun alerts()=manager.activeNotifications.filter {it.id==BackgroundMonitorService.ATTENTION_ID}
             try {
                 context.stopService(Intent(context,BackgroundMonitorService::class.java));Thread.sleep(250)
-                prefs.edit().clear().commit()
+                prefs.edit().clear().putBoolean(CodexAttentionPolicy.ENABLED,false).commit()
                 instrumentation.uiAutomation.executeShellCommand("pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS").close()
                 scenario=ActivityScenario.launch(MainActivity::class.java)
                 val profile=ServerProfile.create("Loopback",peer.endpoint,"completion-fixture")
@@ -106,30 +156,64 @@ class CompletionAlertsTest {
                 peer.report("working","background work");until("Background work missing") {ledger().contains("state:working")}
                 peer.report("done","background result");until("Finished notification missing") {alerts().size==1}
                 val first=alerts().single()
-                assertTrue(first.notification.extras.getString(Notification.EXTRA_TITLE)!!.startsWith("Finished"))
+                assertEquals("Test pane",first.notification.extras.getString(Notification.EXTRA_TITLE))
+                assertEquals("Loopback · Test session",first.notification.extras.getString(Notification.EXTRA_SUB_TEXT))
+                assertEquals("background result",first.notification.extras.getString(Notification.EXTRA_TEXT))
+                assertEquals("background result",first.notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
                 assertEquals(Notification.VISIBILITY_PRIVATE,first.notification.visibility)
-                assertEquals("Rexling task finished",first.notification.publicVersion.extras.getString(Notification.EXTRA_TITLE))
+                assertEquals("Task finished",first.notification.publicVersion.extras.getString(Notification.EXTRA_TITLE))
+                val action=first.notification.actions.single()
+                assertEquals("Reply",action.title)
+                val fill=Intent()
+                android.app.RemoteInput.addResultsToIntent(action.remoteInputs,fill,android.os.Bundle().apply {
+                    putCharSequence(action.remoteInputs.single().resultKey,"Continue please")
+                })
+                action.actionIntent.send(context,0,fill)
+                until("Inline reply was not delivered") {peer.inputs.isNotEmpty()}
+                val input=peer.inputs.single().getJSONObject("payload")
+                assertEquals("s",input.getString("session_id"))
+                assertEquals("b",input.getString("block_id"))
+                val parts=input.getJSONObject("args").getJSONArray("parts")
+                assertEquals("Continue please",parts.getJSONObject(0).getString("paste"))
+                assertEquals("enter",parts.getJSONObject(1).getString("key"))
+                until("Reply acknowledgment missing") {alerts().singleOrNull()?.notification?.extras?.getString(Notification.EXTRA_TEXT)=="Reply sent"}
+                val replied=alerts().single()
                 peer.report("idle","report cleared");until("Idle report missing") {ledger().contains("state:idle")}
-                assertEquals("Completion must remain readable after its report clears",first.postTime,alerts().single().postTime)
+                assertEquals("Completion must remain readable after its report clears",replied.postTime,alerts().single().postTime)
                 scenario!!.moveToState(Lifecycle.State.RESUMED)
                 until("Foreground must clear alerts") {alerts().isEmpty()}
                 instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_SLEEP").use {android.os.ParcelFileDescriptor.AutoCloseInputStream(it).readBytes()}
                 until("Screen did not sleep") {!context.getSystemService(PowerManager::class.java).isInteractive}
                 peer.report("working","locked work");until("Locked work missing") {ledger().contains("state:working")}
-                peer.report("done","locked result");until("Screen-off completion notification missing") {alerts().size==1}
+                peer.report("done","locked result","");until("Screen-off completion notification missing") {alerts().size==1}
+                until("Codex reply preview missing") {alerts().singleOrNull()?.notification?.extras?.getString(Notification.EXTRA_TEXT)=="Which dinosaur should be Rexling’s mascot?"}
                 val locked=alerts().single()
-                peer.report("done","locked result");Thread.sleep(1500)
+                assertEquals("Reply",locked.notification.actions.single().title)
+                peer.report("done","locked result","");Thread.sleep(1500)
                 assertEquals("Unchanged completion reposted",locked.postTime,alerts().single().postTime)
                 instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_WAKEUP").close()
                 scenario!!.moveToState(Lifecycle.State.RESUMED);until("Clear old completion") {alerts().isEmpty()}
+                prefs.edit().putBoolean(BackgroundAlerts.NEEDS_YOU_ONLY,true).commit()
+                scenario!!.moveToState(Lifecycle.State.CREATED)
+                peer.report("error","filtered error")
+                until("Filtered error was not consumed") {ledger().contains("attention:")}
+                peer.report("done","filtered completion")
+                until("Filtered completion was not consumed") {ledger().contains("done:")}
+                assertTrue("Needs you only must suppress errors and completions",alerts().isEmpty())
+                peer.report("done","conversation question","")
+                until("Needs you only missed the final question") {alerts().size==1}
+                val fromChat=alerts().single().notification
+                assertEquals("Which dinosaur should be Rexling’s mascot?",fromChat.extras.getString(Notification.EXTRA_TEXT))
+                assertEquals("Reply",fromChat.actions.single().title)
+                scenario!!.moveToState(Lifecycle.State.RESUMED)
                 peer.report("working","codex question");until("Codex work missing") {ledger().contains("state:working")}
                 scenario!!.moveToState(Lifecycle.State.CREATED)
                 peer.title("[!] Action Required | Fixture task");Thread.sleep(1500)
-                assertTrue("Experimental fallback must default off",alerts().isEmpty())
+                assertTrue("An explicitly disabled fallback must not notify",alerts().isEmpty())
                 prefs.edit().putBoolean(CodexAttentionPolicy.ENABLED,true).commit()
                 until("Codex title attention did not alert") {alerts().size==1}
                 val question=alerts().single()
-                assertTrue(question.notification.extras.getString(Notification.EXTRA_TITLE)!!.startsWith("Needs you"))
+                assertEquals("Loopback · Test session",question.notification.extras.getString(Notification.EXTRA_SUB_TEXT))
                 peer.title("[ . ] Action Required | Fixture task");Thread.sleep(1200)
                 assertEquals("Animated attention title must not repost",question.postTime,alerts().single().postTime)
                 peer.title("⠋ Fixture task");until("Resuming Codex must clear its alert") {alerts().isEmpty()}

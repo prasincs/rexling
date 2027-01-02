@@ -17,6 +17,8 @@ internal class PaneActivation {
             attempted=key
             return false
         }
+        // The user didn't open this pane; claiming it would resize it under the client that moved here.
+        if(state.followed) return false
         if(state.screen==null || state.error.isNotBlank() || size.first<=0 || size.second<=0) return false
         if(key==attempted) return false
         attempted=key

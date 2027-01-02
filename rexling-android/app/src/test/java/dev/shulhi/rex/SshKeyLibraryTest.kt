@@ -7,11 +7,12 @@ import org.junit.Test
 class SshKeyLibraryTest {
     @Test fun oneSecretCanServeMultipleEndpointsWithoutDuplication() {
         val library=SshKeyLibrary()
-        val id=library.add("Work","SHA256:test","ssh-ed25519","encrypted-once")
+        val id=library.add("Work","SHA256:test","ssh-mldsa44-ed25519","encrypted-once")
         library.assign("ssh://a",id);library.assign("ssh://b",id)
         val restored=SshKeyLibrary(library.encode())
         assertEquals(id,restored.selected("ssh://a"));assertEquals(id,restored.selected("ssh://b"))
-        assertEquals(1,restored.list().size);assertEquals("encrypted-once",restored.secret(id))
+        assertEquals(SshKeyInfo(id,"Work","SHA256:test","ssh-mldsa44-ed25519"),restored.list().single())
+        assertEquals("encrypted-once",restored.secret(id))
         assertEquals(2,restored.endpoints(id).size)
     }
     @Test fun importingTheSameIdentityReusesItsNameAndSecret() {

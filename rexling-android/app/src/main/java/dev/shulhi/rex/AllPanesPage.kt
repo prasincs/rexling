@@ -105,38 +105,44 @@ internal val ColorScheme.switcherSearchTint: Color
             if (missedPane) "That pane is unavailable. Refresh to update the list." else "Some pane details are unavailable. Refresh to try again.",
             Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = SettingsType.paneDetail, color = colors.onSurfaceVariant,
         )
-        LazyColumn(
-            Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (results.isEmpty() && !loading) item {
-                Text(
-                    if (sources.isEmpty()) "No servers connected" else if (search.isBlank()) "No panes available" else "No matching panes",
-                    Modifier.padding(vertical = 16.dp), style = SettingsType.paneTitle, color = colors.onSurfaceVariant,
-                )
-            }
-            for ((server, sessions) in results) {
-                item(key = "pane-server:${server.id}") {
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ServerGlyph(server.icon, Modifier.size(16.dp))
-                        Text(server.label, style = SettingsType.section, color = colors.onSurfaceVariant,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val fadeHeight=48.dp
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            LazyColumn(
+                Modifier.fillMaxSize().then(if(fadeHeight > 0.dp) Modifier.background(colors.surface)
+                    else Modifier), contentPadding = PaddingValues(start=16.dp,end=16.dp,top=8.dp,bottom=8.dp+fadeHeight),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (results.isEmpty() && !loading) item {
+                    Text(
+                        if (sources.isEmpty()) "No servers connected" else if (search.isBlank()) "No panes available" else "No matching panes",
+                        Modifier.padding(vertical = 16.dp), style = SettingsType.paneTitle, color = colors.onSurfaceVariant,
+                    )
+                }
+                for ((server, sessions) in results) {
+                    item(key = "pane-server:${server.id}") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ServerGlyph(server.icon, Modifier.size(16.dp))
+                            Text(server.label, style = SettingsType.section, color = colors.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    for ((session, panes) in sessions) {
+                        item(key = "pane-session:${sessionKey(server.id, session.id)}") {
+                            Text(session.label, Modifier.padding(start = 4.dp, top = 4.dp), style = SettingsType.paneDetail,
+                                color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        items(panes, key = { "pane:${it.key}" }) { target ->
+                            val current = server.id == currentServer && session.id == currentSession && target.pane.block == currentBlock
+                            PaneCatalogRow(target, current) { missedPane = !onOpen(target) }
+                        }
                     }
                 }
-                for ((session, panes) in sessions) {
-                    item(key = "pane-session:${sessionKey(server.id, session.id)}") {
-                        Text(session.label, Modifier.padding(start = 4.dp, top = 4.dp), style = SettingsType.paneDetail,
-                            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    items(panes, key = { "pane:${it.key}" }) { target ->
-                        val current = server.id == currentServer && session.id == currentSession && target.pane.block == currentBlock
-                        PaneCatalogRow(target, current) { missedPane = !onOpen(target) }
-                    }
-                }
             }
+            if (fadeHeight > 0.dp) Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(fadeHeight)
+                .surfaceEdgeFade(colors.surface, atTop = false))
         }
     }
 }

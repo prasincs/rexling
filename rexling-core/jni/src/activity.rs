@@ -12,6 +12,9 @@ fn stable_title(value: &str)->String {
     let mut chars=value.chars();let first=chars.next();
     if first.is_some_and(|c|('\u{2800}'..='\u{28ff}').contains(&c)) && chars.clone().next().is_some_and(char::is_whitespace) {chars.as_str().trim_start().to_owned()} else {value.to_owned()}
 }
+fn reply_agent(value: &str) -> bool {
+    matches!(value.rsplit('/').next().unwrap_or(value), "codex" | "claude" | "claude-code" | "omp" | "oh-my-pi")
+}
 /// Codex's explicit attention title, not arbitrary task text containing those words.
 pub(crate) fn codex_attention_title(title: &str)->bool {
     let Some(rest)=title.strip_prefix('[') else {return false;};
@@ -34,11 +37,14 @@ pub fn records(process: &Value,status: &Value,title: &Value,session: &Value,wind
         let live=if root && owner["pid"].is_number() && owner["pid"]==foreground["pid"] && owner["name"]==foreground["name"] {super::engine::program_title(process,status,title)} else {String::new()};
         let label=stable_title(&if !live.is_empty() {live} else {label});
         let mut item=json!({"session":session["session_id"],"sessionLabel":plain(&session["label"],256),
-            "window":window["window_id"],"windowLabel":plain(&window["label"],256),
+            "window":window["window_id"],"windowLabel":plain(&window["label"],256),"windowNumber":window["number"],
             "block":block["block_id"],"blockLabel":plain(&block["label"],256),
             "id":plain(&record["id"],128),"app":app,"owner":plain(&owner["name"],64),"ownerPid":owner["pid"],"reportedTitle":plain(&record["title"],256),
             "title":label,"message":plain(&record["msg"],2048),"state":state,"kind":plain(&record["kind"],32),
             "progress":record["progress"].as_u64().filter(|p|*p<=100),"updatedAt":plain(&record["updated_at"],64)});
+        item["canReply"]=json!(root && (state=="done" || (state=="blocked" && record["kind"]=="question"))
+            && owner["pid"].as_u64().is_some_and(|pid|pid>0) && owner["pid"]==foreground["pid"]
+            && owner["name"]==foreground["name"] && (reply_agent(app) || reply_agent(owner["name"].as_str().unwrap_or(""))));
         let eligible=root && state=="working" && owner["name"]=="codex" && owner["pid"].is_number() &&
             owner["pid"]==foreground["pid"] && owner["name"]==foreground["name"];
         item["codexTitleEligible"]=json!(eligible);
@@ -95,30 +101,122 @@ async fn read(control: &mut Control,pane: &Value)->Result<Vec<Value>> {
     let title=control.terminal(sid,bid,"title",json!({})).await.unwrap_or(Value::Null);
     Ok(records(&process,&status,&title,session,window,block))
 }
+// Read only a finished Codex turn immediately above its empty composer. Terminal
+// chrome and command output also use bullets, so discard unrecognized boundaries.
+fn codex_reply_preview(screen: &str) -> Option<String> {
+    let lines: Vec<_> = screen.lines().collect();
+    let prompt = lines.iter().rposition(|line| line.starts_with('›'))?;
+    let composer = lines[prompt].trim_start_matches('›').trim();
+    if !(composer.is_empty() || composer.starts_with("Ask Codex") || composer.starts_with("Type a message")) {
+        return None;
+    }
+    let start = lines[..prompt].iter().rposition(|line| line.starts_with("• ") || line.starts_with('›'))?;
+    let first = lines[start].strip_prefix("• ")?.trim();
+    if first.is_empty() || first.starts_with("Worked for ") { return None; }
+    let mut message = first.to_owned();
+    let mut paragraph_break = false;
+    for line in &lines[start + 1..prompt] {
+        let text = line.trim();
+        if text.is_empty() {paragraph_break=true;continue;}
+        if text.starts_with("Worked for ") {break;}
+        if !line.starts_with("  ") || text.starts_with(['└','▸','│','↳']) {return None;}
+        message.push(if paragraph_break {'\n'} else {' '});
+        message.push_str(text);
+        paragraph_break=false;
+    }
+    Some(message.chars().filter(|c|*c=='\n' || !c.is_control()).take(640).collect())
+}
+
+pub async fn notification_preview(request: &Value) -> Result<String> {
+    let endpoint=Endpoint::new(request["endpoint"].as_str().context("Missing host")?,Duration::from_secs(3))?;
+    let session=request["session"].as_str().context("Missing session")?;
+    let block=request["block"].as_str().context("Missing block")?;
+    let mut control=Control::connect_reply(endpoint).await?;
+    control.call("session.attach_all",json!({"event_scope":"session"})).await?;
+    let screen=control.terminal(session,block,"format",json!({"area":{"from":{"tag":"active","x":0,"y":0}},
+        "trim":true,"unwrap":true,"max_bytes":16384})).await?;
+    if !screen["id"].is_null() || screen["eof"]==false {return Ok(String::new());}
+    let Some(message)=screen["content"].as_str().and_then(codex_reply_preview) else {return Ok(String::new());};
+    let status=control.terminal(session,block,"program_status",json!({})).await?;
+    let process=control.terminal(session,block,"process",json!({})).await?;
+    let live=records(&process,&status,&Value::Null,&Value::Null,&Value::Null,&Value::Null);
+    let matches=live.iter().any(|r| r["canReply"]==true && r["state"]=="done" && r["message"]==""
+        && r["attentionVersion"]==request["version"] && (r["app"]=="codex" || r["owner"]=="codex"));
+    Ok(if matches {message} else {String::new()})
+}
+
+/// A single user-initiated input operation. Never take ownership or retry a write.
+pub async fn reply(request: &Value) -> Result<()> {
+    let field=|name: &str| request[name].as_str().filter(|s|!s.is_empty()).context("Incomplete alert destination");
+    let session=field("session")?;
+    let block=field("block")?;
+    let version=field("version")?;
+    let text=field("text")?;
+    anyhow::ensure!(text.chars().count()<=4096 && !text.chars().any(char::is_control), "Use a single-line reply up to 4096 characters");
+    let endpoint=Endpoint::new(field("endpoint")?,Duration::from_secs(6))?;
+    let mut control=Control::connect_reply(endpoint).await?;
+    control.call("session.attach_all",json!({"event_scope":"session"})).await?;
+    let status=control.terminal(session,block,"program_status",json!({})).await?;
+    let process=control.terminal(session,block,"process",json!({})).await?;
+    let live=records(&process,&status,&Value::Null,&json!({"session_id":session}),&Value::Null,&json!({"block_id":block}));
+    anyhow::ensure!(live.iter().any(|r| r["canReply"]==true && r["attentionVersion"]==version),
+        "The agent or task has changed. Open the pane to continue.");
+    control.terminal(session,block,"input",json!({"parts":[{"paste":text},{"key":"enter"}]})).await?;
+    Ok(())
+}
+
 pub async fn scan(endpoint: Endpoint)->Result<Value> {
     tokio::time::timeout(Duration::from_secs(15),async {
         let (mut control,sessions)=open(endpoint).await?;
         let mut items=Vec::new();let mut panes=Vec::new();let mut partial=false;
+        // A session stays unresolved until its complete pane list has been visited.
+        let mut unresolved: std::collections::BTreeSet<_> = sessions.as_array().into_iter().flatten()
+            .filter_map(|s| s["session_id"].as_str()).collect();
+        let mut failed_panes=Vec::new();
         let deadline=tokio::time::Instant::now()+Duration::from_secs(10);
         'sessions: for (index,session) in sessions.as_array().into_iter().flatten().enumerate() {
             if index>=64 || panes.len()>=256 || tokio::time::Instant::now()>deadline {partial=true;break;}
             let Some(sid)=session["session_id"].as_str() else {continue;};
             let view=match control.call("session.view",json!({"session_id":sid})).await {Ok(v)=>v,Err(_)=>{partial=true;continue;}};
-            for window in view["windows"].as_array().into_iter().flatten() {
+            for (index,window) in view["windows"].as_array().into_iter().flatten().enumerate() {
                 for block in window["layers"].as_array().into_iter().flatten().flat_map(|l|l["blocks"].as_array().into_iter().flatten()) {
                     if block["creator_name"]!="com.superlogical.terminal" {continue;}
                     if panes.len()>=256 || items.len()>=1024 || tokio::time::Instant::now()>deadline {partial=true;break 'sessions;}
                     let pane=json!({"session":{"session_id":sid,"label":plain(&session["label"],256)},
-                        "window":{"window_id":window["window_id"],"label":plain(&window["label"],256)},
+                        "window":{"window_id":window["window_id"],"number":index+1,"label":plain(&window["label"],256)},
                         "block":{"block_id":block["block_id"],"label":plain(&block["label"],256)}});
-                    match read(&mut control,&pane).await {Ok(records)=>items.extend(records.into_iter().take(1024-items.len())),Err(_)=>partial=true}
+                    match read(&mut control,&pane).await {
+                        Ok(records)=>items.extend(records.into_iter().take(1024-items.len())),
+                        Err(_)=>{partial=true;failed_panes.push(pane_key(sid,block["block_id"].as_str().unwrap_or("")));}
+                    }
                     panes.push(pane);
                 }
             }
+            unresolved.remove(sid);
         }
         let _=control.close().await;
-        Ok::<_,anyhow::Error>(json!({"full":true,"items":items,"panes":panes,"partial":partial}))
+        Ok::<_,anyhow::Error>(json!({"unresolved":unresolved,"failed":failed_panes,"full":true,"items":items,"panes":panes,"partial":partial}))
     }).await.context("Activity refresh timed out")?
+}
+/// A failed read is not evidence that the pane's unread activity was cleared.
+pub fn full_scan_items(scan: &Value, previous: &Value)->Value {
+    if scan["partial"]!=true {return scan["items"].clone();}
+    use std::collections::BTreeSet;
+    let ids=|field: &str| scan[field].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<BTreeSet<_>>();
+    let unresolved=ids("unresolved");
+    let failed=ids("failed");
+    let visited: BTreeSet<_>=scan["panes"].as_array().into_iter().flatten().map(|p|
+        pane_key(p["session"]["session_id"].as_str().unwrap_or(""),p["block"]["block_id"].as_str().unwrap_or(""))).collect();
+    let mut items=scan["items"].as_array().cloned().unwrap_or_default();
+    for record in previous.as_array().into_iter().flatten() {
+        if items.len()>=1024 {break;}
+        let session=record["session"].as_str().unwrap_or("");
+        let key=pane_key(session,record["block"].as_str().unwrap_or(""));
+        if failed.contains(key.as_str()) || (unresolved.contains(session) && !visited.contains(&key)) {
+            items.push(record.clone());
+        }
+    }
+    Value::Array(items)
 }
 pub async fn refresh(endpoint: Endpoint,panes: Vec<Value>)->Result<Value> {
     tokio::time::timeout(Duration::from_secs(15),async {
@@ -136,6 +234,51 @@ pub async fn refresh(endpoint: Endpoint,panes: Vec<Value>)->Result<Value> {
 }
 #[cfg(test)] mod tests {
     use super::*;
+    #[test]
+    fn partial_scan_preserves_unread_only_for_unreadable_panes() {
+        let previous=json!([{"session":"s","block":"failed"},{"session":"s","block":"cleared"},
+            {"session":"s","block":"unvisited"},{"session":"deleted","block":"old"}]);
+        let scan=json!({"partial":true,"unresolved":["s"],"failed":[pane_key("s","failed")],"items":[],
+            "panes":[{"session":{"session_id":"s"},"block":{"block_id":"failed"}},
+                     {"session":{"session_id":"s"},"block":{"block_id":"cleared"}}]});
+        assert_eq!(full_scan_items(&scan,&previous),json!([previous[0],previous[2]]));
+        assert_eq!(full_scan_items(&json!({"partial":false,"items":[]}),&previous),json!([]));
+    }
+    #[test]
+    fn codex_preview_skips_tools_and_prior_turns() {
+        let turn="› ask me anything\n\n• Which dinosaur should be\n  Rexling’s mascot?\n\n  Worked for 1s · 8:09 AM\n\n› Ask Codex to do anything\n";
+        assert_eq!(codex_reply_preview(turn).as_deref(),Some("Which dinosaur should be Rexling’s mascot?"));
+        assert!(codex_reply_preview("• Ran a command\n  └ output\n› Ask Codex to do anything").is_none());
+        assert!(codex_reply_preview("• Old answer\n› Another question\n› Ask Codex to do anything").is_none());
+    }
+    #[tokio::test]
+    #[ignore = "requires an explicitly supplied isolated Rex server"]
+    async fn live_notification_reply_reaches_the_addressed_reader() {
+        let server=std::env::var("REX_TEST_SERVER").unwrap();
+        let endpoint=Endpoint::new(&server,Duration::from_secs(5)).unwrap();
+        let mut setup=Control::connect_workspace(endpoint.clone(),None).await.unwrap();
+        let script=r#"printf '\033]7501;state=done:app=codex\007\n• Which dinosaur?\n\n› Ask Codex to do anything\n'; IFS= read -r reply; if [ "$reply" = "Continue please" ]; then printf '\033]7501;state=working:app=codex\007'; fi; exec sleep 10"#;
+        let session=setup.call("session.create",json!({"initial_windows":[{"layout":{"block":{"flavor":"com.superlogical.terminal.shell",
+            "options":{"shell":"none","command":["/bin/sh","-c",script]}}}}]})).await.unwrap();
+        let id=&session["session_id"];
+        let block=&session["initial_windows"][0]["block_ids"][0];
+        let record=tokio::time::timeout(Duration::from_secs(6),async {
+            loop {
+                let snapshot=scan(endpoint.clone()).await.unwrap();
+                if let Some(r)=snapshot["items"].as_array().unwrap().iter().find(|r| r["block"]==*block && r["canReply"]==true) {break r.clone()}
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+        }).await.unwrap();
+        let mut request=json!({"endpoint":server,"session":id,"block":block,"version":"stale","text":"Continue please"});
+        assert!(reply(&request).await.is_err());
+        request["version"]=record["attentionVersion"].clone();
+        assert_eq!(notification_preview(&request).await.unwrap(),"Which dinosaur?");
+        reply(&request).await.unwrap();
+        setup.attach(id.as_str().unwrap()).await.unwrap();
+        let status=setup.terminal(id.as_str().unwrap(),block.as_str().unwrap(),"program_status",json!({})).await.unwrap();
+        assert_eq!(status["records"][0]["state"],"working");
+        setup.call("session.destroy",json!({"session_id":id})).await.unwrap();
+    }
     #[test] fn live_owners_are_checked_but_completed_records_survive_exit() {
         let process=json!({"foreground":{"pid":2,"name":"fish"}});
         let status=json!({"records":[

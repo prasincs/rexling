@@ -1,6 +1,7 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Dark twin of values/styles.xml: the canvas and bar glyphs of the built-in dark theme,
          so the first frame matches what RexTheme draws a moment later. -->
+    <color name="expressive_launch_surface">#17181B</color>
     <color name="launch_canvas">#090c11</color>
     <style name="Theme.Rex" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/launch_canvas</item>

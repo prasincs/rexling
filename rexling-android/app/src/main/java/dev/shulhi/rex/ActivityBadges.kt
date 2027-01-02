@@ -1,7 +1,9 @@
 package dev.shulhi.rex
 
 /** Unread presentation only; never marks records seen or changes notification delivery. */
-internal data class ActivityBadges(val tabs: Map<String,Int> = emptyMap(),val elsewhere: Int=0,val panes: Map<String,Int> = emptyMap())
+internal data class ActivityBadges(val tabs: Map<String,Int> = emptyMap(),val elsewhere: Int=0,val panes: Map<String,Int> = emptyMap()) {
+    fun outsideTab(currentTab: String) = elsewhere + tabs.entries.sumOf { (tab,count) -> if(tab==currentTab) 0 else count }
+}
 internal data class SidebarTabActivity(val unread: Int,val working: Boolean,val progress: TerminalProgress?)
 
 internal object ActivityBadgePolicy {

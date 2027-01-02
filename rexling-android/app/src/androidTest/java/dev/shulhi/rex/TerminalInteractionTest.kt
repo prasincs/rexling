@@ -207,27 +207,27 @@ class TerminalInteractionTest {
         assertTrue("Dinosaur artwork missing from launcher icon",colored>1000)
         File(context.cacheDir,"rexlet-launcher-preview.png").outputStream().use {bitmap.compress(Bitmap.CompressFormat.PNG,100,it)}
     }
-    @Test fun launcherPortraitReachesTheBottomOfTheMaskWithoutAWhiteGap() {
-        val context=InstrumentationRegistry.getInstrumentation().targetContext
-        val icon=context.applicationInfo.loadIcon(context.packageManager) as AdaptiveIconDrawable
-        val size=384;icon.setBounds(0,0,size,size)
-        val foreground=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888)
-        val canvas=Canvas(foreground);val bounds=icon.foreground.bounds
-        canvas.translate((size-bounds.width())/2f-bounds.left,(size-bounds.height())/2f-bounds.top)
-        icon.foreground.draw(canvas)
-        val mask=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888)
-        Canvas(mask).drawPath(icon.iconMask,android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {color=android.graphics.Color.WHITE})
-        var checked=0;var gaps=0
-        for(y in size-8 until size-2) for(x in size/2-12..size/2+12) {
-            if(android.graphics.Color.alpha(mask.getPixel(x,y))>250) {
-                checked++
-                if(android.graphics.Color.alpha(foreground.getPixel(x,y))<200) gaps++
+    @Test fun launcherKeepsTheBrushOutlineInsideTheMask() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val icon = context.applicationInfo.loadIcon(context.packageManager) as AdaptiveIconDrawable
+        val size = 384
+        val rendered = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        icon.setBounds(0, 0, size, size)
+        icon.draw(Canvas(rendered))
+        val mask = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        Canvas(mask).drawPath(icon.iconMask, android.graphics.Paint().apply { color = android.graphics.Color.WHITE })
+        var ink = 0
+        for (y in 0 until size) for (x in 0 until size) {
+            val pixel = rendered.getPixel(x, y)
+            if (android.graphics.Color.alpha(pixel) > 240 && android.graphics.Color.red(pixel) < 80 &&
+                android.graphics.Color.green(pixel) < 65 && android.graphics.Color.blue(pixel) < 50) {
+                ink++
+                for ((dx, dy) in listOf(-2 to 0, 2 to 0, 0 to -2, 0 to 2)) {
+                    assertTrue("Dinosaur clipped at ($x,$y)", x+dx in 0 until size && y+dy in 0 until size &&
+                        android.graphics.Color.alpha(mask.getPixel(x+dx, y+dy)) > 240)
+                }
             }
         }
-        val rendered=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888);icon.draw(Canvas(rendered))
-        File(context.cacheDir,"rexlink-portrait-launcher.png").outputStream().use {rendered.compress(Bitmap.CompressFormat.PNG,100,it)}
-        assertTrue("No bottom mask pixels checked",checked>100)
-        assertEquals("White gap below dinosaur: $gaps of $checked bottom pixels",0,gaps)
+        assertTrue("Missing dinosaur outline", ink > 2000)
     }
-
 }

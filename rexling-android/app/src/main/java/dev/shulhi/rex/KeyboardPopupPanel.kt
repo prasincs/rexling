@@ -36,7 +36,7 @@ internal val LocalKeyboardPopupColors=staticCompositionLocalOf<ColorScheme?> {nu
     val standaloneHaze=remember {HazeState()}
     val haze=backdrop?.haze ?: standaloneHaze
     val liquid=backdrop?.liquid.takeIf {LocalGlassEffects.current && !LocalThemeTransition.current}
-    if(backdrop!=null && LocalGlassEffects.current) DisposableEffect(backdrop,liquid) {
+    if(backdrop!=null) DisposableEffect(backdrop,liquid) {
         backdrop.visiblePanels++
         if(liquid!=null) liquid.visibleSurfaces++
         onDispose {

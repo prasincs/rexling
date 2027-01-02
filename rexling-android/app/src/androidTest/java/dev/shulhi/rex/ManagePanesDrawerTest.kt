@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -24,7 +25,7 @@ class ManagePanesDrawerTest {
         WindowItem("w2","Terminal 2",listOf(BlockItem("c","Codex")))))
     private val programs=mapOf("a" to ProgramIdentity.resolve(listOf("fish")),"b" to ProgramIdentity.resolve(listOf("claude")),"c" to ProgramIdentity.resolve(listOf("codex")),"d" to ProgramIdentity.resolve(listOf("nvim")))
     private val calls=mutableListOf<String>()
-    private fun show(enabled: Boolean=true,empty: Boolean=false,dark: Boolean=false,selectedBlock: String="b",withoutLayout: Boolean=false) {
+    private fun show(enabled: Boolean=true,empty: Boolean=false,dark: Boolean=false,selectedBlock: String="b",withoutLayout: Boolean=false,expressive: Boolean=false) {
         ui.setContent {RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
             val window=windows.value.first().let {if(withoutLayout) it.copy(layout=emptyList()) else it}
             ManagePanesDrawer(window.takeUnless {empty},selectedBlock,programs,
@@ -34,6 +35,54 @@ class ManagePanesDrawerTest {
                 onClosePane={calls+="close-pane:${it.id}"},onClose={calls+="dismiss"})
         }}
     }
+    @Test fun holdSplitOffersTheOppositeDirection() {
+        val splits = mutableListOf<PaneSplit>()
+        ui.setContent { RexTheme(false, ThemeCatalog.defaults[1]) {
+            ManagePanesDrawer(windows.value.first(), "a", programs, emptyMap(), emptyMap(), true, true,
+                {}, { anchor, split -> assertEquals("a", anchor); splits += split }, {}, {})
+        } }
+        for ((primary, opposite) in listOf(PaneSplit.RIGHT to PaneSplit.LEFT, PaneSplit.BELOW to PaneSplit.ABOVE)) {
+            action(primary.label).performTouchInput { longClick() }
+            val trigger = action(primary.label).fetchSemanticsNode().layoutInfo.coordinates
+            val popup = action(opposite.label).fetchSemanticsNode().layoutInfo.coordinates
+            val origin = androidx.compose.ui.geometry.Offset.Zero
+            assertEquals(trigger.size, popup.size)
+            assertEquals(trigger.localToScreen(origin).x, popup.localToScreen(origin).x, 1f)
+            assertEquals(trigger.localToScreen(origin).y, popup.localToScreen(origin).y + popup.size.height + with(ui.density) { 4.dp.roundToPx() }, 1f)
+            action(opposite.label).performClick()
+            action(primary.label).performTouchInput { click() }
+        }
+        ui.runOnIdle { assertEquals(listOf(PaneSplit.LEFT, PaneSplit.RIGHT, PaneSplit.ABOVE, PaneSplit.BELOW), splits) }
+    }
+
+    @Test fun browserIsASelectablePaneWithItsPositionMap() {
+        val files=BlockItem("files","Project files")
+        windows.value=listOf(WindowItem("w1","Project",listOf(BlockItem("a","Terminal"),files),
+            listOf(PanePlacement("a",0f,0f,.5f,1f),PanePlacement(files.id,.5f,0f,.5f,1f)),fileBrowsers=listOf(files)))
+        show(selectedBlock=files.id)
+        ui.onNodeWithText("Download selected file").assertDoesNotExist()
+        ui.onNodeWithContentDescription("File browser",useUnmergedTree=true).assertIsDisplayed()
+        ui.onNodeWithTag("Pane position: files",useUnmergedTree=true).assertIsDisplayed()
+        ui.onNodeWithText("Project files").assertIsSelected().performClick()
+        ui.runOnIdle { assertEquals(listOf("pane:files"),calls) }
+    }
+
+    private fun checkExpressive(dark: Boolean) {
+        show(dark=dark,expressive=true,selectedBlock="d")
+        ui.onNodeWithText("Show map").assertDoesNotExist()
+        val lastPane = ui.onNodeWithText("Neovim").assertIsSelected()
+        val gap = action(PaneSplit.RIGHT.label).getUnclippedBoundsInRoot().top - lastPane.getUnclippedBoundsInRoot().bottom
+        assertTrue("The selected pane should clear the footer", gap >= 3.5.dp)
+        for(id in listOf("a","b","d")) ui.onNodeWithTag("Pane position: $id",useUnmergedTree=true).assertIsDisplayed()
+        captureExpressiveScreen("panes-$dark")
+        lastPane.swipeForSwitcherActions()
+        action("Rename pane").assertIsDisplayed()
+        captureExpressiveScreen("panes-revealed-$dark")
+        ui.onNodeWithTag("Pane position: d",useUnmergedTree=true).assertIsDisplayed().performTouchInput {click()}
+        ui.runOnIdle {assertTrue(calls.isEmpty())}
+    }
+    @Test fun expressiveLight()=checkExpressive(false)
+    @Test fun expressiveDark()=checkExpressive(true)
     private fun row(description: String)=ui.onNodeWithContentDescription(description)
     private fun action(label: String)=ui.onNodeWithContentDescription(label)
 
@@ -137,13 +186,16 @@ class ManagePanesDrawerTest {
 }
 
 internal fun SemanticsNodeInteraction.assertPaneTitleTypography() =
-    assertDrawerTypography(13.sp,16.sp,FontWeight.SemiBold)
+    assertDrawerTypography(14.sp,18.sp,FontWeight.SemiBold)
+
+internal fun SemanticsNodeInteraction.assertMenuLabelTypography() =
+    assertDrawerTypography(14.sp,18.sp,FontWeight.Medium)
 
 internal fun SemanticsNodeInteraction.assertDrawerTitleTypography() =
-    assertDrawerTypography(14.sp,16.sp,FontWeight.SemiBold)
+    assertDrawerTypography(15.sp,18.sp,FontWeight.SemiBold)
 
 internal fun SemanticsNodeInteraction.assertPaneDetailTypography() =
-    assertDrawerTypography(12.sp,14.sp,FontWeight.Normal)
+    assertDrawerTypography(13.sp,16.sp,FontWeight.Normal)
 
 private fun SemanticsNodeInteraction.assertDrawerTypography(
     size: androidx.compose.ui.unit.TextUnit,lineHeight: androidx.compose.ui.unit.TextUnit,weight: FontWeight,

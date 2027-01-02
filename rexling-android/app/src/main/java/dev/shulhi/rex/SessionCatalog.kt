@@ -10,7 +10,32 @@ internal data class SidebarTabTarget(val session: SessionTarget,val tab: Session
 internal fun sessionKey(serverId: String,sessionId: String): String="${serverId.length}:$serverId$sessionId"
 
 internal data class SessionGroup(val server: ServerProfile,val sessions: List<SessionTarget>)
+internal enum class SidebarSort(val label: String) {
+    DEFAULT("Default order"), LATEST("Latest activity"), ALPHABETICAL("Alphabetical")
+}
+internal data class SidebarSection(val host: ServerProfile?, val sessions: List<SessionTarget>)
+
 internal object SessionCatalog {
+    fun sidebarSections(groups: List<SessionGroup>, grouped: Boolean, order: SidebarSort,
+        latest: Map<String,Long>): List<SidebarSection> {
+        val byName=compareBy<SessionTarget,String>(String.CASE_INSENSITIVE_ORDER) {it.session.label}
+            .thenBy(String.CASE_INSENSITIVE_ORDER) {it.server.label}.thenBy {it.key}
+        fun sorted(rows: List<SessionTarget>)=when(order) {
+            SidebarSort.DEFAULT -> rows
+            SidebarSort.ALPHABETICAL -> rows.sortedWith(byName)
+            SidebarSort.LATEST -> rows.sortedWith(compareByDescending<SessionTarget> {latest[it.key]}.then(byName))
+        }
+        return if(grouped) groups.map {SidebarSection(it.server,sorted(it.sessions))}
+        else listOf(SidebarSection(null,sorted(groups.flatMap {it.sessions})))
+    }
+
+    fun latestActivity(sources: List<ActivitySource>): Map<String,Long> = buildMap {
+        for(source in sources) for(record in source.items) {
+            val key=sessionKey(source.server.id,record.session)
+            if(record.timestamp>(get(key) ?: 0L)) put(key,record.timestamp)
+        }
+    }
+
     fun sidebarGroups(hosts: List<ServerProfile>,targets: List<SessionTarget>,current: String,query: String): List<SessionGroup> {
         val sessions=targets.groupBy {it.server.id}
         val currentHost=targets.firstOrNull {it.key==current}?.server?.id

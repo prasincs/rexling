@@ -49,6 +49,7 @@ pub struct Request<'a> {
     pub path: &'a Path,
     pub name: &'a str,
     pub reference: &'a str,
+    pub directory: Option<&'a str>,
 }
 
 /// All callbacks are metadata only; file content/tickets/paths are never logged.
@@ -61,18 +62,37 @@ pub async fn upload(
     let mut ws: Option<Ws> = None;
     let operation = async {
         let mut file = std::fs::File::open(request.path).context("Could not read staged file")?;
-        let size = file.metadata()?.len();
+        let content_size = file.metadata()?.len();
         ensure!(
-            size > 0 && size <= 100 * 1024 * 1024,
+            (content_size > 0 || request.directory.is_some()) && content_size <= 100 * 1024 * 1024,
             "Choose a file smaller than 100 MiB"
         );
-        let mut control = Control::connect_upload(request.endpoint.clone()).await?;
+        let (mut control, method, args) = if let Some(directory) = request.directory {
+            ensure!(Path::new(request.name).file_name().and_then(|n| n.to_str()) == Some(request.name)
+                && !request.name.contains('\\'), "Invalid upload file name");
+            let mut archive = tempfile::tempfile_in(request.path.parent().context("Missing staging directory")?)?;
+            let mut header = tar::Header::new_gnu();
+            header.set_size(content_size);
+            header.set_mode(0o600);
+            let mut builder = tar::Builder::new(&mut archive);
+            builder.append_data(&mut header, request.name, &mut file)?;
+            builder.into_inner()?;
+            std::io::Seek::rewind(&mut archive)?;
+            file = archive;
+            (Control::connect_file_browser(request.endpoint.clone()).await?, "com.superlogical.fs.upload_begin",
+                json!({"ref":request.reference,"path":format!("{}/",directory.trim_end_matches('/')),
+                    "size":content_size,"roots":1,"entries":1}))
+        } else {
+            (Control::connect_upload(request.endpoint.clone()).await?, "com.superlogical.terminal.upload_begin",
+                json!({"ref":request.reference,"name":request.name,"size":content_size}))
+        };
+        let size = file.metadata()?.len();
         if control.welcome()["api_revision"].as_u64().unwrap_or(0) < 11 {
             phase = Phase::Unsupported;
             return Ok::<(), anyhow::Error>(());
         }
         control.attach(request.session).await?;
-        let result=control.call("com.superlogical.terminal.upload_begin",json!({"session_id":request.session,"block_id":request.block,"args":{"ref":request.reference,"name":request.name,"size":size}})).await;
+        let result=control.call(method,json!({"session_id":request.session,"block_id":request.block,"args":args})).await;
         let ticket = match result {
             Ok(value) => value,
             Err(error) => {
@@ -139,17 +159,17 @@ pub async fn upload(
             // completed Sink::send. WebSocket next() retains its buffered state.
             while let Some(message) = stream.next().now_or_never() {
                 let message = message.context("Upload connection lost")??;
-                if acknowledge(message, &mut checkpoints, &mut acknowledged)? {
+                if acknowledge(message, &mut checkpoints, &mut acknowledged, request.directory.is_some())? {
                     progress(phase, acknowledged, size);
                 }
                 stream.flush().await?;
             }
             while sent - acknowledged >= IN_FLIGHT {
-                receive_ack(stream, &mut checkpoints, &mut acknowledged, size, &progress).await?;
+                receive_ack(stream, &mut checkpoints, &mut acknowledged, size, &progress, request.directory.is_some()).await?;
             }
         }
         while acknowledged < size {
-            receive_ack(stream, &mut checkpoints, &mut acknowledged, size, &progress).await?;
+            receive_ack(stream, &mut checkpoints, &mut acknowledged, size, &progress, request.directory.is_some()).await?;
         }
         ensure!(
             file.read(&mut [0u8; 1])? == 0,
@@ -168,7 +188,8 @@ pub async fn upload(
                     }
                     Message::Close(_) => bail!("Server refused the file upload"),
                     Message::Ping(_) | Message::Pong(_) => stream.flush().await?,
-                    _ => bail!("Unexpected upload response"),
+                    Message::Binary(b) if b.is_empty() && request.directory.is_some() => (),
+        _ => bail!("Unexpected upload response"),
                 }
             }
         })
@@ -241,6 +262,7 @@ fn acknowledge(
     message: Message,
     checkpoints: &mut BTreeSet<u64>,
     acknowledged: &mut u64,
+    folder_upload: bool,
 ) -> anyhow::Result<bool> {
     match message {
         Message::Pong(bytes) if bytes.len() == 18 && &bytes[..10] == b"rex-upload" => {
@@ -253,6 +275,7 @@ fn acknowledge(
         }
         Message::Ping(_) | Message::Pong(_) => (),
         Message::Close(_) => bail!("Upload connection closed before all bytes were received"),
+        Message::Binary(b) if b.is_empty() && folder_upload => (),
         _ => bail!("Unexpected upload response"),
     }
     Ok(false)
@@ -264,11 +287,12 @@ async fn receive_ack(
     acknowledged: &mut u64,
     total: u64,
     progress: &impl Fn(Phase, u64, u64),
+    folder_upload: bool,
 ) -> anyhow::Result<()> {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let message = stream.next().await.context("Upload connection lost")??;
-            let advanced = acknowledge(message, checkpoints, acknowledged)?;
+            let advanced = acknowledge(message, checkpoints, acknowledged, folder_upload)?;
             stream.flush().await?;
             if advanced {
                 progress(Phase::Sending, *acknowledged, total);

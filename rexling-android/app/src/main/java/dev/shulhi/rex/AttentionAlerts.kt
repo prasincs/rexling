@@ -62,6 +62,7 @@ internal class AlertDestinations(private val preferences: SharedPreferences) {
 
 internal object BackgroundAlerts {
     const val ENABLED="background_alerts"
+    const val NEEDS_YOU_ONLY="background_alerts_needs_you_only"
     const val MONITOR_CHANNEL="background_monitor"
     const val ATTENTION_CHANNEL="attention"
     val foreground=kotlinx.coroutines.flow.MutableStateFlow(false)
@@ -78,7 +79,14 @@ internal object BackgroundAlerts {
     fun reconcile(context: Context) {
         val prefs=preferences(context)
         if(prefs.getBoolean(ENABLED,false) && allowed(context) && servers(prefs).isNotEmpty()) {
-            context.startForegroundService(Intent(context,BackgroundMonitorService::class.java))
+            try {
+                context.startForegroundService(Intent(context,BackgroundMonitorService::class.java))
+            } catch (error: IllegalStateException) {
+                // Android can revoke the start exemption while the activity is leaving the screen.
+                // The next visible start reconciles the saved preference again.
+                if (android.os.Build.VERSION.SDK_INT < 31 ||
+                    error !is android.app.ForegroundServiceStartNotAllowedException) throw error
+            }
         } else context.stopService(Intent(context,BackgroundMonitorService::class.java))
     }
 }

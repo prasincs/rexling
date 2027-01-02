@@ -20,6 +20,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.zIndex
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -91,7 +93,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-internal enum class ChromeIcon { SPLIT, SPLIT_RIGHT, SPLIT_BELOW, SINGLE_PANE_LAYOUT, MULTI_PANE_LAYOUT, SEARCH, ALL_HOSTS, ONLINE_HOSTS, CURRENT_HOST, CHEVRON, CHEVRONS_DOWN, SESSIONS, NEW_SESSION, SWITCH_SESSIONS, LAST_WORKSPACE, SCAN_QR, COPY, LINK, OPEN_EXTERNAL, MORE, ADD, ADD_CIRCLE, KEYBOARD, HIDE_KEYBOARD, LEFT, RIGHT, UP, DOWN, MOVE_TAB_UP, MOVE_TAB_DOWN, TAB, CLOSE, ESCAPE, CONTROL, ALT, SHIFT, POINTER, EYE, BACKSPACE, ARROWS, ENTER, SEND, SETTINGS, QUICK_ACTIONS, PASTE, IMAGE, FILE, SERVER, PORT_FORWARD, REFRESH, SUN, MOON, EDIT, UNPLUG, DELETE, FLOAT, MINIMIZE, RESIZE, CHECK, PLAY, STOP, ZOOM, UNZOOM, MOVE }
+internal enum class ChromeIcon { SIDEBAR, PIN, FILTER, SPLIT, SPLIT_RIGHT, SPLIT_BELOW, SPLIT_LEFT, SPLIT_ABOVE, SINGLE_PANE_LAYOUT, FUNCTION_KEYS, MULTI_PANE_LAYOUT, SEARCH, ALL_HOSTS, ONLINE_HOSTS, CURRENT_HOST, CHEVRON_FORWARD, CHEVRON, CHEVRONS_DOWN, SESSIONS, WINDOW_STACK, NEW_SESSION, SWITCH_SESSIONS, LAST_WORKSPACE, SCAN_QR, COPY, LINK, OPEN_EXTERNAL, MORE, ADD, ADD_CIRCLE, KEYBOARD, HIDE_KEYBOARD, LEFT, RIGHT, UP, DOWN, MOVE_TAB_UP, MOVE_TAB_DOWN, TAB, CLOSE, ESCAPE, CONTROL, CONTROL_LOCKED, ALT, SHIFT, POINTER, EYE, BACKSPACE, ARROWS, ENTER, SEND, SETTINGS, QUICK_ACTIONS, PASTE, IMAGE, UPLOAD, DOWNLOAD, FILE, FOLDER, SERVER, PORT_FORWARD, REFRESH, SUN, MOON, EDIT, COMPOSE, UNPLUG, DELETE, FLOAT, MINIMIZE, RESIZE, CHECK, DOUBLE_CHECK, PLAY, STOP, ZOOM, UNZOOM, MOVE }
 
 @Composable internal fun ChromeSymbol(icon: ChromeIcon, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.onSurface) {
     Canvas(modifier.size(19.dp)) {
@@ -107,6 +109,11 @@ internal enum class ChromeIcon { SPLIT, SPLIT_RIGHT, SPLIT_BELOW, SINGLE_PANE_LA
             line(x+dx*6,y+dy*6,x+dx*2+dy*4,y+dy*2-dx*4)
         }
         when(icon) {
+            ChromeIcon.SIDEBAR -> {box(2f,4f,20f,16f,2.7f);line(6.5f,9f,6.5f,15f)}
+            ChromeIcon.PIN -> {
+                line(8f,4f,16f,4f); line(9f,4f,9f,11f); line(15f,4f,15f,11f)
+                line(9f,11f,6f,15f); line(15f,11f,18f,15f); line(6f,15f,18f,15f); line(12f,15f,12f,21f)
+            }
             ChromeIcon.PLAY -> {drawPath(Path().apply {moveTo(8f*u,5f*u);lineTo(19f*u,12f*u);lineTo(8f*u,19f*u);close()},color,style=Stroke(width,join=StrokeJoin.Round))}
             ChromeIcon.STOP -> {box(6f,6f,12f,12f,1.5f)}
             ChromeIcon.FLOAT -> {box(3f,7f,14f,14f);box(10f,3f,11f,10f)}
@@ -119,14 +126,15 @@ internal enum class ChromeIcon { SPLIT, SPLIT_RIGHT, SPLIT_BELOW, SINGLE_PANE_LA
                 box(14f,4f,7f,6.5f,1.5f)
                 box(14f,13.5f,7f,6.5f,1.5f)
             }
-            ChromeIcon.SPLIT_RIGHT, ChromeIcon.SPLIT_BELOW -> {
-                val right=icon==ChromeIcon.SPLIT_RIGHT
-                val fillOrigin=if(right) Offset(12f*u,5f*u) else Offset(4f*u,12f*u)
+            ChromeIcon.SPLIT_RIGHT, ChromeIcon.SPLIT_BELOW, ChromeIcon.SPLIT_LEFT, ChromeIcon.SPLIT_ABOVE -> {
+                val right=icon==ChromeIcon.SPLIT_RIGHT || icon==ChromeIcon.SPLIT_LEFT
+                val fillOrigin=when(icon) { ChromeIcon.SPLIT_RIGHT -> Offset(12f*u,5f*u); ChromeIcon.SPLIT_BELOW -> Offset(4f*u,12f*u); else -> Offset(4f*u,5f*u) }
                 val fillSize=if(right) Size(8f*u,14f*u) else Size(16f*u,7f*u)
                 drawRoundRect(color.copy(alpha=color.alpha*.23f),fillOrigin,fillSize,CornerRadius(u))
                 box(3f,4f,18f,16f)
                 if(right) line(12f,4f,12f,20f) else line(3f,12f,21f,12f)
             }
+            ChromeIcon.FILTER -> {line(3f,6f,21f,6f);line(6f,12f,18f,12f);line(10f,18f,14f,18f)}
             ChromeIcon.SEARCH -> { drawCircle(color,6f*u,Offset(10f*u,10f*u),style=Stroke(width));line(15f,15f,21f,21f) }
             ChromeIcon.ALL_HOSTS -> {
                 line(4f,9f,12f,4f);line(12f,4f,20f,9f)
@@ -141,12 +149,42 @@ internal enum class ChromeIcon { SPLIT, SPLIT_RIGHT, SPLIT_BELOW, SINGLE_PANE_LA
                 drawCircle(color,8f*u,Offset(12f*u,12f*u),style=Stroke(width))
                 drawCircle(color,3f*u,Offset(12f*u,12f*u))
             }
+            ChromeIcon.CHEVRON_FORWARD -> {
+                val rtl=layoutDirection==androidx.compose.ui.unit.LayoutDirection.Rtl
+                val start=if(rtl) 15f else 9f
+                val tip=24f-start
+                drawPath(Path().apply {moveTo(start*u,5.5f*u);lineTo(tip*u,12f*u);lineTo(start*u,18.5f*u)},color,
+                    style=Stroke(2f*u,cap=StrokeCap.Round,join=StrokeJoin.Round))
+            }
             ChromeIcon.CHEVRON -> {line(7f,10f,12f,15f);line(12f,15f,17f,10f)}
             ChromeIcon.CHEVRONS_DOWN -> {
                 line(7f,6f,12f,11f);line(12f,11f,17f,6f)
                 line(7f,13f,12f,18f);line(12f,18f,17f,13f)
             }
             ChromeIcon.SESSIONS -> { box(4f,8f,13f,12f); line(8f,4f,20f,4f); line(20f,4f,20f,16f); line(7f,12f,11f,12f); line(7f,16f,13f,16f) }
+            ChromeIcon.WINDOW_STACK -> {
+                box(3f, 9f, 18f, 12f, 2.5f)
+                line(5f, 6f, 19f, 6f)
+                line(8f, 3f, 16f, 3f)
+            }
+            ChromeIcon.FUNCTION_KEYS -> {
+                line(8f, 1f, 16f, 1f)
+                line(5f, 4f, 19f, 4f)
+                box(3f, 7f, 18f, 16f, 2.5f)
+                val letters=Path().apply {
+                    moveTo(6.75f*u,19.25f*u)
+                    lineTo(6.75f*u,10.75f*u)
+                    lineTo(11f*u,10.75f*u)
+                    moveTo(6.75f*u,14.5f*u)
+                    lineTo(10.5f*u,14.5f*u)
+                    moveTo(13.25f*u,19.25f*u)
+                    lineTo(13.25f*u,13.5f*u)
+                    moveTo(13.25f*u,15.75f*u)
+                    cubicTo(13.25f*u,12.75f*u,17.25f*u,12.75f*u,17.25f*u,15.75f*u)
+                    lineTo(17.25f*u,19.25f*u)
+                }
+                drawPath(letters,color,style=Stroke(1.4f*u,cap=StrokeCap.Round,join=StrokeJoin.Round))
+            }
             ChromeIcon.NEW_SESSION -> {
                 line(10f,3f,20f,3f)
                 line(8f,6f,21f,6f)
@@ -209,16 +247,36 @@ internal enum class ChromeIcon { SPLIT, SPLIT_RIGHT, SPLIT_BELOW, SINGLE_PANE_LA
                     quadraticTo(1.5f*u,(9.5f+offset)*u,3.5f*u,(8f+offset)*u)
                     close()
                 }
-                val tint = color.copy(alpha=color.alpha*.12f)
                 val stroke = Stroke(width,join=StrokeJoin.Round)
                 val lower = layer(5f)
                 val upper = layer(0f)
-                drawPath(lower,tint)
-                drawPath(lower,color.copy(alpha=color.alpha*.72f),style=stroke)
-                drawPath(upper,tint)
+                drawPath(lower,color,style=stroke)
                 drawPath(upper,color,style=stroke)
             }
             ChromeIcon.PASTE -> {box(6f,5f,14f,16f);box(9f,3f,6f,4f,1f);line(10f,12f,16f,12f);line(10f,16f,15f,16f)}
+            ChromeIcon.COMPOSE -> {
+                val page=Path().apply {
+                    moveTo(12f*u,4f*u)
+                    lineTo(6f*u,4f*u)
+                    quadraticTo(3.5f*u,4f*u,3.5f*u,6.5f*u)
+                    lineTo(3.5f*u,18f*u)
+                    quadraticTo(3.5f*u,20.5f*u,6f*u,20.5f*u)
+                    lineTo(17.5f*u,20.5f*u)
+                    quadraticTo(20f*u,20.5f*u,20f*u,18f*u)
+                    lineTo(20f*u,12f*u)
+                }
+                val pen=Path().apply {
+                    moveTo(9f*u,15f*u)
+                    lineTo(10f*u,11f*u)
+                    lineTo(18f*u,3f*u)
+                    quadraticTo(21f*u,3f*u,21f*u,6f*u)
+                    lineTo(13f*u,14f*u)
+                    close()
+                }
+                val stroke=Stroke(width,cap=StrokeCap.Round,join=StrokeJoin.Round)
+                drawPath(page,color,style=stroke)
+                drawPath(pen,color,style=stroke)
+            }
             ChromeIcon.EDIT -> {
                 val pencil=Path().apply {moveTo(4f*u,16f*u);lineTo(16f*u,4f*u);lineTo(20f*u,8f*u);lineTo(8f*u,20f*u);lineTo(4f*u,20f*u);close()}
                 drawPath(pencil,color,style=Stroke(width));line(14f,6f,18f,10f)
@@ -235,6 +293,10 @@ internal enum class ChromeIcon { SPLIT, SPLIT_RIGHT, SPLIT_BELOW, SINGLE_PANE_LA
             // Arrows out to opposite corners, and back in toward the middle.
             ChromeIcon.ZOOM -> {line(13f,11f,20f,4f);line(15f,4f,20f,4f);line(20f,4f,20f,9f);line(11f,13f,4f,20f);line(4f,15f,4f,20f);line(4f,20f,9f,20f)}
             ChromeIcon.UNZOOM -> {line(20f,4f,13f,11f);line(13f,6f,13f,11f);line(13f,11f,18f,11f);line(4f,20f,11f,13f);line(6f,13f,11f,13f);line(11f,13f,11f,18f)}
+            ChromeIcon.FOLDER -> {
+                line(3f,6f,9f,6f); line(9f,6f,12f,9f); line(12f,9f,21f,9f)
+                line(21f,9f,21f,19f); line(21f,19f,3f,19f); line(3f,19f,3f,6f)
+            }
             ChromeIcon.FILE -> {line(6f,3f,14f,3f);line(14f,3f,19f,8f);line(19f,8f,19f,21f);line(19f,21f,6f,21f);line(6f,21f,6f,3f);line(14f,3f,14f,8f);line(14f,8f,19f,8f)}
             ChromeIcon.IMAGE -> {box(3f,4f,18f,16f);drawCircle(color,1.4f*u,Offset(16f*u,8f*u));line(3f,17f,8f,12f);line(8f,12f,12f,16f);line(12f,16f,15f,13f);line(15f,13f,21f,18f)}
             ChromeIcon.SERVER -> {
@@ -278,6 +340,7 @@ internal enum class ChromeIcon { SPLIT, SPLIT_RIGHT, SPLIT_BELOW, SINGLE_PANE_LA
                 drawPath(moon,color,style=Stroke(width))
             }
             ChromeIcon.MORE -> { for(y in listOf(5f,12f,19f)) drawCircle(color,1.4f*u,Offset(12f*u,y*u)) }
+            ChromeIcon.DOUBLE_CHECK -> {line(2f,12f,6f,16f);line(6f,16f,15f,7f);line(10f,14f,12f,16f);line(12f,16f,21f,7f)}
             ChromeIcon.CHECK -> {line(5f,12f,10f,17f);line(10f,17f,20f,6f)}
             ChromeIcon.CLOSE -> {line(6f,6f,18f,18f);line(6f,18f,18f,6f)}
             ChromeIcon.ADD -> { line(5f,12f,19f,12f); line(12f,5f,12f,19f) }
@@ -288,6 +351,16 @@ internal enum class ChromeIcon { SPLIT, SPLIT_RIGHT, SPLIT_BELOW, SINGLE_PANE_LA
             }
             ChromeIcon.LEFT -> arrow(-1f,0f)
             ChromeIcon.RIGHT -> arrow(1f,0f)
+            ChromeIcon.UPLOAD, ChromeIcon.DOWNLOAD -> {
+                val tip = if (icon == ChromeIcon.UPLOAD) 3.5f else 15f
+                val wing = if (icon == ChromeIcon.UPLOAD) 8f else 10.5f
+                line(12f,3.5f,12f,15f)
+                line(7.5f,wing,12f,tip)
+                line(12f,tip,16.5f,wing)
+                line(4f,15f,4f,20f)
+                line(4f,20f,20f,20f)
+                line(20f,20f,20f,15f)
+            }
             ChromeIcon.UP -> arrow(0f,-1f)
             ChromeIcon.DOWN -> arrow(0f,1f)
             ChromeIcon.MOVE_TAB_UP, ChromeIcon.MOVE_TAB_DOWN -> {
@@ -331,6 +404,12 @@ internal enum class ChromeIcon { SPLIT, SPLIT_RIGHT, SPLIT_BELOW, SINGLE_PANE_LA
             ChromeIcon.BACKSPACE -> {line(9f,5f,21f,5f);line(21f,5f,21f,19f);line(21f,19f,9f,19f);line(9f,19f,2f,12f);line(2f,12f,9f,5f);line(12f,9f,17f,15f);line(17f,9f,12f,15f)}
             ChromeIcon.POINTER -> {line(5f,3f,5f,20f);line(5f,20f,10f,15f);line(10f,15f,14f,22f);line(14f,22f,17f,20f);line(17f,20f,13f,13f);line(13f,13f,20f,13f);line(20f,13f,5f,3f)}
             ChromeIcon.CONTROL -> {line(6f,15f,12f,9f);line(12f,9f,18f,15f)}
+            ChromeIcon.CONTROL_LOCKED -> {
+                line(6f,7f,12f,2f);line(12f,2f,18f,7f)
+                box(7f,14f,10f,8f,1.5f)
+                drawArc(color,180f,180f,false,Offset(9f*u,10f*u),Size(6f*u,6f*u),style=Stroke(width))
+                line(9f,13f,9f,14f);line(15f,13f,15f,14f)
+            }
             ChromeIcon.ALT -> {line(3f,6f,8f,6f);line(8f,6f,15f,18f);line(15f,18f,21f,18f);line(14f,6f,21f,6f)}
             ChromeIcon.SHIFT -> {line(12f,3f,3f,12f);line(3f,12f,8f,12f);line(8f,12f,8f,21f);line(8f,21f,16f,21f);line(16f,21f,16f,12f);line(16f,12f,21f,12f);line(21f,12f,12f,3f)}
             ChromeIcon.TAB -> { line(4f,12f,17f,12f); line(12f,7f,17f,12f); line(12f,17f,17f,12f); line(20f,6f,20f,18f) }
@@ -352,27 +431,7 @@ internal val scrollToLatestGlassSize=36.dp
     visualOffset: Dp=0.dp,backdrop: Backdrop?=null,onClick: ()->Unit,
 ) {
     val scheme=MaterialTheme.colorScheme
-    val reportTarget=LocalLaunchLatestTarget.current.takeIf {launchDestination}
-    val targetModifier=if(reportTarget==null) Modifier else {
-        val location=remember {arrayOfNulls<LayoutCoordinates>(1)}
-        val ink by rememberUpdatedState(scheme.onSurface)
-        val visualOffsetPixels by rememberUpdatedState(with(LocalDensity.current) {visualOffset.roundToPx()})
-        DisposableEffect(reportTarget) {
-            reportTarget {
-                val coordinates=location[0]?.takeIf {it.isAttached} ?: return@reportTarget null
-                val center=coordinates.localToScreen(
-                    Offset(coordinates.size.width/2f,coordinates.size.height/2f+visualOffsetPixels))
-                val halfWidth=coordinates.size.width/16f
-                val halfHeight=coordinates.size.height/8f
-                if(!center.x.isFinite() || !center.y.isFinite()) null else
-                    LaunchCursor(RectF(center.x-halfWidth,center.y-halfHeight,center.x+halfWidth,center.y+halfHeight),
-                        ink.toArgb())
-            }
-            onDispose {location[0]=null}
-        }
-        Modifier.onGloballyPositioned {location[0]=it}
-    }
-    Box(modifier.size(scrollToLatestHitSize).workspaceNoticeObstacle().then(targetModifier).clickable(role=Role.Button,onClick=onClick)
+    Box(modifier.size(scrollToLatestHitSize).workspaceNoticeObstacle().clickable(role=Role.Button,onClick=onClick)
         .semantics {contentDescription="Scroll to latest"},contentAlignment=Alignment.Center) {
         Box(Modifier.offset(y=visualOffset).size(scrollToLatestGlassSize).paneControlGlass(hazeState,backdrop),
             contentAlignment=Alignment.Center) {
@@ -387,583 +446,206 @@ internal val scrollToLatestGlassSize=36.dp
     Box(modifier.size(36.dp).clip(RoundedCornerShape(12.dp))
         .combinedClickable(enabled=enabled,role=Role.Button,onLongClickLabel=if(onLongClick!=null) "Paste clipboard" else null,onLongClick=onLongClick,onClick=onClick)
         .semantics { contentDescription=description }, contentAlignment=Alignment.Center) {
-        ChromeSymbol(icon, color=MaterialTheme.colorScheme.onSurface.copy(alpha=if(readable) .85f else .3f))
+        ChromeSymbol(icon, color=MaterialTheme.colorScheme.onSurface.copy(alpha=if(enabled) 1f else .38f))
     }
 }
 
 internal val MonoUi = FontFamily(Font(R.font.jetbrains_mono_regular),Font(R.font.jetbrains_mono_bold,FontWeight.Bold))
-internal val HeaderIconSlotWidth=59.dp
-
-internal enum class CompactHeaderMode(val label: String) {
-    NEVER("Never"), ALWAYS("Always"), WITH_KEYBOARD("With keyboard")
-}
-
-@Composable private fun SessionHeaderRow(modifier: Modifier,cutout: IntRect?,menu: @Composable ()->Unit,
-    content: @Composable RowScope.()->Unit) {
-    Layout(contents=listOf(
-        {Row(Modifier.fillMaxWidth().clipToBounds(),verticalAlignment=Alignment.CenterVertically,content=content)},
-        {Box(Modifier.padding(end=9.dp)) {menu()}}
-    ),modifier=modifier.fillMaxWidth()) {children,constraints->
-        val width=constraints.maxWidth
-        val menuButton=children[1].single().measure(constraints.copy(minWidth=0,minHeight=0))
-        val trailingMenuStart=width-menuButton.width
-        var menuStart=trailingMenuStart
-        var bodyStart=0
-        var bodyEnd=trailingMenuStart
-        var top=0
-        if(cutout!=null) {
-            val gap=4.dp.roundToPx()
-            val start=(if(layoutDirection==LayoutDirection.Ltr) cutout.left else width-cutout.right)-gap
-            val end=(if(layoutDirection==LayoutDirection.Ltr) cutout.right else width-cutout.left)+gap
-            val before=start.coerceIn(0,width)
-            val after=end.coerceIn(0,width)
-            if(menuStart<after) menuStart=before-menuButton.width
-            val leadingWidth=minOf(before,menuStart)
-            val trailingWidth=menuStart-after
-            if(maxOf(leadingWidth,trailingWidth)<96.dp.roundToPx()) {
-                // A wide notch may leave neither side enough room for the heading and menu.
-                menuStart=trailingMenuStart
-                top=cutout.bottom
-            } else if(leadingWidth>=trailingWidth) {
-                bodyEnd=leadingWidth
-            } else {
-                bodyStart=after
-                bodyEnd=menuStart
-            }
-        }
-        val body=children[0].single().measure(constraints.copy(minWidth=bodyEnd-bodyStart,maxWidth=bodyEnd-bodyStart,minHeight=0))
-        val barHeight=maxOf(body.height,menuButton.height)
-        val height=maxOf(top+barHeight,cutout?.bottom ?: 0).coerceIn(constraints.minHeight,constraints.maxHeight)
-        layout(width,height) {
-            body.placeRelative(bodyStart,top+(height-top-body.height)/2)
-            menuButton.placeRelative(menuStart,top+(height-top-menuButton.height)/2)
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun SessionHeader(sessions: List<SessionItem>, selectedId: String,
-    connected: Boolean, enabled: Boolean,
-    programs: List<ProgramIdentity>, paneIndex: Int,
-    onSessions: (()->Unit)?, onSelect: (String)->Unit, onLast: ()->Unit, title: String="", working: Boolean=false, expanded: Boolean=false,
-    serverIcons: Map<String,ServerIcon> = emptyMap(), collapseForIme: WindowInsets?=null, onHeaderHeightSaved: (Int)->Unit={},
-    headerHaze: HazeState?=null,onHeaderOverlap: ((Int)->Unit)?=null,iconSlotWidth: androidx.compose.ui.unit.Dp=HeaderIconSlotWidth,
-    topCutout: IntRect?=null,alwaysCompact: Boolean=false,directory: String="",
-    modifier: Modifier=Modifier,statusBarInsets: WindowInsets?=null,scrollbackHaze: Boolean=false,
-    offlineSessions: Set<String> = emptySet(),menu: @Composable ()->Unit) {
-    val program=programs.getOrNull(paneIndex) ?: ProgramIdentity.Terminal
-    val paneTitle=title.ifBlank {program.title}
-    val scheme=MaterialTheme.colorScheme
-    val connectionStatus=if(connected) "Connected" else "Disconnected"
-    val connectionTint=if(connected) scheme.primary else scheme.outline
-    val titleHeight=with(LocalDensity.current) {SettingsType.section.lineHeight.toDp()}
-    val sessionHeight=maxOf(17.dp,with(LocalDensity.current) {SettingsType.detail.lineHeight.toDp()})
-    val lineStyle=androidx.compose.ui.text.TextStyle(
-        platformStyle=androidx.compose.ui.text.PlatformTextStyle(includeFontPadding=false),
-        lineHeightStyle=LineHeightStyle(LineHeightStyle.Alignment.Center,LineHeightStyle.Trim.None))
-    val headingStyle=lineStyle.merge(SettingsType.section)
-    val contextStyle=lineStyle.merge(SettingsType.detail).copy(color=scheme.onSurfaceVariant)
-    val titleBaseline=rememberTextMeasurer().measure("Ag",
-        style=androidx.compose.material3.LocalTextStyle.current.merge(headingStyle),
-        maxLines=1).firstBaseline.roundToInt()
-    val selectedIndex=sessions.indexOfFirst { it.id==selectedId }.coerceAtLeast(0)
-    val looping=sessions.size>1
-    val sessionIds=sessions.map {it.id}
-    val pager=key(sessionIds) {rememberPagerState(initialPage=selectedIndex+if(looping) 1 else 0,
-        pageCount={if(looping) sessions.size+2 else 1})}
-    fun logicalPage(page: Int)=if(looping) Math.floorMod(page-1,sessions.size) else 0
-    val latestSelected by rememberUpdatedState(selectedId)
-    val latestSelect by rememberUpdatedState(onSelect)
-    val iconSwipeDistance=with(LocalDensity.current) {18.dp.toPx()}
-    val iconTravel=with(LocalDensity.current) {12.dp.toPx()}
-    val iconScope=rememberCoroutineScope()
-    val iconSettle=remember {Animatable(0f)}
-    var iconDragging by remember {mutableStateOf(false)}
-    var iconDragY by remember {mutableFloatStateOf(0f)}
-    var iconAnimation by remember {mutableStateOf<Job?>(null)}
-    fun settleIcon() {
-        val start=iconDragY
-        iconAnimation?.cancel()
-        iconAnimation=iconScope.launch {
-            iconSettle.snapTo(start);iconDragging=false
-            iconSettle.animateTo(0f,spring(dampingRatio=.82f,stiffness=500f))
-        }
-    }
-    LaunchedEffect(enabled) {if(!enabled) {iconAnimation?.cancel();iconDragging=false;iconDragY=0f;iconSettle.snapTo(0f)}}
-    fun selectNeighbour(step: Int): Boolean {
-        val current=sessions.indexOfFirst {it.id==latestSelected}
-        if(!enabled || sessions.size<2 || current<0) return false
-        latestSelect(sessions[Math.floorMod(current+step,sessions.size)].id)
-        return true
-    }
-    LaunchedEffect(selectedId,sessionIds) {
-        if(sessions.isNotEmpty() && !pager.isScrollInProgress) {
-            val destination=selectedIndex+if(looping) 1 else 0
-            if(looping && (pager.currentPage==0 || pager.currentPage==sessions.size+1)) pager.scrollToPage(destination)
-            else if(logicalPage(pager.currentPage)!=selectedIndex) pager.animateScrollToPage(destination)
-        }
-    }
-    LaunchedEffect(pager,sessions,enabled) {
-        // Sentinel pages let either edge wrap naturally. Rebase invisibly after
-        // settling; distinct logical indices prevent a duplicate navigation.
-        snapshotFlow {pager.settledPage}.map {logicalPage(it)}.distinctUntilChanged().drop(1).collect {index->
-            if(looping && (pager.settledPage==0 || pager.settledPage==sessions.size+1)) pager.scrollToPage(index+1)
-            if(enabled && sessions.getOrNull(index)?.id!=latestSelected) sessions.getOrNull(index)?.let {latestSelect(it.id)}
-        }
-    }
-    val full: @Composable ()->Unit={SessionHeaderRow(Modifier.heightIn(min=44.dp),topCutout,{if(!expanded) menu()}) {
-        if(!expanded) {
-            Box(Modifier.width(iconSlotWidth).height(36.dp).clipToBounds().semantics(mergeDescendants=true) {
-                contentDescription="Session program icon";stateDescription=if(working) "Working" else "Idle"
-                if(enabled && looping) customActions=listOf(CustomAccessibilityAction("Next session") {selectNeighbour(1)},CustomAccessibilityAction("Previous session") {selectNeighbour(-1)})
-            }.pointerInput(enabled,sessionIds,selectedId) {
-                if(enabled && looping) {
-                    var distance=Offset.Zero
-                    detectDragGestures(onDragStart={distance=Offset.Zero;iconAnimation?.cancel();iconDragY=iconSettle.value;iconDragging=true},
-                        onDragCancel={distance=Offset.Zero;settleIcon()},
-                        onDrag={change,amount->change.consume();distance+=amount;iconDragY=distance.y.coerceIn(-iconTravel,iconTravel)},
-                        onDragEnd={settleIcon();if(abs(distance.y)>=iconSwipeDistance && abs(distance.y)>abs(distance.x)*1.5f) selectNeighbour(if(distance.y<0) 1 else -1)})
-                }
-            },contentAlignment=Alignment.Center) {
-                Box(Modifier.offset(x=2.dp).graphicsLayer {
-                    val y=if(iconDragging) iconDragY else iconSettle.value
-                    val progress=(abs(y)/iconTravel).coerceIn(0f,1f)
-                    translationY=y;scaleX=1f-.06f*progress;scaleY=scaleX;alpha=1f-.25f*progress
-                }) {ProgramStack(programs,paneIndex,framed=true,fixedSlot=true)}
-            }
-            Spacer(Modifier.width(9.dp))
-        }
-        Column(Modifier.weight(1f).padding(top=4.dp,bottom=4.dp,start=if(expanded) 9.dp else 0.dp).then(if(expanded) Modifier else Modifier.combinedClickable(role=Role.Button,
-            onClickLabel=if(onSessions!=null) "Open session drawer" else null,onLongClick=onLast,onClick={onSessions?.invoke()})),verticalArrangement=Arrangement.Center) {
-            if(!expanded) {
-                Text(paneTitle,style=headingStyle,maxLines=1,
-                    overflow=TextOverflow.Ellipsis,modifier=Modifier.fillMaxWidth().height(titleHeight).layout {measurable,constraints->
-                        // Fallback/emoji metrics must not move the ordinary title text.
-                        val text=measurable.measure(constraints.copy(minHeight=0,maxHeight=Constraints.Infinity))
-                        layout(text.width,constraints.maxHeight,mapOf(FirstBaseline to titleBaseline)) {
-                            text.placeRelative(0,titleBaseline-text[FirstBaseline])
-                        }
-                    })
-            }
-            BoxWithConstraints(Modifier.fillMaxWidth().height(if(expanded) 42.dp else sessionHeight)) {
-                val pageWidth=if(expanded) 160.dp else maxWidth.coerceAtLeast(40.dp)
-                val pagePadding=if(expanded) ((maxWidth-pageWidth)/2).coerceAtLeast(0.dp) else 0.dp
-                Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                    HorizontalPager(pager,Modifier.fillMaxWidth().height(if(expanded) 32.dp else sessionHeight).semantics {contentDescription="Session strip"},userScrollEnabled=enabled && sessions.size>1,
-                        pageSize=PageSize.Fixed(pageWidth),contentPadding=PaddingValues(horizontal=pagePadding),pageSpacing=6.dp,key={"$it:${sessions.getOrNull(logicalPage(it))?.id.orEmpty()}"}) { page ->
-                        val item=sessions.getOrNull(logicalPage(page))
-                        val active=item?.id==selectedId
-                        Row(Modifier.requiredWidth(pageWidth).fillMaxHeight().clip(RoundedCornerShape(19.dp))
-                            .border(1.dp,if(expanded && active) MaterialTheme.colorScheme.primary.copy(alpha=.5f) else Color.Transparent,RoundedCornerShape(19.dp))
-                            .padding(horizontal=if(expanded) 9.dp else 0.dp).graphicsLayer { alpha=if(active || sessions.isEmpty()) 1f else .38f }
-                            .then(if(expanded || (!active && item!=null)) Modifier.combinedClickable(
-                                onClick={if(active || item==null) onSessions?.invoke() else onSelect(item.id)},onLongClick=onLast) else Modifier)
-                            .semantics { contentDescription=if((active || item==null) && onSessions!=null) "Switch session" else item?.let {"Session ${it.label}"} ?: "Sessions" },
-                            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(expanded) 6.dp else 4.dp)) {
-                            val serverIcon=serverIcons[item?.id] ?: ServerIcon.GLOBE
-                            ServerGlyph(serverIcon,Modifier.size(if(expanded) 14.dp else 12.dp).semantics {
-                                contentDescription=serverIcon.label
-                                if(active || item==null) stateDescription=connectionStatus
-                            },color=if(active || item==null) connectionTint else scheme.onSurfaceVariant,
-                                offline=(item?.id ?: selectedId) in offlineSessions)
-                            val style=if(expanded) lineStyle.merge(SettingsType.section).copy(color=scheme.onSurface) else contextStyle
-                            HeaderContextLine(item?.label ?: if(connected) "Sessions" else "Connect",
-                                directory=directory.takeIf {active && !expanded}.orEmpty(),style=style,modifier=Modifier.weight(1f,fill=false))
-                        }
-                    }
-                    if(expanded && sessions.size>1) PositionDots(logicalPage(pager.currentPage),sessions.size,Modifier.height(5.dp))
-                }
-            }
-        }
-    }}
-    val compact: @Composable ()->Unit={
-        val frost=headerHaze?.takeIf {statusBarInsets==null && !scrollbackHaze}
-            ?.let {Modifier.chromeBlur(it,scheme.surface,opacity=.70f,radius=16.dp)} ?: Modifier
-        SessionHeaderRow(frost.testTag("Compact session header"),topCutout,menu) {
-            val session=sessions.getOrNull(selectedIndex)?.label.orEmpty()
-            val serverIcon=serverIcons[selectedId] ?: ServerIcon.GLOBE
-            Row(Modifier.weight(1f).heightIn(min=36.dp).padding(start=9.dp).combinedClickable(role=Role.Button,
-                onClickLabel=if(onSessions!=null) "Open session drawer" else null,onLongClick=onLast,onClick={onSessions?.invoke()}),
-                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                ServerGlyph(serverIcon,Modifier.size(14.dp).semantics {
-                    contentDescription=serverIcon.label
-                    stateDescription=connectionStatus
-                },color=connectionTint,offline=selectedId in offlineSessions)
-                HeaderContextLine(session,directory,contextStyle,Modifier.weight(1f),title=paneTitle,titleStyle=headingStyle)
-            }
-        }
-    }
-    val divider=scheme.outlineVariant.copy(alpha=.65f)
-    val edgeFrost=headerHaze?.takeIf {statusBarInsets!=null || scrollbackHaze}
-        ?.let {
-            if(scrollbackHaze) Modifier.collapsedChromeFrost(it,scheme.surface)
-            else Modifier.chromeBlur(it,scheme.surface,opacity=.70f,radius=16.dp)
-        } ?: Modifier
-    val topPadding=statusBarInsets?.let {Modifier.windowInsetsPadding(it)} ?: Modifier
-    Box(modifier.fillMaxWidth().then(edgeFrost).drawWithContent {
-        drawContent()
-        val stroke=.5.dp.toPx()
-        val y=size.height-stroke/2
-        drawLine(divider,Offset(0f,y),Offset(size.width,y),strokeWidth=stroke)
-    }.then(topPadding)) {
-        when {
-            expanded->full()
-            collapseForIme!=null->KeyboardCollapsingHeader(collapseForIme,WindowInsets.navigationBars,onHeaderHeightSaved,
-                onHeaderOverlap,if(alwaysCompact) null else full,compact,statusBarInsets=statusBarInsets)
-            alwaysCompact->compact()
-            else->full()
-        }
-    }
-}
-
-// Share one clock across tabs and Activity rows. Only active lifecycle collectors keep it running.
-private val workingPhase by lazy {
-    flow {
-        val start=SystemClock.uptimeMillis()
-        while(true) {
-            emit(((SystemClock.uptimeMillis()-start)%1200L)/1200f)
-            delay(50L)
-        }
-    }.stateIn(CoroutineScope(Dispatchers.Main.immediate),SharingStarted.WhileSubscribed(replayExpirationMillis=0L),0f)
-}
-
-/** Call only for visible busy programs. Read the phase during drawing. */
-@Composable internal fun rememberWorkingPhase(working: Boolean): State<Float> {
-    if(!working) return remember {mutableFloatStateOf(0f)}
-    return workingPhase.collectAsStateWithLifecycle()
-}
-
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable internal fun TerminalControlButton(controlled: Boolean,enabled: Boolean,onClick: ()->Unit) {
-    val label=if(controlled) "Release terminal control" else "Take terminal control"
-    androidx.compose.material3.TooltipBox(
-        positionProvider=androidx.compose.material3.TooltipDefaults.rememberPlainTooltipPositionProvider(),
-        tooltip={PlainTooltip {Text(if(controlled) "Release control" else "Take control")}},
-        state=androidx.compose.material3.rememberTooltipState()) {
-        Box(Modifier.size(32.dp).clip(RoundedCornerShape(16.dp))
-            .border(1.dp,MaterialTheme.colorScheme.primary.copy(alpha=if(enabled) .45f else .15f),RoundedCornerShape(16.dp))
-            .background(if(controlled) MaterialTheme.colorScheme.primary else Color.Transparent)
-            .semantics {contentDescription=label;selected=controlled}
-            .clickable(enabled=enabled,role=Role.Button,onClick=onClick),contentAlignment=Alignment.Center) {
-            ChromeSymbol(ChromeIcon.POINTER,Modifier.size(16.dp),
-                (if(controlled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary).copy(alpha=if(enabled) 1f else .4f))
-        }
-    }
-}
-
-@Composable internal fun PositionDots(index: Int,count: Int,modifier: Modifier=Modifier) {
-    val first=(index-3).coerceIn(0,(count-7).coerceAtLeast(0))
-    Row(modifier,horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
-        repeat(minOf(count,7)) { offset ->
-            val active=first+offset==index
-            Box(Modifier.size(if(active) 15.dp else 5.dp,5.dp).background(
-                if(active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=.35f),RoundedCornerShape(3.dp)))
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun TerminalTabs(windows: List<WindowItem>,selectedId: String,enabled: Boolean,
-    onSelect: (String)->Unit,panePrograms: (WindowItem)->List<ProgramIdentity>,selectedPane: (WindowItem)->Int,paneTitle: (WindowItem,Int)->String={_,_->""},paneWorking: (WindowItem)->Boolean={false},onClose: (WindowItem)->Unit={},onMove: (String,String?)->Boolean={_,_->false},reorderKey: String="",animateWorking: Boolean=true,contentReady: Boolean=true,paneProgress: (WindowItem)->TerminalProgress?={null},tabAttention: (WindowItem)->Int={0},onNewTab: (() -> Unit)?=null,onSwitchWorkspace: (()->Unit)?=null,actions: @Composable ()->Unit) {
-    val widthClass=currentTabWidth().first
-    val newTab=if(widthClass!=TabWidthClass.NARROW) onNewTab else null
-    val lastWorkspace=onSwitchWorkspace.takeIf {widthClass==TabWidthClass.WIDE}
-    val markerHeight=3.dp
-    val markerBottom=5.dp
-    val markerSpace=markerHeight+markerBottom
-    val leadingButtons: @Composable ()->Unit = {
-        if(newTab!=null || lastWorkspace!=null) {
-            Row(Modifier.fillMaxHeight().padding(bottom=markerHeight),verticalAlignment=Alignment.CenterVertically) {
-                newTab?.let {ChromeButton(ChromeIcon.ADD,"New tab",enabled=enabled,onClick=it)}
-                lastWorkspace?.let {ChromeButton(ChromeIcon.LAST_WORKSPACE,"Switch to previous tab or session",enabled=enabled,onClick=it)}
-            }
-        }
-    }
-    val divider=MaterialTheme.colorScheme.outlineVariant.copy(alpha=.65f)
-    val strip=Modifier.fillMaxWidth().height(45.dp).drawWithContent {
-        drawContent()
-        val stroke=.5.dp.toPx()
-        drawLine(divider,Offset(0f,stroke/2),Offset(size.width,stroke/2),strokeWidth=stroke)
-    }.padding(start=11.dp,end=6.dp)
-    var revealed by remember(reorderKey) {mutableStateOf(false)}
-    LaunchedEffect(reorderKey,contentReady) {if(contentReady) revealed=true}
-    if(!contentReady && !revealed) {
-        // Reserve the dock's normal bounds so first-load metadata cannot resize the terminal.
-        Row(strip,verticalAlignment=Alignment.CenterVertically) {
-            leadingButtons()
-            Spacer(Modifier.weight(1f).fillMaxHeight())
-            actions()
-        }
-        return
-    }
-    val list=rememberLazyListState()
-    val drag=remember(reorderKey) {TabDrag()}
-    var menuId by remember(reorderKey) {mutableStateOf<String?>(null)}
-    val ids=windows.map {it.id}
-    val currentWindows by rememberUpdatedState(windows)
-    val move by rememberUpdatedState(onMove)
-    val haptic=LocalHapticFeedback.current
-    val sign=if(LocalLayoutDirection.current==LayoutDirection.Rtl) -1f else 1f
-    val edge=with(LocalDensity.current) {36.dp.toPx()}
-    val speed=with(LocalDensity.current) {420.dp.toPx()}
-    val index=windows.indexOfFirst {it.id==selectedId}
-    val markerWarp=rememberTabMarkerWarp(selectedId,reorderKey,vertical=false)
-    val selectedProgress=windows.getOrNull(index)?.let(paneProgress)
-    val selectedColor=terminalProgressColor(selectedProgress)
-    val direction=LocalLayoutDirection.current
-    val measurer=rememberTextMeasurer()
-    val textDensity=LocalDensity.current
-    val labels=windows.mapIndexed {i,w->
-        val pane=selectedPane(w)
-        val program=panePrograms(w).getOrNull(pane) ?: ProgramIdentity.Loading
-        program.tabTitle(w.label,w.blocks.getOrNull(pane)?.label.orEmpty(),i+1,paneTitle(w,pane))
-    }
-    val contentWidths=remember(labels,index,measurer,textDensity) {
-        val chrome=with(textDensity) {36.dp.roundToPx()+2*6.dp.roundToPx()+2.dp.roundToPx()}
-        labels.mapIndexed {i,title->
-            val style=(if(i==index) SettingsType.section else SettingsType.row).copy(
-                platformStyle=androidx.compose.ui.text.PlatformTextStyle(includeFontPadding=false))
-            (chrome+measurer.measure(title,style,maxLines=1,softWrap=false).size.width)/textDensity.density
-        }
-    }
-    // Remote changes cancel a local gesture; animated titles do not.
-    LaunchedEffect(ids,enabled) {drag.cancel();menuId=null}
-    LaunchedEffect(drag.id) {
-        var previous=withFrameNanos {it}
-        while(drag.id!=null) {
-            val now=withFrameNanos {it}
-            val dt=((now-previous)/1_000_000_000f).coerceAtMost(.05f);previous=now
-            if(!drag.moved) continue
-            val end=list.layoutInfo.viewportEndOffset.toFloat()
-            val velocity=when {
-                drag.pointer<edge -> -((edge-drag.pointer)/edge).coerceIn(0f,1f)
-                drag.pointer>end-edge -> ((drag.pointer-end+edge)/edge).coerceIn(0f,1f)
-                else -> 0f
-            }
-            if(velocity!=0f) {list.scrollBy(velocity*speed*dt);drag.cross(velocity,list)}
-        }
-    }
-    Row(strip,verticalAlignment=Alignment.CenterVertically) {
-        leadingButtons()
-        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
-            val density=LocalDensity.current.density
-            val widths=remember(maxWidth,contentWidths,index,density) {tabWidths(maxWidth.value,contentWidths,index,density)}
-            LaunchedEffect(selectedId,reorderKey,index,widths,maxWidth) {
-                if(index>=0 && drag.id==null) list.animateScrollToItem(index)
-            }
-            LazyRow(Modifier.fillMaxSize().clipToBounds().semantics {contentDescription="Tabs"}
-                .then(markerWarp.overlay(selectedId,selectedColor,selectedProgress?.percent))
-                .pointerInput(enabled,reorderKey,ids,sign) {
-                    if(enabled) detectTabDrag(
-                        start={point->
-                            val x=if(sign>0) point.x else size.width-point.x
-                            val started=drag.start(currentWindows.map {it.id},list,x)
-                            if(started) {menuId=null;haptic.performHapticFeedback(HapticFeedbackType.LongPress)}
-                            started
-                        },
-                        move={amount->drag.move(amount.x*sign,viewConfiguration.touchSlop,list)},
-                        cancel={drag.cancel()},
-                        end={
-                            val id=drag.id
-                            if(id!=null) {
-                                if(drag.changed()) {val i=drag.order.indexOf(id);move(id,drag.order.getOrNull(i+1))}
-                                else if(!drag.moved) menuId=id
-                            }
-                            drag.cancel()
-                        })
-                },state=list,userScrollEnabled=drag.id==null,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(TAB_GAP_DP.dp)) {
-                val displayed=if(drag.id==null) windows else drag.order.mapNotNull {id->windows.firstOrNull {it.id==id}}
-                itemsIndexed(displayed,key={_,w->w.id}) {i,w ->
-                    val windowIndex=windows.indexOfFirst {it.id==w.id}
-                    fun moveBy(delta: Int): Boolean {
-                        val target=windowIndex+delta
-                        if(target !in windows.indices) return false
-                        val reordered=ids.toMutableList().apply {removeAt(windowIndex);add(target,w.id)}
-                        return onMove(w.id,reordered.getOrNull(target+1))
-                    }
-                    val leftLabel=if(sign>0) "Move left" else "Move right"
-                    val rightLabel=if(sign>0) "Move right" else "Move left"
-                    val active=w.id==selectedId
-                    val allocation=widths[windowIndex]
-                    val width=allocation.width.dp
-                    val showTitle=allocation.showTitle
-                    val unread=tabAttention(w)
-                    val progress=paneProgress(w)
-                    val indicatorColor=terminalProgressColor(progress)
-                    val busy=paneWorking(w) || progress?.busy==true
-                    val breathe=active && animateWorking && if(progress!=null) progress.busy && progress.percent==null else busy
-                    val workPhase=rememberWorkingPhase(breathe)
-                    val programs=panePrograms(w)
-                    val pane=selectedPane(w)
-                    val program=programs.getOrNull(pane) ?: ProgramIdentity.Loading
-                    val title=program.tabTitle(w.label,w.blocks.getOrNull(pane)?.label.orEmpty(),i+1,paneTitle(w,pane))
-                    val iconInset=(36.dp-programStackPaintedWidth(programs.size))/2
-                    // A label makes the slot's invisible leading padding asymmetric.
-                    val markerLeading=5.dp+if(showTitle) iconInset else 0.dp
-                    DisposableEffect(markerWarp,w.id) {onDispose {markerWarp.forget(w.id)}}
-                    Box(Modifier.animateItem(fadeInSpec=null,fadeOutSpec=null,placementSpec=if(drag.id==w.id) null else androidx.compose.animation.core.spring())
-                        .zIndex(if(drag.id==w.id) 1f else 0f)
-                        .graphicsLayer {translationX=drag.translation(w.id,list)*sign}) {
-                    Column(Modifier.height(45.dp).width(width)
-                        .then(markerWarp.item(w.id,textDensity,direction,markerLeading))
-                        .drawWithContent {
-                            drawContent()
-                            if(active && markerWarp.stationary(selectedId)) {
-                                val bounds=tabMarkerBounds(size,layoutDirection,vertical=false,leading=markerLeading)
-                                val brightness=if(breathe) workingBarBrightness(workPhase.value) else 1f
-                                drawTabMarker(indicatorColor,bounds.topLeft,bounds.size,progress?.percent,brightness)
-                            }
-                        }
-                        .clipToBounds()
-                        .background(if(drag.id==w.id && drag.moved) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-                        .semantics(mergeDescendants=true) {contentDescription="Tab $title, ${program.label}"+(progress?.let {", ${it.description}"} ?: if(busy) ", working" else "")}
-                        .semantics {
-                            selected=active
-                            if(unread>0) stateDescription="$unread new activity items"
-                            if(enabled) {
-                                onLongClick("Tab options") {menuId=w.id;true}
-                                customActions=buildList {
-                                    if(windowIndex>0) add(CustomAccessibilityAction(leftLabel) {moveBy(-1)})
-                                    if(windowIndex<windows.lastIndex) add(CustomAccessibilityAction(rightLabel) {moveBy(1)})
-                                }
-                            }
-                        }
-                        .clickable(enabled=enabled,role=Role.Tab,onClick={onSelect(w.id)}),horizontalAlignment=Alignment.CenterHorizontally) {
-                        Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal=6.dp),
-                            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(2.dp,Alignment.CenterHorizontally)) {
-                            Box(Modifier.semantics {testTag="Tab program icon ${w.id}"}) {
-                                ProgramStack(programs,pane,fixedSlot=true,
-                                    unreadTag="Tab unread dot ${w.id}".takeIf {unread>0},
-                                    unreadOutline=MaterialTheme.colorScheme.background)
-                            }
-                            if(showTitle) Text(title,Modifier.weight(1f,fill=false),
-                                style=(if(active) SettingsType.section else SettingsType.row)
-                                    .copy(platformStyle=androidx.compose.ui.text.PlatformTextStyle(includeFontPadding=false)),
-                                color=if(active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines=1,overflow=TextOverflow.Ellipsis)
-                        }
-                        Spacer(Modifier.height(markerSpace))
-                    }
-                    androidx.compose.material3.DropdownMenu(menuId==w.id,{menuId=null},containerColor=MaterialTheme.colorScheme.surface,tonalElevation=0.dp) {
-                        TerminalMenuItem(leftLabel,ChromeIcon.LEFT,enabled=enabled && windowIndex>0,onClick={menuId=null;moveBy(-1)})
-                        TerminalMenuItem(rightLabel,ChromeIcon.RIGHT,enabled=enabled && windowIndex<windows.lastIndex,onClick={menuId=null;moveBy(1)})
-                        TerminalMenuItem("Close tab",ChromeIcon.CLOSE,enabled=enabled,onClick={menuId=null;onClose(w)})
-                    }
-                    }
-                }
-            }
-        }
-        actions()
-    }
-}
-
-internal val activityButtonDiameter=41.dp
-
-@Composable internal fun TerminalActions(enabled: Boolean,activityEnabled: Boolean,
-    onActivity: ()->Unit,onSwitcher: ()->Unit,attentionCount: Int=0,vertical: Boolean=false,
-    showSwitcher: Boolean=true,keyboard: (@Composable ()->Unit)?=null) {
-    // The icon-only side rail stacks these actions.
-    @Composable fun Group(content: @Composable ()->Unit)=
-        if(vertical) Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)) {content()}
-        else BoxWithConstraints {
-            val buttonCount=(if(showSwitcher) 1 else 0)+(if(keyboard!=null) 1 else 0)
-            val spacing=if(buttonCount>0 && constraints.hasBoundedWidth) with(LocalDensity.current) {
-                val buttonWidth=36.dp.roundToPx()*buttonCount+activityButtonDiameter.roundToPx()
-                ((constraints.maxWidth-buttonWidth)/buttonCount).coerceIn(0,4.dp.roundToPx()).toDp()
-            } else 4.dp
-            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(spacing)) {content()}
-        }
-    Group {
-        if(!vertical) keyboard?.invoke()
-        if(showSwitcher) ChromeButton(ChromeIcon.SPLIT,"Open sidebar",enabled,onClick=onSwitcher)
-        Box(Modifier.size(activityButtonDiameter).testTag("Activity button surface"),contentAlignment=Alignment.Center) {
-            Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).clickable(enabled=activityEnabled,role=Role.Button,onClick=onActivity)
-                .semantics {contentDescription="Activity";stateDescription=if(attentionCount>0) "$attentionCount new activity items" else "All activity seen"},contentAlignment=Alignment.Center) {
-                ChromeSymbol(ChromeIcon.EYE,color=MaterialTheme.colorScheme.onSurface.copy(alpha=if(activityEnabled) .85f else .3f))
-            }
-            // Badge the eye glyph, rather than the corner of its larger touch target.
-            if(attentionCount>0) UnreadDot("Activity unread dot",MaterialTheme.colorScheme.surface)
-        }
-        if(vertical) keyboard?.invoke()
-    }
-}
-
-@Composable internal fun BoxScope.UnreadDot(tag: String,outline: Color,yOffset: Dp=(-5.5).dp) {
+@Composable internal fun BoxScope.UnreadDot(tag: String,outline: Color,yOffset: Dp=(-5.5).dp,fill: Color=MaterialTheme.colorScheme.primary) {
     Box(Modifier.align(Alignment.Center).offset(x=7.dp,y=yOffset).size(10.dp)
         .border(1.5.dp,outline,CircleShape)
-        .background(MaterialTheme.colorScheme.primary,CircleShape).testTag(tag))
+        .background(fill,CircleShape).testTag(tag))
 }
 
-@Composable internal fun TerminalKeyboardButton(controlled: Boolean,enabled: Boolean,keyboardVisible: Boolean,
-    readable: Boolean=enabled,inputKey: String="",onPaste: (()->Unit)?=null,onClick: ()->Unit) {
-    key(inputKey) {
-        ChromeButton(if(keyboardVisible) ChromeIcon.HIDE_KEYBOARD else ChromeIcon.KEYBOARD,
-            when {
-                !controlled -> "Take control and show keyboard"
-                keyboardVisible -> "Hide keyboard"
-                else -> "Show keyboard"
-            },enabled,readable=readable,onLongClick=if(controlled && enabled) onPaste else null,onClick=onClick)
-    }
-}
+internal val ToolbarKeyVerticalPadding = 3.dp
+internal val FloatingKeyRowHeight = DockActionHeight + ToolbarKeyVerticalPadding * 2
+internal val LocalFloatingKeyRow = compositionLocalOf { false }
+private val LocalToolbarKeyShape = compositionLocalOf { RoundedCornerShape(11.dp) }
 
-@Composable internal fun KeyboardBar(controlled: Boolean,enabled: Boolean,control: Boolean,alt: Boolean,shift: Boolean,
-    keyboardVisible: Boolean,onControl: ()->Unit,onAlt: ()->Unit,onShift: ()->Unit,onShiftPress: ()->Unit,onShiftRelease: (Boolean)->Unit,onKey: (String)->Unit,readable: Boolean=enabled,onControlShortcut: (String)->Unit={},inputKey: String="",shortcutGesture: ControlShortcutGesture=ControlShortcutGesture.HOLD,arrowJoystickEnabled: Boolean=true,onPaste: (() ->Unit)?=null,onPrompt: ((Int)->Unit)?=null,toolbarKeys: List<ToolbarKey> = ToolbarLayout.defaults,controlItems: List<ControlShortcut> = ControlShortcutConfig.defaults,showTopDivider: Boolean=true,
-    enterAction: ToolbarEnterAction=ToolbarEnterAction.ENTER,onEnter: (ToolbarEnterAction)->Unit={onKey("enter")},onQuickActions: (() -> Unit)?=null,onKeyboard: (() ->Unit)?) {
-    val configuredKeys=ToolbarLayout.normalize(toolbarKeys)
+@Composable internal fun Modifier.toolbarKeySurface(active: Boolean): Modifier =
+    clip(if(LocalFloatingKeyRow.current) CircleShape else LocalToolbarKeyShape.current).background(
+        if(active) MaterialTheme.colorScheme.primary else if(LocalFloatingKeyRow.current) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant)
+
+private fun ToolbarKey?.isGroupedControl() =
+    this != null && this != ToolbarKey.QUICK_ACTIONS && this != ToolbarKey.ENTER
+
+private fun toolbarKeysJoin(left: ToolbarKey?,right: ToolbarKey?): Boolean =
+    if(left==ToolbarKey.FUNCTION_KEYS || right==ToolbarKey.FUNCTION_KEYS)
+        left==ToolbarKey.QUICK_ACTIONS || right==ToolbarKey.QUICK_ACTIONS
+    else left.isGroupedControl() && right.isGroupedControl()
+
+@Composable internal fun KeyboardBar(controlled: Boolean,enabled: Boolean,control: ControlKeyState,alt: Boolean,shift: Boolean,
+    keyboardVisible: Boolean,onControl: (ControlKeyState)->Unit,onAlt: ()->Unit,onShift: ()->Unit,onShiftPress: ()->Unit,onShiftRelease: (Boolean)->Unit,onKey: (String)->Unit,readable: Boolean=enabled,onControlShortcut: (String)->Unit={},inputKey: String="",arrowJoystickEnabled: Boolean=true,onPaste: (() ->Unit)?=null,onPrompt: ((Int)->Unit)?=null,toolbarKeys: List<ToolbarKey> = ToolbarLayout.defaults,controlItems: List<ControlShortcut> = ControlShortcutConfig.defaults,showTopDivider: Boolean=true,
+    enterAction: ToolbarEnterAction=ToolbarEnterAction.ENTER,onEnter: (ToolbarEnterAction)->Unit={onKey("enter")},onQuickActions: (() -> Unit)?=null,onKeyboard: (() ->Unit)?,
+    composer: PromptDraft?=null,onCompose: (() -> Unit)?=null,
+    onSettings: (() -> Unit)?=null,onShowSidebar: (() -> Unit)?=null,inlineTitle: (@Composable ()->Unit)?=null,dockColors: androidx.compose.material3.ColorScheme=MaterialTheme.colorScheme,inlineKeyboard: (@Composable RowScope.()->Unit)?=null,
+    quickOpen: Boolean=false,extraKeys: androidx.compose.runtime.MutableState<Boolean> = remember(composer) {mutableStateOf(false)},
+    floatingHaze: HazeState?=null,compactFloatingDock: Boolean=false) {
+    val configuredKeys=if(composer==null) ToolbarLayout.normalize(toolbarKeys)
+        else (toolbarKeys+listOf(ToolbarKey.ARROWS,ToolbarKey.ENTER)).distinct()
+    val terminalKeys=controlled && composer==null
     val toolbar=when {
-        !keyboardVisible || onQuickActions==null -> configuredKeys.filterNot {it==ToolbarKey.QUICK_ACTIONS}
+        onQuickActions==null -> configuredKeys.filterNot {it==ToolbarKey.QUICK_ACTIONS}
         ToolbarKey.QUICK_ACTIONS !in configuredKeys -> listOf(ToolbarKey.QUICK_ACTIONS)+configuredKeys
         else -> configuredKeys
     }
-    var expanded by remember {mutableStateOf(false)}
+    var expanded by extraKeys
     // The extra-key trigger starts outside the initial viewport.
     val keyScroll=rememberScrollState(initial=Int.MAX_VALUE)
-    LaunchedEffect(keyboardVisible) {if(!keyboardVisible) {expanded=false;keyScroll.scrollTo(keyScroll.maxValue)}}
-    LaunchedEffect(expanded,toolbar) {if(!expanded) keyScroll.scrollTo(keyScroll.maxValue)}
-    Column(Modifier.fillMaxWidth()) {
-        Spacer(Modifier.fillMaxWidth().height(1.dp).then(if(showTopDivider)
-            Modifier.background(MaterialTheme.colorScheme.outline.copy(alpha=.4f)) else Modifier))
-        Row(Modifier.fillMaxWidth().height(45.dp).padding(horizontal=8.dp,vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
-            if(toolbar.isEmpty()) Box(Modifier.weight(1f).fillMaxHeight(),contentAlignment=Alignment.CenterStart) {
-                ChromeButton(ChromeIcon.CHEVRON,if(expanded) "Hide extra keys" else "Show extra keys",enabled) {expanded=!expanded}
-            } else BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
-                val visibleWidth=maxWidth
-                val keyWidth=(visibleWidth-4.dp*(toolbar.size-1).coerceAtLeast(0))/toolbar.size.coerceAtLeast(1)
-                Row(Modifier.fillMaxSize().systemGestureExclusion().horizontalScroll(keyScroll)
-                    .semantics {contentDescription="Terminal keys"},horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Box(Modifier.width(keyWidth).fillMaxHeight().clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
-                        .semantics {contentDescription=if(expanded) "Hide extra keys" else "Show extra keys";stateDescription=if(expanded) "Expanded" else "Collapsed"}
-                        .clickable(enabled=enabled,role=Role.Button) {expanded=!expanded},contentAlignment=Alignment.Center) {
-                        ChromeSymbol(ChromeIcon.CHEVRON,Modifier.size(16.dp).graphicsLayer {rotationZ=if(expanded) 180f else 0f})
+    val keyFling=remember {object : androidx.compose.foundation.gestures.FlingBehavior {
+        override suspend fun androidx.compose.foundation.gestures.ScrollScope.performFling(initialVelocity: Float): Float {
+            // This row reveals one button. Settle immediately so it accepts the next tap.
+            if(initialVelocity!=0f) scrollBy(if(initialVelocity>0f) keyScroll.maxValue.toFloat() else -keyScroll.maxValue.toFloat())
+            return 0f
+        }
+    }}
+    var previouslyVisible by remember {mutableStateOf(keyboardVisible)}
+    LaunchedEffect(keyboardVisible) {
+        if(previouslyVisible && !keyboardVisible) {expanded=false;keyScroll.scrollTo(keyScroll.maxValue)}
+        previouslyVisible=keyboardVisible
+    }
+    val swipeFn=ToolbarKey.FUNCTION_KEYS !in toolbar
+    val revealMotion=MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    LaunchedEffect(expanded,toolbar) {
+        if(swipeFn) {
+            if(expanded) keyScroll.animateScrollTo(0,revealMotion)
+            else keyScroll.scrollTo(keyScroll.maxValue)
+        }
+    }
+    val fnBeforeQuick=swipeFn && toolbar.firstOrNull()==ToolbarKey.QUICK_ACTIONS
+    val revealedFn by remember(keyScroll) {derivedStateOf {keyScroll.value<keyScroll.maxValue}}
+    val keys: @Composable RowScope.()->Unit={
+        val config=androidx.compose.ui.platform.LocalConfiguration.current
+        val landscapeTitle=inlineTitle!=null && config.screenWidthDp>config.screenHeightDp &&
+            config.screenWidthDp>=toolbar.size*48+260
+        val renderKey: @Composable (ToolbarKey,Modifier)->Unit = { item,keySize ->
+            when(item) {
+                ToolbarKey.FUNCTION_KEYS->DockKey("Fn",terminalKeys,expanded,description="Function keys",modifier=keySize,icon=item.icon,readable=readable) {expanded=!expanded}
+                ToolbarKey.CONTROL->ControlDockKey(terminalKeys,control,readable,keySize,onControl,onControlShortcut,controlItems,inputKey)
+                ToolbarKey.ALT->DockKey("alt",terminalKeys,alt,description="Alt",modifier=keySize,icon=ChromeIcon.ALT,readable=readable,onClick=onAlt)
+                ToolbarKey.SHIFT->ShiftDockKey(terminalKeys,shift,keySize,onShift,onShiftPress,onShiftRelease,readable=readable)
+                ToolbarKey.ARROWS->ArrowJoystickDockKey(controlled,keySize,onKey,readable,inputKey,keyboardVisible,arrowJoystickEnabled,onPrompt)
+                ToolbarKey.QUICK_ACTIONS->DockKey(if(composer!=null) "Save draft" else item.label,
+                    enabled && onQuickActions!=null,active=quickOpen,
+                    modifier=keySize.then(if(enabled && terminalKeys && onCompose!=null)
+                        Modifier.upwardFlick(inputKey,"Compose",onCompose) else Modifier),
+                    icon=item.icon,readable=readable,onHold=onSettings,onHoldLabel="Open settings") {onQuickActions?.invoke()}
+                ToolbarKey.PASTE->DockKey("paste",controlled && onPaste!=null,description="Paste",modifier=keySize,icon=ChromeIcon.PASTE,readable=readable) {onPaste?.invoke()}
+                ToolbarKey.ENTER->DockKey(enterAction.label,controlled && (composer==null || composer.hasContent),modifier=keySize,icon=enterAction.icon,readable=readable) {
+                    onEnter(enterAction)
+                }
+                else->DockKey(item.label,terminalKeys || (controlled && item in listOf(
+                    ToolbarKey.ESCAPE,ToolbarKey.UP,ToolbarKey.DOWN,ToolbarKey.LEFT,ToolbarKey.RIGHT)),description=if(item==ToolbarKey.TAB) "Tab key" else item.label,
+                    modifier=keySize,icon=item.icon,readable=readable,
+                    repeat=item in listOf(ToolbarKey.BACKSPACE,ToolbarKey.DELETE,ToolbarKey.UP,ToolbarKey.DOWN,ToolbarKey.LEFT,ToolbarKey.RIGHT),inputKey=inputKey) {
+                    if(item.controlLetter.isNotBlank()) onControlShortcut(item.controlLetter) else onKey(item.terminal)
+                }
+            }
+        }
+        val keyButtons: @Composable RowScope.(Modifier)->Unit = { keySize ->
+            // With the default eight keys this grows the portrait title from 30% to 42% of weighted space.
+            val titleWeight=if(config.screenHeightDp>config.screenWidthDp) 5.9f else if(config.screenWidthDp>config.screenHeightDp) 2.2f else 3.5f
+            val afterQuick=toolbar.indexOf(ToolbarKey.QUICK_ACTIONS)+1
+            val titleIndex=if(afterQuick>0 && toolbar.getOrNull(afterQuick)==ToolbarKey.FUNCTION_KEYS) afterQuick+1 else afterQuick
+            val titleSlot: @Composable ()->Unit = {
+                if(inlineTitle!=null) Box(Modifier.weight(titleWeight).fillMaxHeight().padding(start=8.dp),propagateMinConstraints=true) {
+                    MaterialTheme(colorScheme=dockColors) { inlineTitle() }
+                }
+            }
+            toolbar.forEachIndexed {index,item->key(item.id) {
+                if(index==titleIndex) titleSlot()
+                val previous=toolbar.getOrNull(index-1)
+                val next=toolbar.getOrNull(index+1)
+                val joinsPrevious=toolbarKeysJoin(previous,item) || (index==0 && fnBeforeQuick && revealedFn)
+                val joinsNext=toolbarKeysJoin(item,next)
+                if(index>0) Spacer(Modifier.width(if(joinsPrevious) 2.dp else 8.dp))
+                val start=if(joinsPrevious) 6.dp else 24.dp
+                val end=if(joinsNext) 6.dp else 24.dp
+                CompositionLocalProvider(LocalToolbarKeyShape provides
+                    RoundedCornerShape(start,end,end,start)) {
+                    renderKey(item,keySize)
+                }
+            }}
+            if(titleIndex==toolbar.size) titleSlot()
+        }
+        if(LocalFloatingKeyRow.current) {
+            // Preserve the configured order. Quick actions and Enter each get their own capsule.
+            val groups=remember(toolbar) {
+                buildList<List<ToolbarKey>> {
+                    var middle=mutableListOf<ToolbarKey>()
+                    for(item in toolbar) {
+                        if(item==ToolbarKey.QUICK_ACTIONS || item==ToolbarKey.ENTER) {
+                            if(middle.isNotEmpty()) add(middle)
+                            middle=mutableListOf()
+                            add(listOf(item))
+                        } else middle.add(item)
                     }
-                    // Give the visible group an exact viewport width so pixel rounding
-                    // cannot clip Esc when the hidden trigger is scrolled away.
-                    Row(Modifier.width(visibleWidth).fillMaxHeight(),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
-                        toolbar.forEach {item->key(item.id) {
-                            when(item) {
-                                ToolbarKey.CONTROL->ControlDockKey(controlled,control,readable,Modifier.weight(1f),onControl,onControlShortcut,shortcutGesture,controlItems,inputKey)
-                                ToolbarKey.ALT->DockKey("alt",controlled,alt,description="Alt",modifier=Modifier.weight(1f),icon=ChromeIcon.ALT,readable=readable,onClick=onAlt)
-                                ToolbarKey.SHIFT->ShiftDockKey(controlled,shift,Modifier.weight(1f),onShift,onShiftPress,onShiftRelease,readable=readable)
-                                ToolbarKey.ARROWS->ArrowJoystickDockKey(controlled,Modifier.weight(1f),onKey,readable,inputKey,keyboardVisible,arrowJoystickEnabled,onPrompt)
-                                ToolbarKey.QUICK_ACTIONS->DockKey(item.label,enabled && onQuickActions!=null,modifier=Modifier.weight(1f),
-                                    icon=item.icon,readable=readable) {onQuickActions?.invoke()}
-                                ToolbarKey.PASTE->DockKey("paste",controlled && onPaste!=null,description="Paste",modifier=Modifier.weight(1f),icon=ChromeIcon.PASTE,readable=readable) {onPaste?.invoke()}
-                                ToolbarKey.ENTER->DockKey(enterAction.label,controlled,modifier=Modifier.weight(1f),icon=enterAction.icon,readable=readable) {
-                                    onEnter(enterAction)
-                                }
-                                else->DockKey(item.label,controlled,description=if(item==ToolbarKey.TAB) "Tab key" else item.label,
-                                    modifier=Modifier.weight(1f),icon=item.icon,readable=readable,
-                                    repeat=item in listOf(ToolbarKey.BACKSPACE,ToolbarKey.DELETE,ToolbarKey.UP,ToolbarKey.DOWN,ToolbarKey.LEFT,ToolbarKey.RIGHT),inputKey=inputKey) {
-                                    if(item.controlLetter.isNotBlank()) onControlShortcut(item.controlLetter) else onKey(item.terminal)
-                                }
-                            }
-                        }}
+                    if(middle.isNotEmpty()) add(middle)
+                }
+            }
+            BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+                val gaps=6.dp*(groups.size-1).coerceAtLeast(0)
+                val enterWidth=if(compactFloatingDock) CompactDockActionWidth else DockActionWidth
+                val fitsDockAction=maxWidth >= enterWidth+gaps+32.dp*(toolbar.size-1)
+                Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    groups.forEach { group ->
+                        val single=group.singleOrNull()
+                        val width=if(single==ToolbarKey.ENTER && fitsDockAction) Modifier.width(enterWidth)
+                            else Modifier.weight(group.size.toFloat())
+                        val capsule=if(quickOpen && single==ToolbarKey.QUICK_ACTIONS) Modifier
+                            else Modifier.dockSurface(dockColors,floatingHaze)
+                        Row(width.fillMaxHeight().then(capsule)) {
+                            group.forEach { item -> key(item.id) { renderKey(item,Modifier.weight(1f)) } }
+                        }
                     }
                 }
             }
-            if(onKeyboard!=null) TerminalKeyboardButton(controlled,enabled,keyboardVisible,readable,inputKey,onPaste,onKeyboard)
+        } else if(landscapeTitle && toolbar.isNotEmpty()) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+                val gaps=toolbar.zipWithNext().sumOf { (left,right) ->
+                    if(toolbarKeysJoin(left,right)) 2L else 8L
+                }.toInt().dp + 8.dp
+                val previousTitle=(maxWidth-gaps-48.dp*toolbar.size).coerceAtLeast(0.dp)
+                val keyWidth=48.dp+previousTitle*.30f/toolbar.size
+                Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically) {
+                    keyButtons(Modifier.width(keyWidth))
+                }
+            }
+        } else keyButtons(Modifier.weight(1f))
+        if(inlineKeyboard!=null) {
+            Spacer(Modifier.width(8.dp))
+            inlineKeyboard()
         }
-        if(expanded) {
+    }
+    Column(Modifier.fillMaxWidth()) {
+
+        val rowModifier=Modifier.fillMaxWidth().padding(top=if(LocalFloatingKeyRow.current) 0.dp else 2.dp).height(if(compactFloatingDock) CompactDockActionHeight+ToolbarKeyVerticalPadding*2 else if(LocalFloatingKeyRow.current) FloatingKeyRowHeight else 44.dp)
+            .padding(horizontal=if(LocalFloatingKeyRow.current) DockHorizontalInset else KeyRowHorizontalInset,vertical=ToolbarKeyVerticalPadding)
+        Row(rowModifier,horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
+            if(onShowSidebar!=null) {
+                ExpressiveIcon(ChromeIcon.SIDEBAR,"Show sidebar",onShowSidebar,Modifier.width(48.dp).fillMaxHeight(),
+                    fill=MaterialTheme.colorScheme.surfaceContainer,iconSize=20.dp,shape=CircleShape)
+            }
+            if(!swipeFn) Row(Modifier.weight(1f).fillMaxHeight(),verticalAlignment=Alignment.CenterVertically,content=keys)
+            else BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+                val visibleWidth=maxWidth
+                val keyWidth=44.dp
+                Row(Modifier.fillMaxSize().systemGestureExclusion().horizontalScroll(keyScroll,flingBehavior=keyFling,overscrollEffect=null)
+                    .semantics {contentDescription="Terminal keys"},horizontalArrangement=Arrangement.spacedBy(if(fnBeforeQuick) 2.dp else 4.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.width(keyWidth).fillMaxHeight().clip(if(fnBeforeQuick) RoundedCornerShape(24.dp,6.dp,6.dp,24.dp) else CircleShape).background(if(expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                        .semantics {selected=expanded;contentDescription=if(expanded) "Hide extra keys" else "Show extra keys";stateDescription=if(expanded) "Expanded" else "Collapsed"}
+                        .clickable(enabled=enabled && composer==null,role=Role.Button) {expanded=!expanded},contentAlignment=Alignment.Center) {
+                        ChromeSymbol(ChromeIcon.FUNCTION_KEYS,Modifier.size(20.dp),if(expanded) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                    }
+                    // Give the visible group an exact viewport width so pixel rounding
+                    // cannot clip Esc when the hidden trigger is scrolled away.
+                    Row(Modifier.width(visibleWidth).fillMaxHeight(),horizontalArrangement=Arrangement.spacedBy(0.dp),
+                        verticalAlignment=Alignment.CenterVertically) {keys()}
+                }
+            }
+
+        }
+        if(expanded && composer==null && !quickOpen) {
             val escape=if(ToolbarKey.ESCAPE in toolbar) emptyList() else listOf("Escape" to "esc")
             val extra=listOf(escape+(1..6).map {"F$it" to "f$it"},(7..12).map {"F$it" to "f$it"},
                 listOf("Home" to "home","PgUp" to "pageup","PgDn" to "pagedown","End" to "end","Ins" to "insert","Del" to "delete","Backspace" to "backspace"))
@@ -974,14 +656,38 @@ internal val activityButtonDiameter=41.dp
     }
 }
 
-@Composable private fun DockKey(label: String,enabled: Boolean,active: Boolean=false,description: String=label,modifier: Modifier=Modifier.width(if(label=="ctrl") 47.dp else 40.dp),icon: ChromeIcon?=null,readable: Boolean=enabled,repeat: Boolean=false,inputKey: String="",onClick: ()->Unit) {
-    Box(modifier.fillMaxHeight().clip(RoundedCornerShape(11.dp))
-        .background(if(active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+@Composable internal fun Modifier.upwardFlick(inputKey: String,label: String,onCompose: ()->Unit): Modifier {
+    val latest by rememberUpdatedState(onCompose)
+    return semantics {
+        customActions=listOf(CustomAccessibilityAction(label) {latest();true})
+    }.pointerInput(inputKey) {
+        awaitEachGesture {
+            val down=awaitFirstDown(requireUnconsumed=false)
+            val start=awaitTouchSlopOrCancellation(down.id) {change,delta->
+                if(delta.y < -abs(delta.x)) change.consume()
+            } ?: return@awaitEachGesture
+            var end=start.position
+            val released=drag(start.id) {change->
+                end=change.position
+                change.consume()
+            }
+            val delta=end-down.position
+            if(released && -delta.y>=18.dp.toPx() && -delta.y>=abs(delta.x)*1.3f) latest()
+        }
+    }
+}
+
+@Composable private fun DockKey(label: String,enabled: Boolean,active: Boolean=false,description: String=label,modifier: Modifier=Modifier.width(if(label=="ctrl") 47.dp else 40.dp),icon: ChromeIcon?=null,readable: Boolean=enabled,repeat: Boolean=false,inputKey: String="",onHold: (() -> Unit)?=null,onHoldLabel: String?=null,onClick: ()->Unit) {
+    Box(modifier.fillMaxHeight().toolbarKeySurface(active)
         .semantics(mergeDescendants=true) {contentDescription=description;selected=active}
-        .then(if(repeat) Modifier.repeatKey(enabled,inputKey,onKey=onClick) else Modifier.clickable(enabled=enabled,role=Role.Button,onClick=onClick)),contentAlignment=Alignment.Center) {
+        .then(when {
+            repeat -> Modifier.repeatKey(enabled,inputKey,onKey=onClick)
+            onHold!=null -> Modifier.combinedClickable(enabled=enabled,role=Role.Button,onLongClickLabel=onHoldLabel,onLongClick=onHold,onClick=onClick)
+            else -> Modifier.clickable(enabled=enabled,role=Role.Button,onClick=onClick)
+        }),contentAlignment=Alignment.Center) {
         val color=(if(active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface).copy(alpha=if(readable) 1f else .38f)
         if(icon!=null) ChromeSymbol(icon,Modifier.size(20.dp),color)
-        else Text(label,fontFamily=MonoUi,style=SettingsType.detail,fontWeight=if(active) FontWeight.SemiBold else FontWeight.Normal,color=color)
+        else Text(label,fontFamily=MonoUi,style=ChromeType.detail,fontWeight=if(active) FontWeight.SemiBold else FontWeight.Normal,color=color)
     }
 }
 
@@ -990,8 +696,7 @@ internal val activityButtonDiameter=41.dp
     onToggle: ()->Unit,onPress: ()->Unit,onRelease: (Boolean)->Unit,readable: Boolean=enabled) {
     val press by rememberUpdatedState(onPress)
     val release by rememberUpdatedState(onRelease)
-    Box(modifier.fillMaxHeight().clip(RoundedCornerShape(11.dp))
-        .background(if(active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+    Box(modifier.fillMaxHeight().toolbarKeySurface(active)
         .semantics {
             contentDescription="Shift";selected=active;role=Role.Button
             stateDescription=if(active) "On" else "Off"

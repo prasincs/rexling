@@ -19,6 +19,7 @@ struct Job {
     state: Arc<Mutex<Value>>,
     cancel: Option<oneshot::Sender<()>>,
     receiving: bool,
+    preview: bool,
 }
 static JOBS: OnceLock<Mutex<HashMap<u64, Job>>> = OnceLock::new();
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -44,6 +45,7 @@ pub fn create(value: Value, receiving: bool) -> Result<u64> {
     let path = field("path")?;
     let name = field(if receiving { "source" } else { "name" })?;
     let reference = field("ref")?;
+    let preview = receiving && value["byteLimit"].is_u64();
     let state = Arc::new(Mutex::new(upload::status(Phase::Preparing, 0, 0, "")));
     let shared = state.clone();
     let (tx, rx) = oneshot::channel();
@@ -52,7 +54,7 @@ pub fn create(value: Value, receiving: bool) -> Result<u64> {
         .lock()
         .map_err(|_| anyhow::anyhow!("File transfer registry unavailable"))?;
     anyhow::ensure!(
-        !registry.values().any(|job| job.receiving == receiving),
+        !registry.values().any(|job| job.receiving == receiving && job.preview == preview),
         "A file transfer in this direction is already running"
     );
     let worker = std::thread::Builder::new()
@@ -83,6 +85,7 @@ pub fn create(value: Value, receiving: bool) -> Result<u64> {
                                 block: &block,
                                 destination: Path::new(&path),
                                 source: &name,
+                                byte_limit: value["byteLimit"].as_u64(),
                                 reference: &reference,
                             },
                             rx,
@@ -96,6 +99,7 @@ pub fn create(value: Value, receiving: bool) -> Result<u64> {
                                 block: &block,
                                 path: Path::new(&path),
                                 name: &name,
+                                directory: value["directory"].as_str(),
                                 reference: &reference,
                             },
                             rx,
@@ -132,6 +136,7 @@ pub fn create(value: Value, receiving: bool) -> Result<u64> {
             state,
             cancel: Some(tx),
             receiving,
+            preview,
         },
     );
     Ok(id)

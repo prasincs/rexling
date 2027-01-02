@@ -109,17 +109,17 @@ import kotlin.math.roundToInt
                 val label="Keep connection open in background"
                 Column {
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                        Text(label,Modifier.weight(1f),style=SettingsType.row)
+                        Text(label,Modifier.weight(1f),style=PreferenceType.row)
                         Text(when(backgroundConnectionMinutes) {
                             0 -> "Off"
                             1 -> "1 minute"
                             else -> "$backgroundConnectionMinutes minutes"
-                        },style=SettingsType.detail)
+                        },style=PreferenceType.detail)
                     }
                     Slider(backgroundConnectionMinutes.toFloat(),{onBackgroundConnectionMinutes(it.roundToInt())},
                         Modifier.fillMaxWidth().semantics {contentDescription=label},valueRange=0f..30f,steps=29)
                     Text("Rexling keeps the server connection open for this long after you leave the app, so it reopens faster. Off closes it right away.",
-                        style=SettingsType.detail)
+                        style=PreferenceType.detail)
                 }
             }
             val ready=tailscale?.optString("BackendState")=="Running"
@@ -151,11 +151,11 @@ import kotlin.math.roundToInt
                         )
                         TextField(control,{control=it;error=null},Modifier.fillMaxWidth(),
                             label={Text("Control server (optional)")},placeholder={Text("Tailscale")},
-                            singleLine=true,enabled=!busy,textStyle=SettingsType.row,colors=fieldColors)
+                            singleLine=true,enabled=!busy,textStyle=PreferenceType.row,colors=fieldColors)
                         SettingsDivider()
                         TextField(deviceName,{deviceName=it;error=null},Modifier.fillMaxWidth(),
                             label={Text("Device name")},placeholder={Text(TailscaleHostname.DEFAULT)},
-                            singleLine=true,enabled=!busy,textStyle=SettingsType.row,colors=fieldColors)
+                            singleLine=true,enabled=!busy,textStyle=PreferenceType.row,colors=fieldColors)
                         if(!managingHost || enabled) {
                             val changed=control!=NetworkSettings.tailnetControl(profile) ||
                                 deviceName!=NetworkSettings.tailnetHostname(profile)
@@ -163,12 +163,12 @@ import kotlin.math.roundToInt
                                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                                 Box(Modifier.weight(1f)) {
                                     if((connection?.hosts ?: 0)>1) {
-                                        Text("Applies to ${connection?.hosts} hosts",style=SettingsType.detail,
+                                        Text("Applies to ${connection?.hosts} hosts",style=PreferenceType.detail,
                                             color=colors.onSurfaceVariant)
                                     }
                                 }
                                 FilledTonalButton(onClick=::applySettings,enabled=!busy && (!enabled || changed)) {
-                                    Text("Apply",style=SettingsType.row)
+                                    Text("Apply",style=PreferenceType.row)
                                 }
                             }
                         }
@@ -185,14 +185,14 @@ import kotlin.math.roundToInt
             }
             if(managingHost && ready) {
                 Button(onClick={onUseConnection?.invoke(profile)},enabled=!busy,modifier=Modifier.fillMaxWidth()) {
-                    Text("Use connection",style=SettingsType.row)
+                    Text("Use connection",style=PreferenceType.row)
                 }
             }
             if(showSettings && !showConnectionStatus) {
                 val peers=tailscalePeers(tailscale)
                 if(peers.isNotEmpty()) SettingsSection("Active connections") {TailscalePeerRows(peers)}
             }
-            error?.let {Text(it,color=MaterialTheme.colorScheme.error,style=SettingsType.detail)}
+            error?.let {Text(it,color=MaterialTheme.colorScheme.error,style=PreferenceType.detail)}
         }
     }
     if(confirmRemove && connection!=null) {
@@ -237,8 +237,8 @@ import kotlin.math.roundToInt
         horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         RadioButton(selected,onClick=null,enabled=enabled)
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-            Text(label,style=SettingsType.row)
-            detail?.let {Text(it,style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+            Text(label,style=PreferenceType.row)
+            detail?.let {Text(it,style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)}
         }
         if(ready) HostReadyLabel()
     }
@@ -246,8 +246,8 @@ import kotlin.math.roundToInt
 
 @Composable internal fun PendingTailscaleSignIn(busy: Boolean,onContinue: ()->Unit,onCancel: ()->Unit) {
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        TextButton(enabled=!busy,onClick=onContinue) {Text("Continue in browser",style=SettingsType.detail)}
-        TextButton(enabled=!busy,onClick=onCancel) {Text("Cancel sign-in",style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+        TextButton(enabled=!busy,onClick=onContinue) {Text("Continue in browser",style=PreferenceType.detail)}
+        TextButton(enabled=!busy,onClick=onCancel) {Text("Cancel sign-in",style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)}
     }
 }
 
@@ -271,10 +271,10 @@ internal fun tailscaleStatusLabel(state: String)=when(state) {
     SettingsSection("Current server") {
         Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                Text(name,style=SettingsType.row,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                Text(route.label,style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(name,style=PreferenceType.row,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(route.label,style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(if(connected) "Connected" else "Disconnected",style=SettingsType.detail,color=if(connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if(connected) "Connected" else "Disconnected",style=PreferenceType.detail,color=if(connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -294,20 +294,20 @@ internal fun tailscalePeers(status: org.json.JSONObject?): List<TailscalePeerSta
     SettingsSection("Built-in Tailscale") {
         Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                Text(tailscaleStatusLabel(state),style=SettingsType.row)
-                Text(if(state=="Running") "Built-in Tailscale is ready" else if(state=="NeedsMachineAuth") "Approve this device in your Tailscale admin console" else if(state=="Off") "Optional. Not needed when using the phone’s network or VPN." else "Sign in securely in your browser",style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(tailscaleStatusLabel(state),style=PreferenceType.row)
+                Text(if(state=="Running") "Built-in Tailscale is ready" else if(state=="NeedsMachineAuth") "Approve this device in your Tailscale admin console" else if(state=="Off") "Optional. Not needed when using the phone’s network or VPN." else "Sign in securely in your browser",style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if(state=="Running") ChromeSymbol(ChromeIcon.CHECK,Modifier.size(22.dp).testTag("Tailscale connected icon"),color=MaterialTheme.colorScheme.primary)
             else if(busy) CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
-            else TextButton(onClick=onSignIn) {Text(if(state=="Off") "Set up" else "Sign in",style=SettingsType.detail)}
+            else TextButton(onClick=onSignIn) {Text(if(state=="Off") "Set up" else "Sign in",style=PreferenceType.detail)}
         }
         if(state=="Running" && peers.isNotEmpty()) {
             HorizontalDivider(Modifier.padding(horizontal=16.dp),color=MaterialTheme.colorScheme.outlineVariant.copy(alpha=.5f))
-            Text("Active connections",Modifier.padding(start=16.dp,top=12.dp,bottom=4.dp),style=SettingsType.section,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Active connections",Modifier.padding(start=16.dp,top=12.dp,bottom=4.dp),style=PreferenceType.section,color=MaterialTheme.colorScheme.onSurfaceVariant)
             TailscalePeerRows(peers)
             Spacer(Modifier.height(6.dp))
         }
-        if(networkError.isNotBlank()) Text(networkError,Modifier.padding(start=16.dp,end=16.dp,bottom=16.dp),style=SettingsType.detail,color=MaterialTheme.colorScheme.error)
+        if(networkError.isNotBlank()) Text(networkError,Modifier.padding(start=16.dp,end=16.dp,bottom=16.dp),style=PreferenceType.detail,color=MaterialTheme.colorScheme.error)
     }
 }
 
@@ -315,9 +315,9 @@ internal fun tailscalePeers(status: org.json.JSONObject?): List<TailscalePeerSta
     peers.forEach {peer->
         Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             ServerGlyph(ServerIcon.SERVER,Modifier.size(18.dp))
-            Text(peer.name,Modifier.weight(1f),style=SettingsType.row,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text(peer.name,Modifier.weight(1f),style=PreferenceType.row,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             Surface(shape=RoundedCornerShape(6.dp),color=MaterialTheme.colorScheme.primary.copy(alpha=.09f)) {
-                Text(peer.route,Modifier.padding(horizontal=8.dp,vertical=4.dp),style=SettingsType.detail,color=MaterialTheme.colorScheme.primary)
+                Text(peer.route,Modifier.padding(horizontal=8.dp,vertical=4.dp),style=PreferenceType.detail,color=MaterialTheme.colorScheme.primary)
             }
         }
     }
@@ -328,22 +328,22 @@ internal fun tailscalePeers(status: org.json.JSONObject?): List<TailscalePeerSta
     val host=status.optJSONArray("hosts")?.optJSONObject(0)
     var hidden by remember {mutableStateOf("")}
     val signature=host?.toString().orEmpty()
-    if(host!=null && hidden!=signature) AlertDialog(onDismissRequest={hidden=signature},title={Text(if(host.optString("previous").isEmpty()) "Trust SSH host?" else "SSH host key changed")},text={
+    if(host!=null && hidden!=signature) RexAlertDialog(onDismissRequest={hidden=signature},title={Text(if(host.optString("previous").isEmpty()) "Trust SSH host?" else "SSH host key changed")},text={
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            Text(host.optString("host"));Text(host.optString("type"),style=SettingsType.detail);Text(host.optString("fingerprint"),style=SettingsType.detail)
+            Text(host.optString("host"));Text(host.optString("type"),style=PreferenceType.detail);Text(host.optString("fingerprint"),style=PreferenceType.detail)
             val profile=host.optString("tailnet")
             if(profile.isNotEmpty()) NetworkSettings.tailnetConnections(status).firstOrNull {it.id==profile}?.let {
-                Text(it.label,style=SettingsType.detail)
+                Text(it.label,style=PreferenceType.detail)
             }
-            if(host.optString("previous").isNotEmpty()) Text("Previous: ${host.optString("previous")}",style=SettingsType.detail)
-            Text("Verify this fingerprint with the host before trusting it.",style=SettingsType.detail)
+            if(host.optString("previous").isNotEmpty()) Text("Previous: ${host.optString("previous")}",style=PreferenceType.detail)
+            Text("Verify this fingerprint with the host before trusting it.",style=PreferenceType.detail)
         }
     },confirmButton={TextButton(onClick={scope.launch {
         NetworkSettings.trust(host.optString("trust_id",host.getString("host")),host.getString("fingerprint"))
     }}) {Text("Trust host")}},dismissButton={TextButton(onClick={hidden=signature}) {Text("Cancel")}})
     else {
         val banners=status.optJSONObject("banners");val endpoint=banners?.keys()?.asSequence()?.firstOrNull();val message=endpoint?.let {banners.optString(it)}.orEmpty()
-        if(message.isNotBlank() && hidden!=message) AlertDialog(onDismissRequest={hidden=message},title={Text("SSH sign-in")},text={Text(message)},confirmButton={
+        if(message.isNotBlank() && hidden!=message) RexAlertDialog(onDismissRequest={hidden=message},title={Text("SSH sign-in")},text={Text(message)},confirmButton={
             TextButton(onClick={(context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("SSH sign-in",message))}) {Text("Copy message")}
         },dismissButton={
             val link=Regex("https?://[^\\s<>]+").find(message)?.value

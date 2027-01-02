@@ -22,7 +22,7 @@
         <service android:name=".BackgroundMonitorService" android:exported="false" android:stopWithTask="true" android:foregroundServiceType="connectedDevice" />
         <activity android:name="com.journeyapps.barcodescanner.CaptureActivity"
             android:screenOrientation="fullSensor" tools:replace="android:screenOrientation" />
-        <activity android:name=".MainActivity" android:exported="true"
+        <activity android:name=".MainActivity" android:theme="@style/Theme.Rex.ExpressiveLaunch" android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

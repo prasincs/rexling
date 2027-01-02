@@ -1,37 +1,79 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"fmt"
-	"golang.org/x/crypto/ssh"
 	"io"
 	"net"
 	"net/url"
 	"os"
-	"tailscale.com/ipn"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
+	"tailscale.com/ipn"
 )
 
-func testSSH(t *testing.T, keyAuth bool) (string, string, string) {
+func testSSHKey(t *testing.T, kind string) crypto.Signer {
 	t.Helper()
-	_, private, _ := ed25519.GenerateKey(rand.Reader)
-	host, _ := ssh.NewSignerFromKey(private)
-	_, userKey, _ := ed25519.GenerateKey(rand.Reader)
-	user, _ := ssh.NewSignerFromKey(userKey)
-	config := &ssh.ServerConfig{NoClientAuth: !keyAuth}
-	if keyAuth {
+	var key crypto.Signer
+	var err error
+	switch kind {
+	case ssh.KeyAlgoED25519:
+		_, key, err = ed25519.GenerateKey(rand.Reader)
+	case ssh.KeyAlgoECDSA256:
+		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	case ssh.KeyAlgoRSA:
+		key, err = rsa.GenerateKey(rand.Reader, 2048)
+	case ssh.KeyAlgoMLDSA44Ed25519:
+		key, err = ssh.GenerateCompositeKey(kind)
+	default:
+		t.Fatalf("unexpected key type %q", kind)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func testSSH(t *testing.T, hostKind, userKind string) (string, string, string) {
+	t.Helper()
+	host, err := ssh.NewSignerFromKey(testSSHKey(t, hostKind))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := &ssh.ServerConfig{NoClientAuth: userKind == ""}
+	var savedKey string
+	if userKind != "" {
+		private := testSSHKey(t, userKind)
+		user, err := ssh.NewPublicKey(private.Public())
+		if err != nil {
+			t.Fatal(err)
+		}
 		config.PublicKeyCallback = func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			if string(key.Marshal()) != string(user.PublicKey().Marshal()) {
-				return nil, fmt.Errorf("key refused")
+			if !bytes.Equal(key.Marshal(), user.Marshal()) {
+				return nil, errors.New("key refused")
 			}
 			return nil, nil
 		}
+		block, err := ssh.MarshalPrivateKey(private, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		imported, err := importSSHKey(string(pem.EncodeToMemory(block)), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		savedKey = imported["key"].(string)
 	}
 	config.AddHostKey(host)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -96,9 +138,9 @@ func testSSH(t *testing.T, keyAuth bool) (string, string, string) {
 			}()
 		}
 	}()
-	encoded, _ := ssh.MarshalPrivateKey(userKey, "")
-	return "ssh://tester@" + listener.Addr().String(), string(pem.EncodeToMemory(encoded)), ssh.FingerprintSHA256(host.PublicKey())
+	return "ssh://tester@" + listener.Addr().String(), savedKey, ssh.FingerprintSHA256(host.PublicKey())
 }
+
 func reset(t *testing.T, config configuration) {
 	t.Helper()
 	config.Directory = t.TempDir()
@@ -106,11 +148,21 @@ func reset(t *testing.T, config configuration) {
 		t.Fatal(err)
 	}
 }
+
 func TestSSHTrustAuthenticationAndStream(t *testing.T) {
-	for _, keyAuth := range []bool{false, true} {
-		t.Run(fmt.Sprint(keyAuth), func(t *testing.T) {
-			endpoint, key, fingerprint := testSSH(t, keyAuth)
+	for _, tc := range []struct{ name, host, user string }{
+		{"keyless", ssh.KeyAlgoED25519, ""},
+		{"Ed25519", ssh.KeyAlgoED25519, ssh.KeyAlgoED25519},
+		{"ECDSA", ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256},
+		{"RSA", ssh.KeyAlgoED25519, ssh.KeyAlgoRSA},
+		{"composite user", ssh.KeyAlgoED25519, ssh.KeyAlgoMLDSA44Ed25519},
+		{"composite host", ssh.KeyAlgoMLDSA44Ed25519, ssh.KeyAlgoED25519},
+		{"composite user and host", ssh.KeyAlgoMLDSA44Ed25519, ssh.KeyAlgoMLDSA44Ed25519},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpoint, key, fingerprint := testSSH(t, tc.host, tc.user)
 			u, _ := url.Parse(endpoint)
+			identity := hostIdentity(u)
 			reset(t, configuration{})
 			defer reset(t, configuration{})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -119,14 +171,14 @@ func TestSSHTrustAuthenticationAndStream(t *testing.T) {
 				t.Fatal("unknown host accepted")
 			}
 			state.Lock()
-			prompt := state.prompts[hostIdentity(u)]
+			prompt := state.prompts[identity]
 			state.Unlock()
-			if prompt.Fingerprint != fingerprint || prompt.Previous != "" {
+			if prompt.Fingerprint != fingerprint || prompt.Previous != "" || prompt.Type != tc.host {
 				t.Fatalf("missing trust prompt: %+v", prompt)
 			}
-			config := configuration{Trusted: map[string]string{hostIdentity(u): fingerprint}}
+			config := configuration{Trusted: map[string]string{identity: fingerprint}}
 			reset(t, config)
-			if keyAuth {
+			if tc.user != "" {
 				if _, err := dial(ctx, endpoint); err == nil {
 					t.Fatal("missing key accepted")
 				}
@@ -138,6 +190,16 @@ func TestSSHTrustAuthenticationAndStream(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
+			state.Lock()
+			client := state.clients[endpoint]
+			state.Unlock()
+			if client == nil {
+				t.Fatal("missing saved SSH client")
+			}
+			negotiated := client.Conn.(ssh.AlgorithmsConnMetadata).Algorithms()
+			if negotiated.KeyExchange != ssh.KeyExchangeMLKEM768X25519 || negotiated.HostKey != tc.host {
+				t.Fatalf("unexpected negotiated algorithms: %+v", negotiated)
+			}
 			conn.SetDeadline(time.Now().Add(time.Second))
 			if _, err = conn.Write([]byte("hello")); err != nil {
 				t.Fatal(err)
@@ -146,22 +208,31 @@ func TestSSHTrustAuthenticationAndStream(t *testing.T) {
 			if _, err = io.ReadFull(conn, buffer); err != nil || string(buffer) != "hello" {
 				t.Fatalf("stream: %q %v", buffer, err)
 			}
-			config.Trusted[hostIdentity(u)] = "SHA256:old"
+			config.Trusted = map[string]string{identity: "SHA256:old"}
 			reset(t, config)
 			if _, err = dial(ctx, endpoint); err == nil {
 				t.Fatal("changed key accepted")
 			}
 			state.Lock()
-			prompt = state.prompts[hostIdentity(u)]
+			prompt = state.prompts[identity]
+			trusted := state.config.Trusted[identity]
 			state.Unlock()
-			if prompt.Previous != "SHA256:old" {
-				t.Fatal("changed-key prompt lost previous fingerprint")
+			if trusted != "SHA256:old" || prompt.Previous != trusted || prompt.Fingerprint != fingerprint {
+				t.Fatalf("wrong changed-key prompt: %+v", prompt)
 			}
 		})
 	}
 }
+
 func TestDraftSSHProbeUsesItsOwnRouteAndKeyWithoutChangingSavedState(t *testing.T) {
-	endpoint, key, fingerprint := testSSH(t, true)
+	for _, kind := range []string{ssh.KeyAlgoED25519, ssh.KeyAlgoMLDSA44Ed25519} {
+		t.Run(kind, func(t *testing.T) { testDraftSSHProbe(t, kind) })
+	}
+}
+
+func testDraftSSHProbe(t *testing.T, kind string) {
+	t.Helper()
+	endpoint, key, fingerprint := testSSH(t, kind, kind)
 	u, _ := url.Parse(endpoint)
 	identity := hostIdentity(u)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -374,33 +445,52 @@ func TestRemoveTailnetStateOnlyDeletesAnUnusedProfile(t *testing.T) {
 }
 
 func TestImportedSSHKeyIdentityIsStableAcrossPassphrasesAndEncoding(t *testing.T) {
-	_, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, _ := ssh.NewSignerFromKey(private)
-	plain, _ := ssh.MarshalPrivateKey(private, "")
-	encrypted, err := ssh.MarshalPrivateKeyWithPassphrase(private, "", []byte("test-passphrase"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(pem.EncodeToMemory(encrypted))
-	a, err := importSSHKey(string(pem.EncodeToMemory(plain)), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := importSSHKey(text, "test-passphrase")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a["fingerprint"] != ssh.FingerprintSHA256(signer.PublicKey()) || a["fingerprint"] != b["fingerprint"] || b["kind"] != "ssh-ed25519" {
-		t.Fatal("imported key identity changed")
-	}
-	if _, err := ssh.ParsePrivateKey([]byte(b["key"].(string))); err != nil {
-		t.Fatal("normalized key still needs its passphrase:", err)
-	}
-	if _, err := importSSHKey(text, "wrong"); err == nil {
-		t.Fatal("wrong passphrase accepted")
+	for _, kind := range []string{ssh.KeyAlgoED25519, ssh.KeyAlgoMLDSA44Ed25519} {
+		t.Run(kind, func(t *testing.T) {
+			private := testSSHKey(t, kind)
+			public, err := ssh.NewPublicKey(private.Public())
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ssh.FingerprintSHA256(public)
+			plain, err := ssh.MarshalPrivateKey(private, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			const passphrase = "test-passphrase"
+			encrypted, err := ssh.MarshalPrivateKeyWithPassphrase(private, "", []byte(passphrase))
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(block *pem.Block, password string) {
+				t.Helper()
+				result, err := importSSHKey(string(pem.EncodeToMemory(block)), password)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result["kind"] != kind || result["fingerprint"] != want {
+					t.Fatal("imported key identity changed")
+				}
+				reloaded, err := ssh.ParsePrivateKey([]byte(result["key"].(string)))
+				if err != nil {
+					t.Fatal("could not reload normalized key:", err)
+				}
+				if ssh.FingerprintSHA256(reloaded.PublicKey()) != want {
+					t.Fatal("reloaded key identity changed")
+				}
+			}
+			check(plain, "")
+			check(encrypted, passphrase)
+			for _, invalid := range []string{"", "wrong"} {
+				if _, err := importSSHKey(string(pem.EncodeToMemory(encrypted)), invalid); err == nil {
+					t.Fatal("encrypted key accepted without the correct passphrase")
+				}
+			}
+			plain.Bytes = plain.Bytes[:len(plain.Bytes)/2]
+			if _, err := importSSHKey(string(pem.EncodeToMemory(plain)), ""); err == nil {
+				t.Fatal("truncated OpenSSH key accepted")
+			}
+		})
 	}
 	if _, err := importSSHKey("not a key", ""); err == nil {
 		t.Fatal("malformed key accepted")

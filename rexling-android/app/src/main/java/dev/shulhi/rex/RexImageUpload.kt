@@ -15,6 +15,7 @@ internal class RexImageUpload: RexUploadBackend {
     override suspend fun upload(target: ImageTarget,image: StagedImage,onProgress: (String,Float)->Unit): RexUploadResult {
         val request=JSONObject().put("endpoint",target.endpoint).put("session",target.session).put("block",target.block)
             .put("path",image.file.absolutePath).put("name",image.name).put("ref","upload:${UUID.randomUUID()}")
+        target.directory?.let {request.put("directory",it)}
         val handle=NativeBridge.uploadCreate(request.toString())
         check(handle!=0L) {"Could not start file upload"}
         try {

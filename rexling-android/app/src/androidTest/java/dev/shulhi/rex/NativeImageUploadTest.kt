@@ -69,17 +69,22 @@ class NativeImageUploadTest {
     @Test fun nativePickerUploadWaitsForConfirmationShowsSuccessThenDisappearsWithoutNotice() {
         val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate);lateinit var uploads:ImageUploads;var released=0
         Peer().use {peer->try {
-            main {uploads=ImageUploads(instrumentation.targetContext,scope);assertTrue(uploads.start(TestImageProvider.uri,peer.target()) {released++})}
+            var inserted=0
+            main {
+                uploads=ImageUploads(instrumentation.targetContext,scope)
+                assertTrue(uploads.start(TestImageProvider.uri,peer.target(),onInserted={inserted++}) {released++})
+            }
             assertTrue(peer.eof.await(10,TimeUnit.SECONDS));await {uploads.state?.phase==ImagePhase.FINISHING}
             assertArrayEquals(TestImageProvider.png,synchronized(peer.bytes) {peer.bytes.toByteArray()})
             assertEquals("session:original",peer.target!!.getString("session_id"));assertEquals("block:original",peer.target!!.getString("block_id"))
             assertEquals(TestImageProvider.png.size.toLong(),peer.target!!.getJSONObject("args").getLong("size"))
+            main {assertEquals(0,inserted)}
             peer.data!!.close(1000,"")
             await {uploads.state?.phase==ImagePhase.SUCCESS}
             main {assertEquals("",uploads.notice)}
             await {uploads.state==null}
             main {
-                assertEquals(1,released);assertEquals("",uploads.notice);assertFalse(uploads.retryable)
+                assertEquals(1,inserted);assertEquals(1,released);assertEquals("",uploads.notice);assertFalse(uploads.retryable)
                 assertTrue(uploads.start(TestImageProvider.uri,peer.target()))
                 uploads.cancel()
             }

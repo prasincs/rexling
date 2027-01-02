@@ -327,7 +327,9 @@ async fn test_session(
         "Ghostty replica differs from server screen/scrollback"
     );
     let frame = replica.terminal()?.frame()?;
-    let report = json!({"passed":true,"session_id":s,"block_id":b,"ghostty_revision":"f54340ad77814fe319d136e5e915d6a48de8dd23","api_revision":c.welcome()["api_revision"],"snapshot_bytes":replica.snapshot_bytes,"stream_bytes":data.received,"nonce":data.nonce,"columns":frame.columns,"rows":frame.rows,"cursor":frame.cursor,"checks":["real Rex snapshot imported into native Ghostty","truecolor and bold cells preserved","Unicode snapshot and split live UTF-8","Rex resize APC applied before following VT","Rex theme APC applied","alternate screen and primary restoration","data resume preserves Ghostty state","replica screen and scrollback matches server format"],"cleanup":"destroyed before report"});
+    let ghostty_source: serde_json::Value =
+        serde_json::from_str(include_str!("../../../native/ghostty-source.json"))?;
+    let report = json!({"passed":true,"session_id":s,"block_id":b,"ghostty_revision":ghostty_source["revision"],"api_revision":c.welcome()["api_revision"],"snapshot_bytes":replica.snapshot_bytes,"stream_bytes":data.received,"nonce":data.nonce,"columns":frame.columns,"rows":frame.rows,"cursor":frame.cursor,"checks":["real Rex snapshot imported into native Ghostty","truecolor and bold cells preserved","Unicode snapshot and split live UTF-8","Rex resize APC applied before following VT","Rex theme APC applied","alternate screen and primary restoration","data resume preserves Ghostty state","replica screen and scrollback matches server format"],"cleanup":"destroyed before report"});
     data.close().await?;
     Ok(report)
 }

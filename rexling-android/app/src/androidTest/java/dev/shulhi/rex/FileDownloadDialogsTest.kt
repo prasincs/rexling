@@ -41,6 +41,23 @@ class FileDownloadDialogsTest {
         } finally {scope.cancel()}
     }
 
+    @Test fun previewUsesSavedDocumentWithReadOnlyAccess() {
+        if(Build.VERSION.SDK_INT<Build.VERSION_CODES.Q) return
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val resolver=context.contentResolver
+        val uri=requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME,"rexling-preview-${System.nanoTime()}.txt")
+            put(MediaStore.Downloads.MIME_TYPE,"text/plain")
+        }))
+        try {
+            val intent=SavedDownload(uri,"source.txt").viewIntent(context)
+            assertEquals(android.content.Intent.ACTION_VIEW,intent.action)
+            assertEquals(uri,intent.data)
+            assertEquals("text/plain",intent.type)
+            assertEquals(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,intent.flags)
+        } finally { resolver.delete(uri,null,null) }
+    }
+
     @Test fun downloadsThroughNativeRexTransportToAnAndroidDocument() {
         val args=InstrumentationRegistry.getArguments()
         val endpoint=args.getString("downloadServer")
@@ -57,9 +74,22 @@ class FileDownloadDialogsTest {
             put(MediaStore.Downloads.MIME_TYPE,"application/octet-stream")
         }))
         try {
+            ui.setContent {MaterialTheme {FileDownloadDialogs(downloads) {}}}
             ui.runOnUiThread {downloads.start(target,destination)}
             ui.waitUntil(15_000) {ui.runOnUiThread {downloads.active==null}}
             ui.runOnUiThread {assertEquals("",downloads.notice)}
+            ui.onNodeWithText("Open").assertIsDisplayed()
+            assertEquals(destination,downloads.savedDownload?.uri)
+            val instrumentation=InstrumentationRegistry.getInstrumentation()
+            val filter=android.content.IntentFilter(android.content.Intent.ACTION_VIEW).apply {
+                addDataScheme("content")
+                addDataType("*/*")
+            }
+            val monitor=instrumentation.addMonitor(filter,null,true)
+            try {
+                ui.onNodeWithText("Open").performClick()
+                ui.runOnIdle {assertEquals(1,monitor.hits);assertNull(downloads.savedDownload)}
+            } finally {instrumentation.removeMonitor(monitor)}
             assertEquals("Rex download bytes",resolver.openInputStream(destination)!!.bufferedReader().use {it.readText()})
         } finally {
             scope.cancel()

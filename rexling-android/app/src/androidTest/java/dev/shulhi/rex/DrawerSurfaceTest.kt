@@ -25,40 +25,54 @@ import org.junit.runner.RunWith
 class DrawerSurfaceTest {
     @get:Rule val ui=createComposeRule()
 
-    @Test @SdkSuppress(minSdkVersion=33)
-    fun lightDrawerUsesBackdropWithoutRequiringAHazeSource() {
-        val backdropColor=mutableStateOf(Color.Blue)
-        val glassEnabled=mutableStateOf(true)
-        val theme=ThemeCatalog.defaults[1]
-        ui.setContent {RexTheme(false,theme) {
-            val backdrop=checkNotNull(rememberWindowLiquidBackdrop())
-            CompositionLocalProvider(LocalDrawerLiquidBackdrop provides backdrop,LocalGlassEffects provides glassEnabled.value) {
+    @Test fun expressiveNoticeAndConfirmationKeepTheirActions() {
+        var dialog by mutableStateOf(false)
+        ui.setContent {
+            RexTheme(false,ThemeCatalog.defaults[1]) {
+                val context=androidx.compose.ui.platform.LocalContext.current
                 Box(Modifier.fillMaxSize()) {
-                    Canvas(Modifier.matchParentSize().then(if(backdrop.visibleSurfaces>0) backdrop.source() else Modifier)) {
-                        drawRect(backdropColor.value)
-                    }
-                    SettingsDrawer("Remote hosts","Close remote hosts",{}) {
-                        Spacer(Modifier.height(52.dp))
+                    Button(onClick={showRexMessage(context,"File saved")}) { Text("Notify") }
+                    ExpressiveMessageHost()
+                }
+                if(dialog) ConfirmationDrawer("Close pane","Dismiss","Shell","Close this pane?",
+                    "Close",true,null,onCancel={dialog=false},onConfirm={dialog=false})
+            }
+        }
+        ui.onNodeWithText("Notify").performClick()
+        ui.onNodeWithText("File saved").assertIsDisplayed()
+        ui.runOnIdle {dialog=true}
+        ui.onNodeWithText("Close this pane?").assertIsDisplayed()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.onNodeWithText("Close this pane?").assertDoesNotExist()
+    }
+
+    @Test @SdkSuppress(minSdkVersion=33)
+    fun expressiveNoticeSamplesTheWorkspaceInBothThemes() {
+        var dark by mutableStateOf(false)
+        var backdrop by mutableStateOf(Color.Blue)
+        ui.setContent {
+            RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
+                val haze=remember {HazeState()}
+                Box(Modifier.fillMaxSize()) {
+                    Canvas(Modifier.matchParentSize().captureHaze(haze)) {drawRect(backdrop)}
+                    TransferNoticeSurface(Modifier,haze,title="Backdrop sample") {
+                        Spacer(Modifier.size(120.dp,40.dp))
                     }
                 }
             }
-        }}
-        val drawer=ui.onNodeWithTag("Drawer surface").assertIsDisplayed()
-        fun sample(): Color {
-            val pixels=drawer.captureToImage().toPixelMap()
-            return pixels[pixels.width/4,pixels.height-8]
         }
-        val blue=sample()
-        assertTrue("The light frost should show a softened blue backdrop: $blue",
-            blue.blue>blue.green+.10f && blue.green>.55f)
-        ui.runOnIdle {backdropColor.value=Color.Green}
-        val green=sample()
-        assertTrue("The drawer should pick up changes in the workspace: $green",green.green>green.blue+.10f)
-        ui.runOnIdle {glassEnabled.value=false}
-        assertEquals(rexColorScheme(false,theme.ui).surface.toArgb(),sample().toArgb())
+        for(night in listOf(false,true)) {
+            for(background in listOf(Color.Blue,Color.Green)) {
+                ui.runOnIdle {dark=night;backdrop=background}
+                val image=ui.onRoot().captureToImage().toPixelMap()
+                val pixel=image[with(ui.density){60.dp.roundToPx()},with(ui.density){20.dp.roundToPx()}]
+                val difference=if(background==Color.Blue) pixel.blue-pixel.green else pixel.green-pixel.blue
+                assertTrue("Notice over $background, dark=$night, rendered $pixel",difference>.06f)
+            }
+        }
     }
 
-    @Test fun drawersUseAnOpaqueLightSurfaceAndFrostedDarkGlass() {
+    @Test fun drawersKeepTheirMaterialSurfaceInBothThemes() {
         val choice=mutableIntStateOf(-1);val dark=mutableStateOf(false);val green=mutableStateOf(false)
         val server=ServerProfile.create("Test Mac","https://fixture.example","mac")
         val window=WindowItem("w","Project",listOf(BlockItem("b","shell")))
@@ -76,7 +90,6 @@ class DrawerSurfaceTest {
                     }
                 }
                 when(choice.intValue) {
-                    0->ActivitySheet(listOf(ActivitySource(server,true,false,"",false,listOf(record))),{},{},{},hazeState=haze)
                     1->AllPanesDrawer(emptyList(),"","","",{},{},hazeState=haze) {false}
                     2->ManagePanesDrawer(window,"b",mapOf("b" to ProgramIdentity.resolve(listOf("codex"))),
                         mapOf("b" to "Review changes"),mapOf("b" to "~/Dev/project"),true,true,{},{_,_->},{},{},hazeState=haze)
@@ -85,21 +98,20 @@ class DrawerSurfaceTest {
                 }
             }
         }}
-        for(isDark in listOf(false,true)) for(kind in 0..3) {
+        for(isDark in listOf(false,true)) for(kind in 1..3) {
             ui.runOnIdle {choice.intValue=-1};ui.waitForIdle()
             ui.runOnIdle {dark.value=isDark;green.value=false;choice.intValue=kind};ui.waitForIdle()
             val overlay=ui.onNodeWithTag("Drawer surface")
             overlay.assertIsDisplayed()
             // The content must move with the sheet, outside any pre-offset clip.
             when(kind) {
-                0->{ui.onNodeWithText("Activity").assertIsDisplayed();ui.onNodeWithText("Review changes").assertIsDisplayed()}
                 1->ui.onNodeWithText("All panes").assertIsDisplayed()
                 2->ui.onNodeWithContentDescription("Pane Review changes").assertIsDisplayed()
                 3->ui.onNodeWithText("Dock pane").assertIsDisplayed()
             }
-            if(isDark && kind in 0..1) {
+            if(isDark && kind==1) {
                 var text: androidx.compose.ui.text.TextLayoutResult?=null
-                ui.onNodeWithText(if(kind==0) "Activity" else "All panes").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) {get->
+                ui.onNodeWithText("All panes").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) {get->
                     val results=mutableListOf<androidx.compose.ui.text.TextLayoutResult>();get(results);text=results.single()
                 }
                 assertTrue("Dark drawer headings must retain light foregrounds",text!!.layoutInput.style.color.luminance()>.3f)
@@ -111,16 +123,7 @@ class DrawerSurfaceTest {
             }
             val striped=sample()
             ui.runOnIdle {green.value=true};ui.waitForIdle()
-            if(isDark) {
-                val updated=sample()
-                assertTrue("Drawer $kind should blur the striped backdrop: $striped",
-                    (striped.red+striped.blue)/2f>striped.green+.025f)
-                assertTrue("Drawer $kind should show changes in the backdrop: $striped to $updated",
-                    updated.green>maxOf(updated.red,updated.blue)+.04f)
-            } else {
-                assertEquals(surface,striped.toArgb())
-                assertEquals(surface,sample().toArgb())
-            }
+            assertEquals(striped.toArgb(),sample().toArgb())
         }
         ui.runOnIdle {choice.intValue=-1}
     }

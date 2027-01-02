@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -139,6 +140,22 @@ internal object NetworkSettings {
         val bytes=Base64.decode(text,Base64.NO_WRAP)
         return String(Cipher.getInstance("AES/GCM/NoPadding").apply {init(Cipher.DECRYPT_MODE,vaultKey(),GCMParameterSpec(128,bytes.copyOfRange(0,12)))}.doFinal(bytes.copyOfRange(12,bytes.size)))
     }
+    suspend fun requestPair(invite: String)=withContext(Dispatchers.IO) {
+        command("pair_start",JSONObject().put("endpoint",invite).put("name","Rexling · "+android.os.Build.MODEL))
+    }
+    suspend fun pairApproved(credential: JSONObject)=withContext(Dispatchers.IO) {
+        command("pair_verify",JSONObject().put("credential",credential)).optBoolean("approved")
+    }
+    private fun pairedSecrets()=JSONObject(preferences.getString("paired_hosts","{}")!!)
+    suspend fun storePair(endpoint: String,credential: JSONObject?)=withContext(Dispatchers.IO) {mutex.withLock {
+        val hosts=pairedSecrets()
+        if(credential==null) hosts.remove(endpoint) else {
+            require(!hosts.has(endpoint)) {"This host is already paired"}
+            hosts.put(endpoint,encrypt(credential.toString()))
+        }
+        check(preferences.edit().putString("paired_hosts",hosts.toString()).commit()) {"Could not save paired host"}
+        configure(notify=false)?.let {error(it)}
+    }}
     private fun keyLibrary()=SshKeyLibrary(preferences.getString("ssh_library",null))
     fun selectedKey(endpoint: String)=keyLibrary().selected(endpoint)
     suspend fun checkServer(endpoint: String,route: ServerNetworkRoute,keyId: String?,tailnet: String=tailnetProfile(endpoint)): ServerUrlCheck =
@@ -212,32 +229,37 @@ internal object NetworkSettings {
             })}
             val polling=android.os.SystemClock.uptimeMillis()
             var running=false
-            while(isActive) {
-                runCatching {
-                    val asked=android.os.SystemClock.uptimeMillis()
-                    status.value=command("status")
-                    val backend=status.value.optJSONObject("tailscale")?.optString("BackendState")
-                    if(backend!=null) StartupTrace.noteOnce("ts:$backend")
-                    StartupTrace.note("ts_built_in",status.value.optBoolean("built_in"))
-                    StartupTrace.early("status poll ${android.os.SystemClock.uptimeMillis()-asked} ms: built_in=${status.value.optBoolean("built_in")} backend=$backend enabled=$tailscaleEnabled error=${status.value.optString("error")}")
-                    val now=backend=="Running"
-                    if(now) StartupTrace.milestone("tailscale running")
-                    if(now && !running) tailscaleUp.value=tailscaleUp.value+1
-                    running=now
+            // Upstream polls status only while the app is visible (less idle CPU for background
+            // alerts). `running` outlives the pauses, so Tailscale coming up while hidden still
+            // bumps tailscaleUp on the first poll after returning.
+            BackgroundAlerts.foreground.collectLatest {visible ->
+                if (visible) while(isActive) {
+                    runCatching {
+                        val asked=android.os.SystemClock.uptimeMillis()
+                        status.value=command("status")
+                        val backend=status.value.optJSONObject("tailscale")?.optString("BackendState")
+                        if(backend!=null) StartupTrace.noteOnce("ts:$backend")
+                        StartupTrace.note("ts_built_in",status.value.optBoolean("built_in"))
+                        StartupTrace.early("status poll ${android.os.SystemClock.uptimeMillis()-asked} ms: built_in=${status.value.optBoolean("built_in")} backend=$backend enabled=$tailscaleEnabled error=${status.value.optString("error")}")
+                        val now=backend=="Running"
+                        if(now) StartupTrace.milestone("tailscale running")
+                        if(now && !running) tailscaleUp.value=tailscaleUp.value+1
+                        running=now
+                    }
+                    // For the first 20 s, until Tailscale reports Running, check often so connections that tried
+                    // too early retry as soon as it's up. Not gated on tailscaleEnabled: that preference-derived
+                    // flag can be false while the built-in node is still coming up (seen on a phone: Running was
+                    // only noticed on the 1.5 s tick, delaying half the reconnects by ~1.4 s).
+                    val starting=!running && android.os.SystemClock.uptimeMillis()-polling<20_000
+                    delay(if(starting) 300 else 1500)
                 }
-                // For the first 20 s, until Tailscale reports Running, check often so connections that tried
-                // too early retry as soon as it's up. Not gated on tailscaleEnabled: that preference-derived
-                // flag can be false while the built-in node is still coming up (seen on a phone: Running was
-                // only noticed on the 1.5 s tick, delaying half the reconnects by ~1.4 s).
-                val starting=!running && android.os.SystemClock.uptimeMillis()-polling<20_000
-                delay(if(starting) 300 else 1500)
             }
         }
     }
 
     // Runs on IO so the editor and saved-server connections use the same hostname check.
     suspend fun requiresLocalNetworkPermission(endpoint: String,route: ServerNetworkRoute): Boolean {
-        if(android.os.Build.VERSION.SDK_INT<37 || route!=ServerNetworkRoute.PHONE || LocalNetworkPermission.available(context)) return false
+        if(endpoint.startsWith("pair://") || android.os.Build.VERSION.SDK_INT<37 || route!=ServerNetworkRoute.PHONE || LocalNetworkPermission.available(context)) return false
         return withContext(Dispatchers.IO) {isLocalNetworkServer(context,endpoint)}
     }
     private fun interfaces() {
@@ -258,7 +280,10 @@ internal object NetworkSettings {
     private fun configure(notify: Boolean=true,startup: Boolean=false): String? {
         val ssh=JSONObject();val library=keyLibrary()
         library.assigned().forEach {(endpoint,id)->runCatching {ssh.put(endpoint,JSONObject().put("key",decrypt(library.secret(id))))}}
-        val config=JSONObject().put("built_in",builtIn).put("control_url",controlUrl).put("hostname",hostname).put("directory",context.filesDir.resolve("tailscale").absolutePath)
+        val paired=JSONObject()
+        val hosts=pairedSecrets()
+        hosts.keys().forEach {endpoint->runCatching {paired.put(endpoint,JSONObject(decrypt(hosts.getString(endpoint))))}}
+        val config=JSONObject().put("paired",paired).put("built_in",builtIn).put("control_url",controlUrl).put("hostname",hostname).put("directory",context.filesDir.resolve("tailscale").absolutePath)
             .put("built_in_suspended",preferences.getBoolean("tailscale_suspended",false)).put("built_in_enabled",tailscaleEnabled).put("routes",JSONObject(preferences.getString("routes","{}")!!))
             .put("tailnets",tailnetProfiles()).put("tailnet_routes",tailnetRoutes())
             .put("ssh",ssh).put("trusted",JSONObject(preferences.getString("trusted","{}")!!))
@@ -409,6 +434,9 @@ internal object NetworkSettings {
         }
         val preserveLegacy=routes.optString(endpoint)=="builtin" && bindings.optString(endpoint).isEmpty() && tailscaleEnabled
         if(endpoint !in remaining) {
+            val hosts=pairedSecrets()
+            hosts.remove(endpoint)
+            preferences.edit().putString("paired_hosts",hosts.toString()).commit()
             routes.remove(endpoint)
             bindings.remove(endpoint)
         }

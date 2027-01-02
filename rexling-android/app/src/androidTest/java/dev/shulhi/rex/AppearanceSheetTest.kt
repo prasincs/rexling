@@ -109,74 +109,19 @@ class AppearanceSheetTest {
         ui.onNodeWithContentDescription("Terminal preview for Abyssal Trench").assertIsDisplayed()
         ui.runOnIdle {assertEquals("abyssal-trench",dark.id);assertEquals(Appearance.SYSTEM,mode)}
     }
-    @Test fun overlayGlassCanBeSetPerThemeOrForBothAndSurvivesTogglingGlass() {
-        val name="rexlink-glass-test-${System.nanoTime()}"
-        val store=ViewModelStore()
-        lateinit var model: RexModel
-        ui.runOnUiThread {
-            app.getSharedPreferences(name,0).edit()
-                .putString("notice_glass_light","CLEAR").putString("notice_glass_dark","REGULAR").apply()
-            model=store.rexModel("first",name)
-        }
-        try {
-            ui.setContent {
-                MaterialTheme {
-                    AppearanceSheet(model.appearance,themes,model.theme(false),model.theme(true),
-                        model::changeAppearance,model::chooseTheme,glassEffects=model.glassEffects,
-                        onGlassEffects=model::changeGlassEffects,overlayGlassLevels=model.overlayGlassLevels,
-                        onOverlayGlassLevel=model::changeOverlayGlassLevel,onClose={})
-                }
-            }
-            val overlay=ui.onNodeWithText("Overlay glass")
-            overlay.performScrollTo().performClick()
-            val light=ui.onNodeWithText("Light mode")
-            val dark=ui.onNodeWithText("Dark mode")
-            val both=ui.onNodeWithText("Both")
-            val lightPreview=ui.onNodeWithContentDescription("Light overlay glass preview with a connection notice and pane switch caption")
-            val darkPreview=ui.onNodeWithContentDescription("Dark overlay glass preview with a connection notice and pane switch caption")
-            val slider=ui.onNodeWithContentDescription("Glass frost level")
-            fun assertLevel(level: Int) {
-                slider.performScrollTo().assert(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo,
-                    ProgressBarRangeInfo(level.toFloat(),0f..100f)))
-            }
-            fun setLevel(level: Int) {
-                slider.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) {assertTrue(it(level.toFloat()))}
-                assertLevel(level)
-            }
-            dark.performScrollTo().performClick().assertIsSelected()
-            darkPreview.performScrollTo().assertIsDisplayed()
-            assertLevel(100)
-            light.performScrollTo().performClick().assertIsSelected()
-            lightPreview.performScrollTo().assertIsDisplayed()
-            assertLevel(0)
-
-            both.performScrollTo().performClick().assertIsSelected()
-            setLevel(63)
-            ui.runOnIdle {assertEquals(OverlayGlassLevels(63,63),model.overlayGlassLevels)}
-            light.performScrollTo().performClick()
-            setLevel(24)
-
-            ui.onNodeWithContentDescription("Back to appearance").performClick()
-            val toggle=ui.onNodeWithText("Glass effects")
-            toggle.performScrollTo().assertIsOn().performClick().assertIsOff()
-            lightPreview.assertDoesNotExist()
-            slider.assertDoesNotExist()
-            overlay.assertDoesNotExist()
-            ui.runOnUiThread {
-                val recreated=store.rexModel("recreated",name)
-                assertFalse(recreated.glassEffects)
-                assertEquals(OverlayGlassLevels(24,63),recreated.overlayGlassLevels)
-            }
-            toggle.performClick().assertIsOn()
-            overlay.performScrollTo().performClick()
-            light.performScrollTo().performClick()
-            assertLevel(24)
-            dark.performScrollTo().performClick()
-            assertLevel(63)
-        } finally {
-            ui.runOnUiThread {store.clear();app.deleteSharedPreferences(name)}
-        }
+    @Test fun backdropBlurCanBeToggledFromAppearance() {
+        var enabled by mutableStateOf(true)
+        ui.setContent { RexTheme(false,themes.first()) {
+            AppearanceSheet(Appearance.SYSTEM,themes,themes.first(),themes.last(),{},{},
+                glassEffects=enabled,onGlassEffects={enabled=it},onClose={})
+        } }
+        val blur=ui.onNodeWithText("Backdrop blur")
+        blur.performScrollTo().performClick()
+        ui.runOnIdle {assertFalse(enabled)}
+        blur.performClick()
+        ui.runOnIdle {assertTrue(enabled)}
     }
+
     @Test fun fontSizeChangesHalfAnSpAtATimeForTheSelectedWidth() {
         val sizes=mutableStateMapOf(TabWidthClass.NARROW to 8f,TabWidthClass.MEDIUM to 10f,TabWidthClass.WIDE to 12f)
         var current by mutableStateOf(TabWidthClass.MEDIUM)
@@ -200,7 +145,7 @@ class AppearanceSheetTest {
         ui.onNodeWithText("10.5 sp").assertIsDisplayed()
         ui.onNodeWithContentDescription("Decrease font size").performClick()
         ui.onNodeWithText("10 sp").assertIsDisplayed()
-        ui.onNodeWithContentDescription("Font size").performScrollTo()
+        ui.onNode(hasContentDescription("Font size") and hasAnyAncestor(hasTestTag("Terminal typography"))).performScrollTo()
             .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) {it(11.5f)}
         ui.onNodeWithText("11.5 sp").performScrollTo().assertIsDisplayed()
         ui.onNodeWithContentDescription("Terminal preview at 11.5 sp").performScrollTo().assertIsDisplayed()
@@ -241,12 +186,11 @@ class AppearanceSheetTest {
                 first.changeAppearance(Appearance.DARK)
                 assertTrue(first.arrowJoystickEnabled)
                 first.changeArrowJoystick(false)
-                assertEquals(ControlShortcutGesture.HOLD,first.shortcutGesture)
                 assertTrue(first.toolbarSystemColors)
                 first.changeToolbarSystemColors(false)
-                first.changeShortcutGesture(ControlShortcutGesture.DOUBLE_TAP)
+                assertNull(first.saveControlShortcuts("Workspace = Space + L"))
                 assertNull(first.saveNeovimShortcuts(":w\n[Git]\n"+(1..40).joinToString("\n") {"Action $it = <Space>lg"}))
-                assertEquals(NeovimShortcutLayout.CAROUSEL,first.neovimShortcutLayout)
+                assertEquals(NeovimShortcutLayout.CIRCULAR,first.neovimShortcutLayout)
                 first.changeNeovimShortcutLayout(NeovimShortcutLayout.GRID)
                 assertEquals(NeovimShortcutEffect.FAN_OUT,first.neovimShortcutEffect)
                 first.changeNeovimShortcutEffect(NeovimShortcutEffect.SPIN)
@@ -261,7 +205,7 @@ class AppearanceSheetTest {
                 assertEquals(Appearance.DARK,second.appearance)
                 assertFalse(second.arrowJoystickEnabled)
                 assertFalse(second.toolbarSystemColors)
-                assertEquals(ControlShortcutGesture.DOUBLE_TAP,second.shortcutGesture)
+                assertEquals(ControlShortcutConfig.parse("Workspace = Space + L"),second.controlItems)
                 assertEquals(NeovimShortcuts.parse(":w\n[Git]\n"+(1..40).joinToString("\n") {"Action $it = <Space>lg"}),second.neovimShortcuts)
                 assertEquals(NeovimShortcutLayout.GRID,second.neovimShortcutLayout)
                 assertEquals(NeovimShortcutEffect.SPIN,second.neovimShortcutEffect)
@@ -286,21 +230,22 @@ class AppearanceSheetTest {
                 val model=store.rexModel("defaults",name)
                 assertEquals(Appearance.LIGHT,model.appearance)
                 assertEquals("charcoal-atelier",model.theme(true).id)
-                assertEquals(mapOf(TabWidthClass.NARROW to 11f,TabWidthClass.MEDIUM to 11f,TabWidthClass.WIDE to 10.5f),model.fontSizes)
-                assertEquals(TabBarLayout(),model.tabLayout(TabWidthClass.NARROW))
-                val sidebar=TabBarLayout(position=TabBarPosition.LEFT)
-                assertEquals(sidebar,model.tabLayout(TabWidthClass.MEDIUM))
-                assertEquals(sidebar,model.tabLayout(TabWidthClass.WIDE))
+                assertEquals(mapOf(TabWidthClass.NARROW to 11.5f,TabWidthClass.MEDIUM to 12f,TabWidthClass.WIDE to 12f),model.fontSizes)
+                assertTrue(model.expressiveSidebarPinned)
+                assertEquals(PaneIndicatorStyle.PROGRAM_ICONS,model.paneIndicatorStyle)
+                assertEquals(KeepScreenAwake.ACTIVE,model.keepScreenAwake)
+                assertEquals(TerminalFontWeight.MEDIUM,model.terminalTypography.weight)
+                assertFalse(model.followRexFocus)
+                assertTrue(model.appZoomLevels.values.all {it==100})
                 assertEquals(267,model.wideSidebarWidth)
                 assertEquals(mapOf(PaneOrientation.PORTRAIT to false,PaneOrientation.LANDSCAPE to true),model.paneLayouts)
-                assertEquals(CompactHeaderMode.ALWAYS,model.compactHeaderMode)
                 assertTrue(model.minimizeFloatingPanes)
                 assertTrue(model.toolbarWithKeyboardOnly)
                 assertTrue(model.toolbarSystemColors)
                 assertTrue(model.separateSendAndNewline)
                 assertTrue(model.experimentalCodexAttention)
                 assertEquals(5,model.backgroundConnectionMinutes)
-                assertEquals(NeovimShortcutLayout.CAROUSEL,model.neovimShortcutLayout)
+                assertEquals(NeovimShortcutLayout.CIRCULAR,model.neovimShortcutLayout)
                 assertEquals(listOf("LazyGit","Fuzzy"),model.neovimShortcuts.map {it.group}.filter {it.isNotBlank()}.distinct())
                 assertTrue(model.servers.isEmpty())
             }
@@ -317,16 +262,15 @@ class AppearanceSheetTest {
         ui.onNodeWithText("Toggle Light theme").performClick()
         ui.runOnIdle {assertFalse(dark.value)}
     }
-    @Test fun preferencesChooseTheCtrlShortcutGesture() {
-        val gesture=mutableStateOf(ControlShortcutGesture.HOLD)
+    @Test fun keyboardPreferencesKeepShortcutEditingWithoutGestureChoices() {
+        var opened=false
         val joystick=mutableStateOf(true)
-        ui.setContent {MaterialTheme {PreferencesPage(SettingsCategory.KEYBOARD,{},shortcutGesture=gesture.value,onShortcutGesture={gesture.value=it},
+        ui.setContent {MaterialTheme {PreferencesPage(SettingsCategory.KEYBOARD,{},onControlItems={opened=true},
             arrowJoystickEnabled=joystick.value,onArrowJoystick={joystick.value=it})}}
-        ui.onNodeWithText("Hold").performScrollTo().assertIsSelected()
-        ui.onNodeWithText("Double tap").performClick().assertIsSelected()
-        ui.runOnIdle {assertEquals(ControlShortcutGesture.DOUBLE_TAP,gesture.value)}
-        ui.onNodeWithText("Hold").performClick().assertIsSelected()
-        ui.runOnIdle {assertEquals(ControlShortcutGesture.HOLD,gesture.value)}
+        ui.onNodeWithText("Hold").assertDoesNotExist()
+        ui.onNodeWithText("Double tap").assertDoesNotExist()
+        ui.onNodeWithText("Ctrl shortcut buttons").performScrollTo().performClick()
+        ui.runOnIdle {assertTrue(opened)}
         ui.onNodeWithText("Use joystick for arrows").performScrollTo().assertIsOn().performClick().assertIsOff()
         ui.onNodeWithText("Tap for arrow buttons").assertIsDisplayed()
         ui.runOnIdle {assertFalse(joystick.value)}

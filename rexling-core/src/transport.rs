@@ -65,10 +65,12 @@ impl OpenTimes {
 }
 
 impl Endpoint {
+    pub fn is_unix(&self) -> bool { self.url.scheme() == "unix" }
+
     pub fn new(server: &str, timeout: Duration) -> Result<Self> {
         let url = Url::parse(server).context("use an explicit unix://, https://, http://, wss://, or ws:// URL (host labels are CLI-only)")?;
         ensure!(
-            matches!(url.scheme(), "unix" | "https" | "http" | "wss" | "ws" | "ssh"),
+            matches!(url.scheme(), "unix" | "https" | "http" | "wss" | "ws" | "ssh" | "pair"),
             "unsupported server scheme"
         );
         ensure!(
@@ -116,13 +118,13 @@ impl Endpoint {
 
     pub async fn open(&self, path: &str, protocol: &str) -> Result<Ws> {
         let unix = self.url.scheme() == "unix";
-        let ssh = self.url.scheme() == "ssh";
-        let mut url = if unix || ssh {
+        let tunnel = matches!(self.url.scheme(), "ssh" | "pair");
+        let mut url = if unix || tunnel {
             Url::parse("ws://localhost")?
         } else {
             self.url.clone()
         };
-        if !unix && !ssh {
+        if !unix && !tunnel {
             let scheme = match url.scheme() {
                 "https" => "wss",
                 "http" => "ws",
@@ -162,7 +164,7 @@ impl Endpoint {
                 }
             } else {
                 #[cfg(target_os = "android")]
-                if ssh || crate::network::enabled() || self.probe_options.is_some() {
+                if tunnel || crate::network::enabled() || self.probe_options.is_some() {
                     let stream = crate::network::connect(self.url.to_string(), self.timeout, self.probe_options.clone()).await?;
                     let dialed = std::time::Instant::now();
                     let (ws, response) = tokio_tungstenite::client_async_tls_with_config(request, stream, Some(config), None).await?;
@@ -170,7 +172,7 @@ impl Endpoint {
                     ensure!(response.headers().get("Sec-WebSocket-Protocol").and_then(|h|h.to_str().ok()) == Some(protocol), "server did not negotiate {protocol}");
                     return Ok(Box::new(ws) as Ws);
                 }
-                ensure!(!ssh, "SSH transport is available in the Android app");
+                ensure!(!tunnel, "Tunnel transport is available in the Android app");
                 let (ws, response) = connect_async_with_config(request, Some(config), true)
                     .await
                     .context(

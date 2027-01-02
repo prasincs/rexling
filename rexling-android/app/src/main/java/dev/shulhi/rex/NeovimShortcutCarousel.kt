@@ -69,7 +69,7 @@ private val CarouselStripHeight=56.dp
 private val CarouselSetLabelOffset=35.dp
 private val CarouselSetPeek=5.dp
 private val CarouselTitleLine=SettingsType.row.lineHeight
-private val CarouselKeyLine=SettingsType.detail.lineHeight
+private val CarouselKeyLine=SettingsType.row.lineHeight
 private fun carouselSelectedWidth(width: Dp)=minOf(116.dp,width*.44f)
 private fun carouselNeighborWidth(width: Dp)=minOf(72.dp,(width-carouselSelectedWidth(width)-20.dp).coerceAtLeast(0.dp)/2)
 private fun carouselPitch(width: Dp)=(carouselSelectedWidth(width)+carouselNeighborWidth(width))/2+3.dp
@@ -541,7 +541,7 @@ private fun carouselLabel(item: NeovimShortcut): String {
                             fontWeight=if(selected) FontWeight.SemiBold else FontWeight.Medium),
                         maxLines=1,overflow=TextOverflow.Ellipsis)
                     Text(item.keys,color=if(selected) ink.copy(alpha=.9f) else ink,
-                        style=textStyle.merge(SettingsType.detail).copy(fontFamily=MonoUi),
+                        style=textStyle.merge(SettingsType.row).copy(fontFamily=MonoUi),
                         maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
             }

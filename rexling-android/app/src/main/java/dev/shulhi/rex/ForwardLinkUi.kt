@@ -47,7 +47,7 @@ import kotlinx.coroutines.delay
     val colors=MaterialTheme.colorScheme
     var rememberRoute by remember(link,server.id) {mutableStateOf(remembered)}
     val target=link.target
-    val card=RoundedCornerShape(16.dp)
+    val card=MaterialTheme.shapes.large
     DrawerSheet(onDismiss,hazeState=hazeState) {dismiss->
         Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
             DrawerHandle(dismiss)
@@ -56,15 +56,15 @@ import kotlinx.coroutines.delay
                     .padding(horizontal=16.dp).padding(top=8.dp,bottom=16.dp),
                 verticalArrangement=Arrangement.spacedBy(8.dp),
             ) {
-                Row(Modifier.fillMaxWidth().background(colors.surfaceVariant.copy(alpha=.6f),card)
+                Row(Modifier.fillMaxWidth().background(colors.surfaceVariant,card)
                     .padding(start=12.dp,end=4.dp,top=8.dp,bottom=8.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     ChromeSymbol(ChromeIcon.LINK,color=colors.onSurfaceVariant)
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-                        Text(link.original,fontFamily=MonoUi,fontWeight=FontWeight.Bold,
-                            style=SettingsType.row,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        Text(link.original,fontFamily=MonoUi,fontWeight=FontWeight.Medium,
+                            style=PreferenceType.row,maxLines=2,overflow=TextOverflow.Ellipsis)
                         if(link.scheme=="https") Text("Forwarded HTTPS may show a certificate warning.",
-                            style=SettingsType.detail,color=colors.onSurfaceVariant)
+                            style=PreferenceType.detail,color=colors.onSurfaceVariant)
                     }
                     ChromeButton(ChromeIcon.COPY,"Copy original link",modifier=Modifier.size(48.dp)) {
                         val clipboard=context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -83,12 +83,12 @@ import kotlinx.coroutines.delay
                     .padding(horizontal=12.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     Checkbox(checked=rememberRoute,onCheckedChange=null)
-                    Text("Remember for $target",style=SettingsType.body)
+                    Text("Remember for $target",style=PreferenceType.body)
                 }
             }
             FilledTonalButton(onClick=dismiss,modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp).padding(bottom=16.dp)
                 .heightIn(min=48.dp)) {
-                Text("Cancel",style=SettingsType.row,fontWeight=FontWeight.SemiBold)
+                Text("Cancel",style=PreferenceType.row,fontWeight=FontWeight.SemiBold)
             }
         }
     }
@@ -99,9 +99,9 @@ import kotlinx.coroutines.delay
     title: String,detail: String,recommended: Boolean=false,icon: @Composable (Color)->Unit,onClick: ()->Unit,
 ) {
     val colors=MaterialTheme.colorScheme
-    val shape=RoundedCornerShape(16.dp)
+    val shape=MaterialTheme.shapes.large
     Row(Modifier.fillMaxWidth().clip(shape)
-        .then(if(recommended) Modifier.background(colors.primaryContainer.copy(alpha=.65f)) else Modifier)
+        .then(Modifier.background(if(recommended) colors.surfaceContainerHighest else colors.surfaceVariant))
         .clickable(role=Role.Button,onClick=onClick).padding(12.dp),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(42.dp).background(if(recommended) colors.primary else colors.surfaceVariant.copy(alpha=.6f),
@@ -110,17 +110,18 @@ import kotlinx.coroutines.delay
         }
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
             FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-                Text(title,Modifier.align(Alignment.CenterVertically),style=SettingsType.row,fontWeight=FontWeight.SemiBold)
+                Text(title,Modifier.align(Alignment.CenterVertically),style=PreferenceType.row,fontWeight=FontWeight.SemiBold)
                 if(recommended) Text("Recommended",Modifier.align(Alignment.CenterVertically)
                     .background(colors.primary.copy(alpha=.12f),RoundedCornerShape(50)).padding(horizontal=7.dp),
-                    style=SettingsType.section,color=colors.primary)
+                    style=PreferenceType.section,color=colors.primary)
             }
-            Text(detail,style=SettingsType.detail,color=colors.onSurfaceVariant)
+            Text(detail,style=PreferenceType.detail,color=colors.onSurfaceVariant)
         }
     }
 }
 
 internal val LocalWorkspaceNoticeObstacles=staticCompositionLocalOf<SnapshotStateMap<Any,Rect>?> {null}
+internal object FloatingControlsNoticeAnchor
 internal object PaneIndicatorNoticeAnchor
 
 @Composable internal fun Modifier.workspaceNoticeObstacle(anchor: Any?=null,verticalInset: Dp=0.dp): Modifier {
@@ -215,7 +216,7 @@ internal fun transferNoticeLift(notice: Rect,workspaceTop: Float,obstacles: Coll
                     Text(label,Modifier.weight(1f,fill=false).clip(RoundedCornerShape(4.dp))
                         .clickable(enabled=ready,role=Role.Button,onClick={PortForwards.openBrowser(context,message.url)})
                         .semantics {contentDescription=if(ready) "Open forwarded link" else "Forwarding status"},
-                        style=UploadPillText,color=ink,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        style=UploadPillText,color=ink,maxLines=Int.MAX_VALUE,overflow=TextOverflow.Ellipsis)
                     if(ready) IconButton(onClick={
                         (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Forwarded link",message.url))
                     },modifier=Modifier.size(32.dp).semantics {contentDescription="Copy forwarded link"}) {
@@ -232,9 +233,9 @@ internal fun transferNoticeLift(notice: Rect,workspaceTop: Float,obstacles: Coll
     val target=PortForwards.items.firstOrNull {it.id==conflict?.id}
     if(conflict!=null && target!=null) {
         val owner=PortForwards.items.firstOrNull {it.id==conflict.owner}
-        AlertDialog(onDismissRequest={PortForwards.cancelConflict()},title={Text("Phone port ${target.localPort} is unavailable",style=SettingsType.title)},
+        RexAlertDialog(onDismissRequest={PortForwards.cancelConflict()},title={Text("Phone port ${target.localPort} is unavailable",style=PreferenceType.title)},
             text={Text(if(owner!=null) "${owner.server} is forwarding ${owner.target} on this port. Choose another port, or stop that forward and reuse the port."
-                else "This port is reserved or in use by another app. Rexling can choose an available phone port.",style=SettingsType.body)},
+                else "This port is reserved or in use by another app. Rexling can choose an available phone port.",style=PreferenceType.body)},
             confirmButton={Column(horizontalAlignment=Alignment.End) {
                 TextButton(onClick={PortForwards.resolve(context,false)}) {Text("Choose another port")}
                 if(owner!=null) TextButton(onClick={PortForwards.resolve(context,true)}) {Text("Stop other forward & use port")}

@@ -70,12 +70,7 @@ class TerminalImeViewportTest {
                 val statusBar=WindowInsets(top=24.dp)
                 Column(Modifier.width(400.dp).height(520.dp-with(density) {covered.toDp()}).consumeWindowInsets(ime)
                     .onGloballyPositioned {columnTop=it.positionInWindow().y}) {
-                    Box(Modifier.windowInsetsPadding(statusBar)) {
-                        KeyboardCollapsingHeader(ime,navigation,{headerHeightSaved=it},onOverlap={headerOverlap=it},
-                            full={Spacer(Modifier.fillMaxWidth().height(54.dp))},
-                            compact={Spacer(Modifier.fillMaxWidth().height(40.dp))},statusBarInsets=statusBar)
-                    }
-                    Box(Modifier.weight(1f).fillMaxWidth().underWorkspaceHeader {headerOverlap}
+                    Box(Modifier.weight(1f).fillMaxWidth()
                         .windowInsetsPadding(WindowInsets(bottom=navClearance)).onGloballyPositioned {
                             val paneMargins=with(density) {4.dp.roundToPx()+1.5.dp.roundToPx()}
                             workspaceTop=it.positionInWindow().y
@@ -90,7 +85,7 @@ class TerminalImeViewportTest {
                         navigationClearance=navClearance,hazeState=remember {HazeState()},captureBackdrop=false,
                         ime=ime,navigation=navigation,headerHeightSaved={headerHeightSaved},headerOverlap={headerOverlap})
                     }
-                    Spacer(Modifier.fillMaxWidth().keyboardRevealed(ime,navigation) {}.height(toolbarHeight))
+                    Spacer(Modifier.fillMaxWidth().height(with(density) {(covered-navigation.getBottom(this)).coerceAtLeast(0).toDp().coerceAtMost(toolbarHeight)}))
                 }
             }}
             ui.waitForIdle()
@@ -292,98 +287,6 @@ class TerminalImeViewportTest {
                 assertEquals("Arrow movement must not resize the terminal",sizes,dimensions.size)
             }
         }
-    }
-    @Test fun realKeyboardFitsTheVisibleGridAndKeepsTheFirstRowBelowTheHeader() {
-        val dimensions=mutableListOf<Pair<Int,Int>>();lateinit var view: TerminalView
-        var visibleHeight=0;var viewportTop=0f;var cursorBottom by mutableStateOf<TerminalKeyboardFocus?>(null)
-        var headerHeightSaved=0
-        var statusBarHeight=0
-        var menuTop=0f
-        val appSurface=Color.Magenta
-        val toolbarSurfaces=mutableListOf<Color>()
-        ui.setContent {MaterialTheme(colorScheme=lightColorScheme(surface=appSurface)) {
-            val ime=WindowInsets.ime;val navigation=WindowInsets.navigationBars
-            @OptIn(ExperimentalLayoutApi::class) val fit=keyboardViewportFits(ime,WindowInsets.imeAnimationTarget)
-            val statusBar=WindowInsets.safeDrawing.only(WindowInsetsSides.Top)
-            statusBarHeight=statusBar.getTop(LocalDensity.current)
-            Column(Modifier.fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal+WindowInsetsSides.Bottom))
-                .imePadding()) {
-                SessionHeader(listOf(SessionItem("a","alpha · Mac")),"a",true,true,emptyList(),0,
-                    onSessions={},onSelect={},onLast={},title="Terminal",collapseForIme=ime,
-                    onHeaderHeightSaved={headerHeightSaved=it},
-                    statusBarInsets=statusBar,menu={
-                        Spacer(Modifier.size(24.dp).onGloballyPositioned {menuTop=it.positionInWindow().y})
-                    })
-                Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()
-                    .onSizeChanged {visibleHeight=it.height}.onGloballyPositioned {viewportTop=it.positionInWindow().y}) {
-                    AndroidView(factory={TerminalView(it).also {v->view=v;attach(v,dimensions,true);v.controlled=true;v.onKeyboardFocus={cursorBottom=it}}},
-                        modifier=Modifier.fillMaxSize().terminalImeViewport(ime,navigation,headerHeightSaved={headerHeightSaved},fitToKeyboard=fit) {cursorBottom},
-                        update={cursorBottom=it.keyboardFocus})
-                }
-                KeyboardToolbarTheme(true) {
-                    val surface=MaterialTheme.colorScheme.surface
-                    SideEffect {if(toolbarSurfaces.lastOrNull()!=surface) toolbarSurfaces+=surface}
-                    Spacer(Modifier.height(48.dp))
-                }
-            }
-        }}
-        ui.runOnIdle {
-            val activity=ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).first()
-            WindowCompat.setDecorFitsSystemWindows(activity.window,false)
-            activity.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        }
-        fun waitForKeyboard(height: Int) {
-            ui.waitUntil(7000) {
-                ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime())==true &&
-                    visibleHeight in 1 until height && visibleHeight==view.height
-            }
-            ui.waitForIdle()
-        }
-        fun hideKeyboard(height: Int) {
-            ui.runOnIdle {view.hideKeyboard()}
-            ui.waitUntil(7000) {ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime())==false && view.height==height}
-            ui.waitForIdle()
-        }
-        ui.waitForIdle();var height=0;var initialGrid=0 to 0
-        ui.runOnIdle {height=view.height;initialGrid=dimensions.last();view.keyboard()}
-        try {
-            waitForKeyboard(height)
-            if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.S) {
-                val context=view.context
-                val night=context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK==Configuration.UI_MODE_NIGHT_YES
-                val systemSurface=(if(night) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)).surface
-                ui.waitUntil(7000) {ui.runOnUiThread {toolbarSurfaces.lastOrNull()==systemSurface}}
-                ui.runOnIdle {
-                    assertEquals(appSurface,toolbarSurfaces.first())
-                    assertTrue("The actual IME transition should produce intermediate toolbar colors: $toolbarSurfaces",
-                        toolbarSurfaces.any {it!=appSurface && it!=systemSurface})
-                }
-            }
-            ui.runOnIdle {
-                assertTrue("Keyboard should reduce the visible viewport",visibleHeight<height)
-                assertTrue("The terminal starts below the top bar",viewportTop>menuTop)
-                assertTrue("The header controls stay below the status bar",menuTop>=statusBarHeight)
-                assertTrue("The fixture has a status bar inset",statusBarHeight>0)
-                assertEquals(visibleHeight,view.height)
-                assertEquals(initialGrid.first,dimensions.last().first)
-                assertTrue("Rex reports fewer rows with the keyboard open",dimensions.last().second<initialGrid.second)
-                val position=IntArray(2);view.getLocationInWindow(position)
-                assertEquals("The first row, including output above the cursor, must stay clear of the glass",
-                    viewportTop,position[1].toFloat(),1f)
-            }
-            ui.runOnIdle {
-                val grid=view.screen!!
-                view.screen=grid.copy(cursorY=grid.rows-2)
-            }
-            ui.runOnIdle {
-                val position=IntArray(2);view.getLocationInWindow(position)
-                assertEquals(viewportTop,position[1].toFloat(),1f)
-                assertTrue("The bottom prompt stays above the keyboard",position[1]+cursorBottom!!.cursorBottom<=viewportTop+visibleHeight+1)
-            }
-            hideKeyboard(height)
-            ui.runOnIdle {assertEquals(initialGrid,dimensions.last())}
-        } finally {ui.runOnIdle {view.hideKeyboard()}}
     }
     @Test fun cursorlessFullScreenOutputPansWithoutResizingTheTerminal() {
         val sizes=mutableListOf<Pair<Int,Int>>()

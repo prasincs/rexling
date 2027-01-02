@@ -28,7 +28,7 @@ class ServerQrTest {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         assumeTrue(context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
         val scanner=object : ActivityResultRegistry() {
-            var payload="rex://pair?token=example"
+            var payload="https://example.org/path"
             override fun <I,O> onLaunch(requestCode: Int,contract: ActivityResultContract<I,O>,input: I,options: ActivityOptionsCompat?) {
                 dispatchResult(requestCode,Activity.RESULT_OK,Intent().putExtra(Intents.Scan.RESULT,payload))
             }
@@ -45,7 +45,7 @@ class ServerQrTest {
                 }}
             }
         }
-        ui.onNodeWithText("Use the address QR code from Rex’s Tailscale settings.").assertExists()
+        ui.onNodeWithText("Scan a Rex pairing invitation or a host address QR code.").assertExists()
         ui.onNodeWithText("Connect").assertIsNotEnabled()
         ui.runOnIdle {
             assertEquals(null,saved)

@@ -37,6 +37,19 @@ class SessionCatalogTest {
         assertEquals(listOf("b","a"),groups.map {it.server.id})
         assertEquals(listOf("2","1"),groups[0].sessions.map {it.session.id})
     }
+    @Test fun sessionSortRespectsHostGroupingAndHandlesMissingActivity() {
+        val alpha=SessionTarget(linux,SessionItem("1","alpha"))
+        val zebra=SessionTarget(linux,SessionItem("2","Zebra"))
+        val beta=SessionTarget(mac,SessionItem("1","Beta"))
+        val groups=SessionCatalog.sidebarGroups(listOf(linux,mac),listOf(beta,zebra,alpha),zebra.key,"")
+        val latest=mapOf(alpha.key to 100L,beta.key to 200L)
+        fun rows(grouped: Boolean,sort: SidebarSort)=SessionCatalog.sidebarSections(groups,grouped,sort,latest).map {it.sessions}
+        assertEquals(listOf(listOf(alpha,zebra),listOf(beta)),rows(true,SidebarSort.LATEST))
+        assertEquals(listOf(listOf(beta,alpha,zebra)),rows(false,SidebarSort.LATEST))
+        assertEquals(listOf(listOf(alpha,beta,zebra)),rows(false,SidebarSort.ALPHABETICAL))
+        assertEquals(listOf(listOf(zebra,alpha),listOf(beta)),rows(true,SidebarSort.DEFAULT))
+    }
+
     @Test fun sidebarSearchMatchesTabNamesAndDirectoriesOnOtherHosts() {
         val current=SessionTarget(linux,SessionItem("same","Local"),tabItems=listOf(SessionTab("tab","Shell","pane")))
         val remote=SessionTarget(mac,SessionItem("same","Remote"),tabItems=listOf(

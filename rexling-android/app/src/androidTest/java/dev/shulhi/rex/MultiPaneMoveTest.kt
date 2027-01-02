@@ -6,6 +6,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
@@ -42,6 +45,77 @@ import org.junit.Test
 
 class MultiPaneMoveTest {
     @get:Rule val ui=createComposeRule()
+
+    @Test fun bottomAnchoredFloatFollowsToolbarHeight() {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+        val scope=CoroutineScope(Dispatchers.Main)
+        lateinit var client:RexConnection
+        ui.runOnUiThread { client=RexConnection(app,scope,"") }
+        var statusHeight=0
+        val toolbar=mutableStateOf(0.dp)
+        try {
+            ui.setContent {
+                statusHeight=WindowInsets.statusBars.getTop(LocalDensity.current)
+                Box(Modifier.width(380.dp).height(300.dp).testTag("Workspace")) {
+                    MultiPaneLayout(client,"session","tab",listOf(PanePlacement("base",0f,0f,1f,1f)),
+                        "base","base",false,emptyMap(),emptySet(),11f,onFocus={_,_->},onView={},
+                        onImage={_,_->false},onPaste={false},imeEnterSubmits=false,keyboardChrome={0},
+                        extendsUnderNavigation=false,hazeState=remember {HazeState()},captureBackdrop=false,
+                        floatingControlsHeight=toolbar.value,
+                        floatingPanes=listOf(PanePlacement("float",.25f,0f,.5f,1f,layer=1,floating=true)))
+                }
+            }
+            for(height in listOf(60.dp,96.dp,44.dp,0.dp)) {
+                ui.runOnIdle {toolbar.value=height}
+                val workspace=ui.onNodeWithTag("Workspace").fetchSemanticsNode().boundsInRoot
+                val pane=ui.onNodeWithTag("Floating terminal pane").fetchSemanticsNode().boundsInRoot
+                assertEquals(workspace.top+statusHeight,pane.top,1f)
+                assertEquals(workspace.bottom-with(ui.density){height.toPx()},pane.bottom,1f)
+            }
+        } finally {
+            ui.runOnIdle {client.close();scope.cancel()}
+        }
+    }
+
+    @Test fun expressiveSplitDrawsBothPaneEdgesAndMovesFocus() {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+        val scope=CoroutineScope(Dispatchers.Main)
+        lateinit var client:RexConnection
+        ui.runOnUiThread {client=RexConnection(app,scope,"")}
+        val focused=mutableStateOf("left")
+        val panes=listOf(PanePlacement("left",0f,0f,.5f,1f),PanePlacement("right",.5f,0f,.5f,1f))
+        try {
+            ui.setContent {
+                MaterialTheme(colorScheme=expressiveLight) {
+                    Box(Modifier.width(380.dp).height(300.dp).testTag("Split")) {
+                        MultiPaneLayout(client,"session","tab",panes,focused.value,focused.value,false,
+                            emptyMap(),emptySet(),11f,onFocus={_,_->},onView={},onImage={_,_->false},onPaste={false},
+                            imeEnterSubmits=false,keyboardChrome={0},extendsUnderNavigation=false,
+                            hazeState=remember {HazeState()},captureBackdrop=false,wideTypingInset=44.dp)
+                    }
+                }
+            }
+            fun checkEdges(left:Color,right:Color) {
+                val pixels=ui.onNodeWithTag("Split").captureToImage().toPixelMap()
+                val gutter=with(ui.density) {DockHorizontalInset.roundToPx()}
+                assertEquals(expressiveLight.background,pixels[gutter-2,pixels.height/2])
+                assertEquals(left,pixels[gutter+1,pixels.height/2])
+                assertEquals(right,pixels[pixels.width-gutter-2,pixels.height/2])
+                // Fractional split origins and pane widths round independently.
+                for(x in pixels.width-gutter+1 until pixels.width)
+                    assertEquals(expressiveLight.background,pixels[x,pixels.height/2])
+                val bottom=pixels.height-with(ui.density) {44.dp.roundToPx()}-2
+                assertEquals(left,pixels[pixels.width/4,bottom])
+                assertEquals(expressiveLight.background,pixels[2,bottom])
+                assertEquals(expressiveLight.background,pixels[pixels.width-3,bottom])
+            }
+            checkEdges(expressiveLight.onSurfaceVariant,expressiveLight.outline)
+            ui.runOnIdle {focused.value="right"}
+            checkEdges(expressiveLight.outline,expressiveLight.onSurfaceVariant)
+        } finally {
+            ui.runOnIdle {client.close();scope.cancel()}
+        }
+    }
 
     @Test fun takeoverNoticesStayInTheirPanesAndTargetTheTappedPane() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
@@ -129,7 +203,7 @@ class MultiPaneMoveTest {
                 val (serverPanes,serverSplits)=if(singlePane.value) listOf(placements.first()) to emptyList()
                     else movedSplit(placements,splits,splits.first(),acknowledgedRatio.floatValue)
                 val sidebar: @androidx.compose.runtime.Composable ()->Unit={
-                    TerminalTabRail(emptyList(),"",true,{}, {emptyList()},{0},rail,TabRailStyle.ICONS) {}
+                    Box(Modifier.width(52.dp).fillMaxHeight().testTag("Tabs"))
                 }
                 Row(Modifier.width(380.dp).height(360.dp)) {
                     if(rail==TabBarPosition.LEFT) sidebar()
@@ -288,11 +362,9 @@ class MultiPaneMoveTest {
                         onFloatingBounds={_,next->adjustments+=next;savedBounds.value=next;true},
                         onSplit={id,split->actions+="split:$id:$split"},
                     )
-                    FloatingPaneDock(
-                        listOf(pane),pane.id.takeIf {it==selected},emptyMap(),emptyMap(),enabled=true,
-                        onOpen={minimized.value=false;focused.value=it},onMinimize={minimize()},
-                        modifier=Modifier.align(Alignment.BottomEnd),
-                    )
+                    ExpressiveFloatingPaneButton(listOf(pane),pane.id.takeIf {it==selected},emptyMap(),emptyMap(),
+                        emptyMap(),emptyMap(),true,{if(it==selected) minimize() else {minimized.value=false;focused.value=it}},
+                        {},Modifier.align(Alignment.BottomEnd))
                 }
             }}
             ui.onNodeWithTag("Floating terminal pane").assertDoesNotExist()
@@ -342,6 +414,32 @@ class MultiPaneMoveTest {
         } finally {
             ui.runOnIdle {client.close();scope.cancel()}
         }
+    }
+
+    @Test fun workspaceMenuReturnsWhenPaneToolbarTimesOut() {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+        val scope=CoroutineScope(Dispatchers.Main)
+        lateinit var client:RexConnection
+        ui.runOnUiThread {client=RexConnection(app,scope,"")}
+        try {
+            ui.setContent {
+                val visible=remember {mutableStateOf(false)}
+                Box(Modifier.width(380.dp).height(320.dp)) {
+                    MultiPaneLayout(client,"session","tab",listOf(PanePlacement("a",0f,0f,.5f,1f),
+                        PanePlacement("b",.5f,0f,.5f,1f)),"a","a",true,emptyMap(),emptySet(),11f,
+                        onFocus={_,_->},onView={},onImage={_,_->false},onPaste={false},imeEnterSubmits=false,
+                        keyboardChrome={0},extendsUnderNavigation=false,hazeState=remember {HazeState()},
+                        captureBackdrop=false,onPaneToolbarVisible={visible.value=it})
+                    ExpressiveTopActions(false,!visible.value,{},{},Modifier.align(Alignment.TopEnd))
+                }
+            }
+            val menu=ui.onNodeWithContentDescription("Terminal menu")
+            menu.assertIsDisplayed()
+            ui.onAllNodesWithContentDescription("Pane actions, top left")[0].performClick()
+            menu.assertDoesNotExist()
+            ui.mainClock.advanceTimeBy(4200)
+            menu.assertIsDisplayed()
+        } finally {ui.runOnUiThread {client.close();scope.cancel()}}
     }
 
     @Test fun eitherCornerRevealsTheHandleAndDropPositionChoosesSwapOrSplit() {

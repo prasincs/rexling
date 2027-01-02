@@ -88,14 +88,14 @@ import androidx.compose.ui.unit.dp
             .padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=if(compact) Arrangement.Center else Arrangement.spacedBy(10.dp)) {
             ServerGlyph(selected,color=MaterialTheme.colorScheme.onSurface)
             if(!compact) {
-                Text("Icon",Modifier.weight(1f),style=SettingsType.row)
-                Text(selected.label,style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Icon",Modifier.weight(1f),style=PreferenceType.row)
+                Text(selected.label,style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
             } else Spacer(Modifier.width(4.dp))
             ChromeSymbol(ChromeIcon.CHEVRON,Modifier.size(14.dp),MaterialTheme.colorScheme.onSurfaceVariant)
         }
         DropdownMenu(open,{open=false},containerColor=MaterialTheme.colorScheme.surface,tonalElevation=0.dp) {
             ServerIcon.entries.forEach {icon->
-                DropdownMenuItem(text={Text(icon.label,style=SettingsType.row)},
+                DropdownMenuItem(text={Text(icon.label,style=WorkspaceType.menu)},
                     leadingIcon={ServerGlyph(icon)},trailingIcon={if(selected==icon) Text("✓",color=MaterialTheme.colorScheme.primary)},
                     onClick={onSelect(icon);open=false})
             }

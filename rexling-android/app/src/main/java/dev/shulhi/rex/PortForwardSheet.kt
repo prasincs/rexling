@@ -35,17 +35,17 @@ import dev.chrisbanes.haze.HazeState
     val listState=rememberLazyListState()
     val canAdd=servers.any {it.connected && it.session.isNotBlank()} && PortForwards.items.size<64
     val subtitle="All servers · ${PortForwards.items.count {it.running}} running"
-    if(!editing) SettingsDrawer("Port forwarding","Close port forwarding",onClose,hazeState,subtitle=subtitle,
+    if(!editing) SettingsDrawer("Port forwards","Close port forwards",onClose,hazeState,subtitle=subtitle,
         scrollUnderHeader=PortForwards.notice==null && PortForwards.items.isNotEmpty(),headerActions={
-        ChromeButton(ChromeIcon.ADD,"Add port forward",enabled=canAdd) {editing=true}
+        ChromeButton(ChromeIcon.ADD,"Forward port",enabled=canAdd) {editing=true}
     }) {
         PortForwards.notice?.let {notice->
-            Text(notice,Modifier.padding(horizontal=16.dp,vertical=8.dp),style=SettingsType.detail,color=MaterialTheme.colorScheme.error)
+            Text(notice,Modifier.padding(horizontal=16.dp,vertical=8.dp),style=PreferenceType.detail,color=MaterialTheme.colorScheme.error)
             TextButton(onClick={PortForwards.notice=null}) {Text("Dismiss")}
         }
         if(PortForwards.items.isEmpty()) {
-            Text("Tap a localhost link, long-press a web link and choose Forward via Rex, or add a forward.",Modifier.padding(16.dp),style=SettingsType.detail)
-            TextButton(onClick={editing=true},enabled=canAdd,modifier=Modifier.padding(horizontal=8.dp)) {Text("Add port forward")}
+            Text("Tap a localhost link, long-press a web link and choose Forward via Rex, or add a forward.",Modifier.padding(16.dp),style=PreferenceType.detail)
+            TextButton(onClick={editing=true},enabled=canAdd,modifier=Modifier.padding(horizontal=8.dp)) {Text("Forward port",style=PreferenceType.section)}
         }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max=440.dp),state=listState,contentPadding=PaddingValues(start=16.dp,end=16.dp,top=LocalSettingsHeaderInset.current+8.dp,bottom=28.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             PortForwards.items.groupBy {it.serverId.ifBlank {it.endpoint}}.forEach {(serverId,entries)->
@@ -54,7 +54,7 @@ import dev.chrisbanes.haze.HazeState
                     val profile=server?.profile
                     Row(Modifier.fillMaxWidth().padding(top=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                         ServerGlyph(profile?.icon ?: ServerIcon.GLOBE,Modifier.size(16.dp),offline=server?.connected==false)
-                        Text(profile?.label ?: entries.first().server,style=SettingsType.section,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(profile?.label ?: entries.first().server,style=PreferenceType.section,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 items(entries,key={it.id}) {item->
@@ -78,18 +78,18 @@ import dev.chrisbanes.haze.HazeState
                             Spacer(Modifier.width(8.dp))
                             Box(Modifier.size(6.dp).background(stateColor,CircleShape).semantics {contentDescription="Forward ${item.phase}"})
                             Spacer(Modifier.width(6.dp))
-                            Text("${item.boundPort.takeIf {it>0} ?: "auto"}",style=SettingsType.row.copy(fontFamily=MonoUi),color=MaterialTheme.colorScheme.onSurface)
+                            Text("${item.boundPort.takeIf {it>0} ?: "auto"}",style=PreferenceType.row.copy(fontFamily=MonoUi),color=MaterialTheme.colorScheme.onSurface)
                             ChromeSymbol(ChromeIcon.RIGHT,Modifier.padding(horizontal=4.dp).size(16.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(item.target,Modifier.weight(1f),style=SettingsType.row.copy(fontFamily=MonoUi),color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            Text(item.target,Modifier.weight(1f),style=PreferenceType.row.copy(fontFamily=MonoUi),color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
                             Spacer(Modifier.width(8.dp))
                             IconButton(onClick={PortForwards.remove(context,item.id)},modifier=Modifier.size(48.dp).semantics {contentDescription="Remove forward to ${item.target}"}) {
                                 ChromeSymbol(ChromeIcon.CLOSE,Modifier.size(18.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        if(item.error.isNotBlank()) Text(item.error,Modifier.padding(start=68.dp,bottom=4.dp),style=SettingsType.detail,color=MaterialTheme.colorScheme.error)
+                        if(item.error.isNotBlank()) Text(item.error,Modifier.padding(start=68.dp,bottom=4.dp),style=PreferenceType.detail,color=MaterialTheme.colorScheme.error)
                         if(item.address.isNotBlank() && item.phase=="active") Row(Modifier.padding(start=68.dp).height(32.dp),verticalAlignment=Alignment.CenterVertically) {
-                            Text(item.url,Modifier.weight(1f),style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
-                            TextButton(onClick={PortForwards.openBrowser(context,item.url)},modifier=Modifier.height(32.dp),contentPadding=PaddingValues(horizontal=8.dp,vertical=0.dp)) {Text("Open",style=SettingsType.detail)}
+                            Text(item.url,Modifier.weight(1f),style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            TextButton(onClick={PortForwards.openBrowser(context,item.url)},modifier=Modifier.height(32.dp),contentPadding=PaddingValues(horizontal=8.dp,vertical=0.dp)) {Text("Open",style=PreferenceType.detail)}
                             IconButton(onClick={
                                 (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Forwarded URL",item.url))
                             },modifier=Modifier.width(48.dp).height(32.dp).semantics {contentDescription="Copy forwarded URL"}) {
@@ -131,12 +131,12 @@ import dev.chrisbanes.haze.HazeState
         else onSave(server,name,remote,localPort)
     }
 
-    SettingsDrawer("Add port forward","Close port forward editor",onClose,
-        onBack=onClose,backDescription="Back to port forwarding",surfaceColor=colors.surface,showClose=false,
+    SettingsDrawer("Forward port","Close port forward editor",onClose,
+        onBack=onClose,backDescription="Back to port forwards",surfaceColor=colors.surface,showClose=false,
         headerActions={
             Button(::forward,modifier=Modifier.padding(end=8.dp),
                 contentPadding=PaddingValues(horizontal=16.dp,vertical=6.dp)) {
-                Text("Forward",style=SettingsType.row)
+                Text("Forward",style=PreferenceType.section)
             }
         }) {
         HorizontalDivider(color=colors.outlineVariant.copy(alpha=.55f))
@@ -145,7 +145,7 @@ import dev.chrisbanes.haze.HazeState
             verticalArrangement=Arrangement.spacedBy(10.dp)) {
             ExposedDropdownMenuBox(serverMenu,{serverMenu=it}) {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min=56.dp).menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                    Modifier.fillMaxWidth().heightIn(min=56.dp).menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                         .clip(shape).border(1.dp,if(serverMenu) colors.primary else colors.outline,shape)
                         .padding(horizontal=14.dp,vertical=8.dp),
                     verticalAlignment=Alignment.CenterVertically,
@@ -153,8 +153,8 @@ import dev.chrisbanes.haze.HazeState
                 ) {
                     server?.let {ServerGlyph(it.profile.icon,Modifier.size(20.dp),offline=!it.connected)}
                     Column(Modifier.weight(1f)) {
-                        Text("Server",style=SettingsType.detail,color=colors.onSurfaceVariant)
-                        Text(server?.profile?.label ?: "Choose server",style=SettingsType.body,
+                        Text("Server",style=PreferenceType.detail,color=colors.onSurfaceVariant)
+                        Text(server?.profile?.label ?: "Choose server",style=PreferenceType.body,
                             maxLines=1,overflow=TextOverflow.Ellipsis)
                     }
                     ChromeSymbol(ChromeIcon.CHEVRON,Modifier.size(20.dp).rotate(if(serverMenu) 180f else 0f),
@@ -163,26 +163,26 @@ import dev.chrisbanes.haze.HazeState
                 ExposedDropdownMenu(serverMenu,{serverMenu=false}) {
                     servers.forEach {target->
                         val available=target.connected && target.session.isNotBlank()
-                        DropdownMenuItem(text={Text(target.profile.label+if(available) "" else " · connect first",style=SettingsType.row)},
+                        DropdownMenuItem(text={Text(target.profile.label+if(available) "" else " · connect first",style=WorkspaceType.menu)},
                             leadingIcon={ServerGlyph(target.profile.icon,Modifier.size(19.dp),offline=!target.connected)},enabled=available,
                             onClick={serverId=target.profile.id;serverMenu=false;error=null})
                     }
                 }
             }
             OutlinedTextField(port,{port=it;error=null},Modifier.fillMaxWidth(),label={Text("Remote port")},singleLine=true,
-                shape=shape,textStyle=SettingsType.body.copy(fontFamily=MonoUi),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
+                shape=shape,textStyle=PreferenceType.body.copy(fontFamily=MonoUi),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
             TextButton(onClick={advanced=!advanced},contentPadding=PaddingValues(horizontal=12.dp)) {
-                Text(if(advanced) "Hide advanced" else "Advanced",style=SettingsType.row)
+                Text(if(advanced) "Hide advanced" else "Advanced",style=PreferenceType.row)
             }
             if(advanced) {
                 OutlinedTextField(host,{host=it;error=null},Modifier.fillMaxWidth(),label={Text("Remote host")},singleLine=true,
-                    shape=shape,textStyle=SettingsType.body.copy(fontFamily=MonoUi))
+                    shape=shape,textStyle=PreferenceType.body.copy(fontFamily=MonoUi))
                 OutlinedTextField(local,{local=it;error=null},Modifier.fillMaxWidth(),label={Text("Phone port")},
-                    placeholder={Text("Same as remote port",style=SettingsType.detail)},
-                    supportingText={Text("Use 0 to choose an available port.",style=SettingsType.detail)},singleLine=true,
-                    shape=shape,textStyle=SettingsType.body.copy(fontFamily=MonoUi),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
+                    placeholder={Text("Same as remote port",style=PreferenceType.detail)},
+                    supportingText={Text("Use 0 to choose an available port.",style=PreferenceType.detail)},singleLine=true,
+                    shape=shape,textStyle=PreferenceType.body.copy(fontFamily=MonoUi),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
             }
-            error?.let {Text(it,style=SettingsType.detail,color=colors.error)}
+            error?.let {Text(it,style=PreferenceType.detail,color=colors.error)}
         }
     }
 }

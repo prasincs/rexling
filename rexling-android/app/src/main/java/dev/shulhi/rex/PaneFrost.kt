@@ -1,6 +1,7 @@
 package dev.shulhi.rex
 
 import android.os.Build
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,10 +61,6 @@ internal val LocalGlassEffects=compositionLocalOf {true}
 internal val LocalThemeTransition=compositionLocalOf {false}
 internal val LocalWorkspaceLiquidBackdrop=compositionLocalOf<Backdrop?> {null}
 internal val LocalOverlayGlassLevel=compositionLocalOf {0}
-
-internal enum class OverlayGlassTheme(val label: String) {
-    LIGHT("Light mode"), DARK("Dark mode"), BOTH("Both"),
-}
 
 internal data class OverlayGlassLevels(
     val light: Int=100,
@@ -354,9 +351,9 @@ internal fun collapsedChromeTint(surface: Color): Color =
 
 /** Blur only the edge where scrolling content meets a fixed control. */
 @Composable internal fun Modifier.scrollEdgeHaze(
-    background: Color,atTop: Boolean,strength: ()->Float={1f},
+    background: Color,atTop: Boolean,extent: Dp=22.dp,input: HazeInput=HazeInput.Content,strength: ()->Float={1f},
 ): Modifier {
-    val edgePx=with(LocalDensity.current) {22.dp.toPx()}
+    val edgePx=with(LocalDensity.current) {extent.toPx()}
     val currentStrength by rememberUpdatedState(strength)
     val style=remember(background,atTop,edgePx) {
         val edge=object : ShaderBrush() {
@@ -375,7 +372,7 @@ internal fun collapsedChromeTint(surface: Color): Color =
             progressive(HazeProgressive.Brush(edge))
         }
     }
-    return hazeBlur(HazeInput.Content,style,performanceMode=HazePerformanceMode.Performance,expandLayerBounds=false)
+    return hazeBlur(input,style,performanceMode=HazePerformanceMode.Performance,expandLayerBounds=false)
 }
 
 /** Retain the captured backdrop through sheet/menu exit animations. */
@@ -386,4 +383,23 @@ internal fun collapsedChromeTint(surface: Color): Color =
         capture=visible
     }
     return visible || capture
+}
+
+/** Fade scrolled content toward the pane background, keeping the controls above it crisp. */
+internal val LocalFooterDrawsFade=compositionLocalOf { false }
+
+@Composable internal fun BoxScope.DockContentFade(surface: Color, clearance: Dp) {
+    if(clearance <= 0.dp || LocalFooterDrawsFade.current) return
+    val fade = remember(surface) {
+        Brush.verticalGradient(0f to surface.copy(alpha=0f), .35f to surface.copy(alpha=.48f),
+            .72f to surface.copy(alpha=.78f), 1f to surface.copy(alpha=.90f))
+    }
+    Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(clearance + 8.dp).background(fade))
+}
+
+internal fun Modifier.surfaceEdgeFade(surface: Color, atTop: Boolean): Modifier {
+    val clear = surface.copy(alpha = 0f)
+    val solidFraction = .45f
+    return background(if (atTop) Brush.verticalGradient(0f to surface, solidFraction to surface, 1f to clear)
+        else Brush.verticalGradient(0f to clear, 1f - solidFraction to surface, 1f to surface))
 }

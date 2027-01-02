@@ -139,8 +139,8 @@ import kotlin.math.roundToInt
         val pager=rememberPagerState(initialPage=repeatBase+initialPage,pageCount={if(pages>1) Int.MAX_VALUE else 1})
         SpeechBubble(provider,Modifier.width(width).semantics {contentDescription="Neovim shortcut menu";stateDescription=if(group.isEmpty()) "Shortcuts" else "Group $group"},surface=glass) {
         Column(Modifier.padding(5.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-            if(hasGroups) Row(Modifier.fillMaxWidth().height(28.dp),verticalAlignment=Alignment.CenterVertically) {
-                if(group.isNotEmpty()) ChromeButton(ChromeIcon.LEFT,"Back to all shortcuts",modifier=Modifier.size(28.dp)) {group=""}
+            if(hasGroups) Row(Modifier.fillMaxWidth().height(if(group.isNotEmpty()) 48.dp else 28.dp),verticalAlignment=Alignment.CenterVertically) {
+                if(group.isNotEmpty()) NavigationBackButton({group=""},"Back to all shortcuts")
                 Text(group.ifEmpty {"Shortcuts"},Modifier.weight(1f).padding(horizontal=8.dp),style=SettingsType.section,
                     maxLines=1,overflow=TextOverflow.Ellipsis,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -172,7 +172,7 @@ import kotlin.math.roundToInt
                 Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(11.dp)).clickable(role=Role.Button,onClick=onCustomize),contentAlignment=Alignment.CenterStart) {
                     Text("Customize shortcuts",Modifier.padding(horizontal=8.dp),style=SettingsType.row,color=MaterialTheme.colorScheme.primary)
                 }
-                if(pages>1) Text("${pager.currentPage%pages+1}/$pages",Modifier.padding(horizontal=8.dp),fontFamily=MonoUi,style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                if(pages>1) Text("${pager.currentPage%pages+1}/$pages",Modifier.padding(horizontal=8.dp),fontFamily=MonoUi,style=SettingsType.row,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 ChromeButton(ChromeIcon.CLOSE,"Close Neovim shortcuts",modifier=Modifier.size(28.dp),onClick=onDismiss)
             }
         }
@@ -184,18 +184,18 @@ import kotlin.math.roundToInt
 @Composable internal fun NeovimMenuOptions(layout: NeovimShortcutLayout,onLayout: (NeovimShortcutLayout)->Unit,
     effect: NeovimShortcutEffect,onEffect: (NeovimShortcutEffect)->Unit,hapticsEnabled: Boolean,onHaptics: (Boolean)->Unit) {
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            Text("Menu layout",style=SettingsType.section,color=MaterialTheme.colorScheme.primary)
+            Text("Menu layout",style=PreferenceType.section,color=MaterialTheme.colorScheme.primary)
             FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 NeovimShortcutLayout.entries.forEach {choice->
                     FilterChip(selected=layout==choice,onClick={onLayout(choice)},
-                        label={Text(choice.label,style=SettingsType.row)})
+                        label={Text(choice.label,style=PreferenceType.row)})
                 }
             }
             if(layout==NeovimShortcutLayout.CIRCULAR) {
-                Text("Opening effect",style=SettingsType.section,color=MaterialTheme.colorScheme.primary)
+                Text("Opening effect",style=PreferenceType.section,color=MaterialTheme.colorScheme.primary)
                 FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     NeovimShortcutEffect.entries.forEach {choice->
-                        FilterChip(selected=effect==choice,onClick={onEffect(choice)},label={Text(choice.label,style=SettingsType.row)})
+                        FilterChip(selected=effect==choice,onClick={onEffect(choice)},label={Text(choice.label,style=PreferenceType.row)})
                     }
                 }
                 Text(when(effect) {
@@ -203,16 +203,16 @@ import kotlin.math.roundToInt
                     NeovimShortcutEffect.SPIN->"The wheel spins into place."
                     NeovimShortcutEffect.EXPAND->"The wheel grows outward from the center."
                     NeovimShortcutEffect.NONE->"Opens and closes immediately."
-                },style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                },style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if(layout!=NeovimShortcutLayout.GRID) {
                 Row(Modifier.fillMaxWidth().toggleable(hapticsEnabled,role=Role.Switch,onValueChange=onHaptics).padding(vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Text("Selection haptics",Modifier.weight(1f),style=SettingsType.row)
+                    Text("Selection haptics",Modifier.weight(1f),style=PreferenceType.row)
                     Switch(checked=hapticsEnabled,onCheckedChange=null)
                 }
                 Text(if(layout==NeovimShortcutLayout.CAROUSEL) "Hold and slide across shortcuts, then release to run. Flick up or down to change sets."
                     else "Hold and slide to a segment; release to run. Swipe up/down on the outer ring for more pages.",
-                    style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
     }
 }

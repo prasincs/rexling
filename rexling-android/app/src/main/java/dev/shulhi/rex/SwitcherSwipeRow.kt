@@ -1,5 +1,7 @@
 package dev.shulhi.rex
 
+import androidx.compose.foundation.combinedClickable
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +24,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -33,13 +36,12 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.drop
 import kotlin.math.roundToInt
 
-private val SidebarSwipedRowShape=RoundedCornerShape(12.dp)
-
 internal data class SwitcherRowAction(
     val label: String,
     val icon: ChromeIcon,
     val enabled: Boolean = true,
     val destructive: Boolean = false,
+    val alternate: SplitOption? = null,
     val run: () -> Unit,
 )
 
@@ -53,16 +55,15 @@ internal data class SwitcherRowAction(
     actionHeight: Dp = 40.dp,
     transparentAtRest: Boolean = false,
     clipAtRest: Boolean = true,
-    sidebarActions: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val state = remember { AnchoredDraggableState(false) }
     val notify by rememberUpdatedState(onReveal)
     val canSwipe = enabled && actions.any { it.enabled }
     val (regular, destructive) = actions.partition { !it.destructive }
-    val islandGap = if (regular.isNotEmpty() && destructive.isNotEmpty()) 6.dp else 0.dp
+    val islandGap = if (regular.isNotEmpty() && destructive.isNotEmpty()) 2.dp else 0.dp
     val colors = MaterialTheme.colorScheme
-    val actionWidth = if (sidebarActions) 40.dp else 46.dp
+    val actionWidth = 44.dp
     val threshold = with(LocalDensity.current) { 36.dp.toPx() }
     val fling = AnchoredDraggableDefaults.flingBehavior(state, positionalThreshold = { minOf(threshold, it / 2) })
 
@@ -81,7 +82,7 @@ internal data class SwitcherRowAction(
     }
     Box(modifier.fillMaxWidth().then(swipeClip)
         .drawBehind {
-            if (!transparentAtRest || (!sidebarActions && (state.offset.takeUnless { it.isNaN() } ?: 0f) != 0f)) {
+            if (!transparentAtRest) {
                 drawRect(colors.surfaceVariant.copy(alpha = .35f))
             }
         }.anchoredDraggable(
@@ -91,11 +92,15 @@ internal data class SwitcherRowAction(
             alpha = if (state.offset.isNaN() || state.offset == 0f) 0f else 1f
         } else Modifier), contentAlignment = Alignment.CenterEnd) {
             Row(
-                Modifier.width(actionWidth * actions.size + islandGap + 12.dp).onSizeChanged { size ->
+                Modifier.width(actionWidth * actions.size + islandGap + 12.dp + (2.dp*(regular.size-1).coerceAtLeast(0))).onSizeChanged { size ->
                     state.updateAnchors(DraggableAnchors {
                         false at 0f
                         if (actions.isNotEmpty() && size.width > 0) true at -size.width.toFloat()
                     })
+                }.offset {
+                    val width = -state.anchors.positionOf(true)
+                    val slide = if (width.isFinite() && state.offset.isFinite()) width + state.offset else 0f
+                    IntOffset(slide.roundToInt().coerceAtLeast(0), 0)
                 }.padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(islandGap),
                 verticalAlignment = Alignment.CenterVertically,
@@ -103,25 +108,27 @@ internal data class SwitcherRowAction(
                 val visible = state.settledValue && revealed
                 if (regular.isNotEmpty()) {
                     SwipeActionIsland(
-                        regular, if(sidebarActions) colors.surfaceContainerHighest else colors.primaryContainer,
-                        if(sidebarActions) colors.onSurface else colors.onPrimaryContainer,
-                        visible, enabled, onReveal, actionHeight, Modifier.weight(regular.size.toFloat()), sidebarActions,
+                        regular, colors.surfaceVariant,
+                        colors.onSurface,
+                        visible, enabled, onReveal, actionHeight, Modifier.weight(regular.size.toFloat()), firstIsland=true, lastIsland=destructive.isEmpty(),
                     )
                 }
                 if (destructive.isNotEmpty()) {
                     SwipeActionIsland(
-                        destructive, if(sidebarActions) lerp(colors.surface,colors.error,.13f) else colors.errorContainer,
-                        if(sidebarActions) colors.error else colors.onErrorContainer,
-                        visible, enabled, onReveal, actionHeight, Modifier.weight(destructive.size.toFloat()), sidebarActions,
+                        destructive, colors.surfaceVariant,
+                        colors.error,
+                        visible, enabled, onReveal, actionHeight, Modifier.weight(destructive.size.toFloat()), firstIsland=regular.isEmpty(), lastIsland=true,
                     )
                 }
             }
         }
-        Box(Modifier.offset { IntOffset(state.offset.takeUnless { it.isNaN() }?.roundToInt() ?: 0, 0) }
-            .then(if(sidebarActions) Modifier.graphicsLayer {
-                this.shape=SidebarSwipedRowShape
-                clip=!state.offset.isNaN() && state.offset!=0f
-            } else Modifier)
+        val front=Modifier.layout { measurable,constraints ->
+            val hidden=(-(state.offset.takeUnless {it.isNaN()} ?: 0f)).roundToInt().coerceIn(0,constraints.maxWidth)
+            val remaining=constraints.maxWidth-hidden
+            val item=measurable.measure(constraints.copy(minWidth=0,maxWidth=remaining))
+            layout(constraints.maxWidth,item.height) {item.placeRelative(0,0)}
+        }
+        Box(front.clip(shape)
             .drawBehind {
                 if (!transparentAtRest || (state.offset.takeUnless { it.isNaN() } ?: 0f) != 0f) drawRect(colors.surface)
             }) {
@@ -139,26 +146,21 @@ internal data class SwitcherRowAction(
     onReveal: (Boolean) -> Unit,
     height: Dp,
     modifier: Modifier,
-    circleButtons: Boolean,
+    firstIsland: Boolean,
+    lastIsland: Boolean,
 ) {
-    Row(modifier.height(height).then(if(circleButtons) Modifier
-        else Modifier.clip(RoundedCornerShape(percent=50)).background(background))) {
-        for (action in actions) {
-            Box(
-                Modifier.weight(1f).fillMaxHeight()
-                    .then(if (visible) Modifier.clickable(enabled && action.enabled, role = Role.Button) {
-                        onReveal(false)
-                        action.run()
-                    }.semantics { contentDescription = action.label } else Modifier),
-                contentAlignment = Alignment.Center,
-            ) {
-                val ink=if (action.enabled) tint else tint.copy(alpha = .38f)
-                if (circleButtons) {
-                    Box(Modifier.size(minOf(34.dp,height-4.dp)).background(background,CircleShape)
-                        .border(.75.dp,ink.copy(alpha=.20f),CircleShape),contentAlignment=Alignment.Center) {
-                        ChromeSymbol(action.icon,Modifier.size(17.dp),ink)
-                    }
-                } else ChromeSymbol(action.icon,Modifier.size(20.dp),ink)
+    Row(modifier.height(height),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
+        actions.forEachIndexed {index,action->
+            val outer=height / 2
+            val start=if(index==0 && firstIsland) outer else 6.dp
+            val end=if(index==actions.lastIndex && lastIsland) outer else 6.dp
+            SplitButtonAnchor(Modifier.weight(1f).fillMaxHeight(),action.alternate,visible && enabled && action.enabled,RoundedCornerShape(topStart=start,bottomStart=start,topEnd=end,bottomEnd=end),{run->onReveal(false);run()}) { button, buttonShape, alt, hold ->
+                Box(button.fillMaxHeight().clip(buttonShape)
+                    .background(background).then(if(visible) Modifier.combinedClickable(enabled && action.enabled,role=Role.Button,onLongClick=hold) {
+                        if(alt!=null) alt.run() else {onReveal(false);action.run()}
+                    }.semantics {contentDescription=alt?.split?.label ?: action.label} else Modifier),contentAlignment=Alignment.Center) {
+                    ChromeSymbol(alt?.split?.icon ?: action.icon,Modifier.size(20.dp),if(enabled && action.enabled) tint else MaterialTheme.colorScheme.onSurface.copy(alpha=.38f))
+                }
             }
         }
     }

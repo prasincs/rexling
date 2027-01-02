@@ -6,6 +6,22 @@ internal data class TerminalLink(val row: Int,val start: Int,val end: Int,val ur
     fun contains(column: Int)=column>=start && column<end
 }
 
+internal fun openBrowserUrl(context: android.content.Context, url: String): Boolean {
+    if (TerminalLinks.webUrl(url) != url) return false
+    val target = android.net.Uri.parse(url).normalizeScheme()
+    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, target)
+        .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    return try {
+        context.startActivity(intent)
+        true
+    } catch (_: android.content.ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+}
+
 /** Links retain physical cell hit ranges while genuine soft wraps share one URL. */
 internal object TerminalLinks {
     const val WRAP=1 shl 27

@@ -10,6 +10,10 @@ use std::{
     sync::Arc,
 };
 
+#[repr(i32)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WheelMode { Vertical, ShiftVertical, Horizontal }
+
 type ApcFn = unsafe extern "C" fn(*mut c_void, u8, *const u8, usize);
 type CellFn =
     unsafe extern "C" fn(*mut c_void, u16, u16, *const u32, usize, *const u8, *const u8, u32, u8, *const u8, usize);
@@ -58,7 +62,7 @@ unsafe extern "C" {
     fn rp_scroll_prompts(term: *mut c_void,prompts: i32);
     fn rp_input_flags(term: *mut c_void, flags: *mut u8) -> i32;
     fn rp_render_hold_state(term: *mut c_void,held: *mut u8,generation: *mut u64) -> i32;
-    fn rp_wheel(term: *mut c_void, down: i32, shift: i32, col: i32, row: i32, cw: u32, ch: u32, out: *mut u8, capacity: usize, len: *mut usize) -> i32;
+    fn rp_wheel(term: *mut c_void, down: i32, mode: i32, col: i32, row: i32, cw: u32, ch: u32, out: *mut u8, capacity: usize, len: *mut usize) -> i32;
     fn rp_click(term: *mut c_void, col: i32, row: i32, cw: u32, ch: u32, out: *mut u8, capacity: usize, len: *mut usize) -> i32;
     fn rp_frame(
         term: *mut c_void,
@@ -409,9 +413,9 @@ impl Terminal {
     pub fn input_flags(&mut self) -> Result<u8> {
         let mut flags=0;check(unsafe {rp_input_flags(self.handle.as_ptr(),&mut flags)},"input modes")?;Ok(flags)
     }
-    pub fn wheel(&mut self,down: bool,shift: bool,col: i32,row: i32,cw: u32,ch: u32) -> Result<Vec<u8>> {
+    pub fn wheel(&mut self,down: bool,mode: WheelMode,col: i32,row: i32,cw: u32,ch: u32) -> Result<Vec<u8>> {
         let mut bytes=[0u8;64];let mut len=0;
-        check(unsafe {rp_wheel(self.handle.as_ptr(),i32::from(down),i32::from(shift),col,row,cw,ch,bytes.as_mut_ptr(),bytes.len(),&mut len)},"wheel encoding")?;
+        check(unsafe {rp_wheel(self.handle.as_ptr(),i32::from(down),mode as i32,col,row,cw,ch,bytes.as_mut_ptr(),bytes.len(),&mut len)},"wheel encoding")?;
         ensure!(len<=bytes.len(),"mouse encoder exceeded buffer");Ok(bytes[..len].to_vec())
     }
     /// Encode a whole tap atomically using the application's negotiated mouse mode.
@@ -1116,10 +1120,12 @@ mod tests {
         let mut terminal=Terminal::new(80,24).unwrap();
         terminal.write(b"\x1b[?1049h\x1b[?1007l\x1b[?1000h\x1b[?1006h").unwrap();
         assert_eq!(terminal.input_flags().unwrap()&7,3);
-        assert_eq!(terminal.wheel(false,false,4,5,10,20).unwrap(),b"\x1b[<64;5;6M");
-        assert_eq!(terminal.wheel(true,false,4,5,10,20).unwrap(),b"\x1b[<65;5;6M");
-        assert_eq!(terminal.wheel(false,true,4,5,10,20).unwrap(),b"\x1b[<68;5;6M");
-        assert_eq!(terminal.wheel(true,true,4,5,10,20).unwrap(),b"\x1b[<69;5;6M");
+        assert_eq!(terminal.wheel(false,WheelMode::Vertical,4,5,10,20).unwrap(),b"\x1b[<64;5;6M");
+        assert_eq!(terminal.wheel(true,WheelMode::Vertical,4,5,10,20).unwrap(),b"\x1b[<65;5;6M");
+        assert_eq!(terminal.wheel(false,WheelMode::Horizontal,4,5,10,20).unwrap(),b"\x1b[<66;5;6M");
+        assert_eq!(terminal.wheel(true,WheelMode::Horizontal,4,5,10,20).unwrap(),b"\x1b[<67;5;6M");
+        assert_eq!(terminal.wheel(false,WheelMode::ShiftVertical,4,5,10,20).unwrap(),b"\x1b[<68;5;6M");
+        assert_eq!(terminal.wheel(true,WheelMode::ShiftVertical,4,5,10,20).unwrap(),b"\x1b[<69;5;6M");
         let snapshot=terminal.encode().unwrap();let (mut restored,_)=Terminal::decode(&snapshot).unwrap();
         assert_eq!(restored.frame().unwrap().input_flags&7,3);
         restored.write(b"\x1b[?1000l\x1b[?1007h").unwrap();assert_eq!(restored.input_flags().unwrap()&7,6);

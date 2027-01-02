@@ -27,6 +27,10 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -73,11 +77,11 @@ class ControlShortcutsTest {
         assertTrue("The frosted popup should pick up blue below the terminal midpoint: $low",low.blue>low.red+.12f)
     }
 
-    private fun fixture(enabled: Boolean=true,gesture: ControlShortcutGesture=ControlShortcutGesture.HOLD,initiallyActive: Boolean=false,alignment: Alignment=Alignment.BottomCenter) {
-        ui.setContent {var active by remember {mutableStateOf(initiallyActive)}
+    private fun fixture(enabled: Boolean=true,alignment: Alignment=Alignment.BottomCenter) {
+        ui.setContent {var control by remember {mutableStateOf(ControlKeyState.OFF)}
             MaterialTheme {Box(Modifier.size(320.dp,320.dp).padding(top=40.dp)) {
-                ControlDockKey(enabled,active,true,Modifier.align(alignment).size(36.dp),
-                    {toggles++;active=!active},{sent+=it},gesture)
+                ControlDockKey(enabled,control,true,Modifier.align(alignment).size(36.dp),
+                    {toggles++;control=it},{sent+=it})
             }}
         }
     }
@@ -105,6 +109,49 @@ class ControlShortcutsTest {
         val event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x,y,0)
         InstrumentationRegistry.getInstrumentation().sendPointerSync(event);event.recycle()
     }
+    @Test fun singleTapIsConsumedAndDoubleTapLocksUntilTappedAgain() {
+        val app=InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as android.app.Application
+        val scope=CoroutineScope(Dispatchers.Main)
+        lateinit var client: RexConnection
+        ui.runOnUiThread {
+            client=RexConnection(app,scope,"")
+            // Keep the synthetic pane under control without opening a remote connection.
+            scope.cancel()
+            (client.state as MutableStateFlow<AppState>).value=AppState(controlled=true,selectedBlock="test")
+        }
+        try {
+            ui.setContent {MaterialTheme {
+                ControlDockKey(true,client.controlState,true,Modifier.size(44.dp),
+                    client::changeControl,{client.controlShortcut(it)})
+            }}
+            val control=ui.onNodeWithContentDescription("Control")
+            control.performTouchInput {click()}.assertIsSelected()
+            ui.runOnIdle {
+                assertEquals(ControlKeyState.NEXT,client.controlState)
+                client.type("c")
+                assertFalse(client.controlModifier)
+            }
+            control.assertIsNotSelected().performTouchInput {doubleClick()}
+            control.assertIsSelected().assert(SemanticsMatcher.expectValue(
+                androidx.compose.ui.semantics.SemanticsProperties.StateDescription,"Locked"))
+            ui.runOnIdle {
+                client.type("c")
+                assertEquals(ControlKeyState.LOCKED,client.controlState)
+                client.toggleAlt()
+                client.toggleShift()
+                client.keyForTarget("right",client.keyTarget())
+                assertTrue(client.controlModifier)
+                assertFalse(client.altModifier)
+                assertFalse(client.shiftModifier)
+                client.controlShortcut("j")
+                assertEquals(ControlKeyState.LOCKED,client.controlState)
+            }
+            control.assertIsSelected().performTouchInput {click()}
+            control.assertIsNotSelected()
+            ui.runOnIdle {assertFalse(client.controlModifier)}
+        } finally {ui.runOnUiThread {client.close()}}
+    }
+
     @Test fun tapStillTogglesCtrlWithoutOpeningThePopup() {
         fixture();ui.onNodeWithContentDescription("Control").performTouchInput {click()}
         ui.onNodeWithContentDescription("Control").assertIsSelected()
@@ -190,36 +237,20 @@ class ControlShortcutsTest {
         ui.onNodeWithContentDescription("Control shortcuts").assertDoesNotExist()
         ui.runOnIdle {assertTrue(sent.isEmpty());assertEquals(0,toggles)}
     }
-    @Test fun doubleTapOpensPersistentPopupWithoutLeavingCtrlLatchedAndCanSendAShortcut() {
-        fixture(gesture=ControlShortcutGesture.DOUBLE_TAP)
-        ui.onNodeWithContentDescription("Control").performTouchInput {doubleClick()}
+    @Test fun holdingLockedControlStillOpensShortcutsAndPreservesTheLock() {
+        fixture()
+        val control=ui.onNodeWithContentDescription("Control")
+        control.performTouchInput {doubleClick()}.assertIsSelected()
+        ui.onNodeWithContentDescription("Control shortcuts").assertDoesNotExist()
+        control.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnLongClick)
         ui.onNodeWithContentDescription("Control shortcuts").assertIsDisplayed()
-        ui.onNodeWithContentDescription("Control").assertIsNotSelected()
-        capture("above")
         ui.onNodeWithContentDescription("Control J").performClick()
         ui.onNodeWithContentDescription("Control shortcuts").assertDoesNotExist()
+        control.assertIsSelected()
         ui.runOnIdle {assertEquals(listOf("j"),sent)}
+        control.performTouchInput {click()}.assertIsNotSelected()
     }
-    @Test fun doubleTapModeStillTogglesCtrlImmediatelyOnASingleTap() {
-        fixture(gesture=ControlShortcutGesture.DOUBLE_TAP)
-        ui.onNodeWithContentDescription("Control").performTouchInput {click()}
-        ui.onNodeWithContentDescription("Control").assertIsSelected()
-        ui.onNodeWithContentDescription("Control shortcuts").assertDoesNotExist()
-        ui.runOnIdle {assertEquals(1,toggles)}
-    }
-    @Test fun doubleTapModeDoesNotOpenThePopupOnHold() {
-        fixture(gesture=ControlShortcutGesture.DOUBLE_TAP)
-        ui.onNodeWithContentDescription("Control").performTouchInput {longClick()}
-        ui.onNodeWithContentDescription("Control shortcuts").assertDoesNotExist()
-        ui.runOnIdle {assertTrue(sent.isEmpty())}
-    }
-    @Test fun doubleTapPreservesAnAlreadyActiveCtrlModifier() {
-        fixture(gesture=ControlShortcutGesture.DOUBLE_TAP,initiallyActive=true)
-        ui.onNodeWithContentDescription("Control").performTouchInput {doubleClick()}
-        ui.onNodeWithContentDescription("Control shortcuts").assertIsDisplayed()
-        ui.onNodeWithContentDescription("Control").assertIsSelected()
-        ui.runOnIdle {assertTrue(sent.isEmpty())}
-    }
+
     private fun nativeTapControl() {
         val start=bounds("Control");val down=SystemClock.uptimeMillis()
         touch(MotionEvent.ACTION_DOWN,start.exactCenterX(),start.exactCenterY(),down)
@@ -227,24 +258,21 @@ class ControlShortcutsTest {
         touch(MotionEvent.ACTION_UP,start.exactCenterX(),start.exactCenterY(),down)
         ui.waitForIdle()
     }
-    private fun assertTriggerClosesAndClears(initiallyActive: Boolean) {
-        fixture(gesture=ControlShortcutGesture.DOUBLE_TAP,initiallyActive=initiallyActive)
-        ui.onNodeWithContentDescription("Control").performTouchInput {doubleClick()}
+    @Test fun nativeTriggerTapClosesPopupWithoutSelectingCtrl() {
+        fixture()
+        val control=ui.onNodeWithContentDescription("Control")
+        control.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnLongClick)
         ui.onNodeWithContentDescription("Control shortcuts").assertIsDisplayed()
         nativeTapControl()
         ui.onNodeWithContentDescription("Control shortcuts").assertDoesNotExist()
-        ui.onNodeWithContentDescription("Control").assertIsNotSelected()
-        ui.runOnIdle {assertEquals(if(initiallyActive) 3 else 2,toggles);assertTrue(sent.isEmpty())}
+        control.assertIsNotSelected()
         nativeTapControl()
-        ui.onNodeWithContentDescription("Control").assertIsSelected()
-        ui.onNodeWithContentDescription("Control shortcuts").assertDoesNotExist()
+        control.assertIsSelected()
     }
-    @Test fun nativeTriggerTapClosesPopupWithoutSelectingCtrl() {assertTriggerClosesAndClears(false)}
-    @Test fun nativeTriggerTapClosesPopupAndClearsPreviouslySelectedCtrl() {assertTriggerClosesAndClears(true)}
 
     @Test fun nativeOutsideDismissalDoesNotConsumeTheNextCtrlTap() {
-        fixture(gesture=ControlShortcutGesture.DOUBLE_TAP)
-        ui.onNodeWithContentDescription("Control").performTouchInput {doubleClick()}
+        fixture()
+        ui.onNodeWithContentDescription("Control").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnLongClick)
         ui.onNodeWithContentDescription("Control shortcuts").assertIsDisplayed()
         val start=bounds("Control");val down=SystemClock.uptimeMillis()
         touch(MotionEvent.ACTION_DOWN,1f,start.exactCenterY(),down)
@@ -255,7 +283,7 @@ class ControlShortcutsTest {
         ui.onNodeWithContentDescription("Control").assertIsNotSelected()
         nativeTapControl()
         ui.onNodeWithContentDescription("Control").assertIsSelected()
-        ui.runOnIdle {assertEquals(3,toggles);assertTrue(sent.isEmpty())}
+        ui.runOnIdle {assertEquals(1,toggles);assertTrue(sent.isEmpty())}
     }
 
 }

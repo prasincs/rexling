@@ -35,11 +35,11 @@ class ActivityAttentionTest {
         try {
             ui.runOnUiThread {model=RexModel(app,name);store.put("attention",model);model.connectServer(profile.id)}
             ui.setContent {MaterialTheme(colorScheme=darkColorScheme(primary=Color(0xff315cf4))) {
-                TerminalActions(true,true,{},{},attentionCount=model.attentionCount)
+                ExpressiveIcon(ChromeIcon.EYE,"Activity",{},showDot=model.attentionCount>0)
             }}
             ui.waitUntil(20000) {model.activeClient.state.value.connected && model.attentionCount>0}
             val eye=ui.onNodeWithContentDescription("Activity")
-            eye.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"${model.attentionCount} new activity items"))
+            eye.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"Unread activity"))
             fun bluePixels():Int {
                 val bitmap=eye.captureToImage().asAndroidBitmap();var count=0
                 for(y in 0 until bitmap.height) for(x in 0 until bitmap.width) {
@@ -55,7 +55,7 @@ class ActivityAttentionTest {
             ui.waitUntil(20000) {model.activitySources.any {it.items.any {record->record.session==session && record.state==ActivityState.BLOCKED}}}
             ui.runOnIdle {model.markAllActivitySeen()}
             ui.waitUntil(20000) {model.attentionCount==0}
-            eye.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"All activity seen"))
+            eye.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
             assertEquals(0,bluePixels())
         } finally {ui.runOnUiThread {store.clear()};app.deleteSharedPreferences(name)}
     }

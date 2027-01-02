@@ -38,19 +38,20 @@ class ServerDrawerRowTest {
         ui.onNodeWithText("Shipyard").assertIsDisplayed()
     }
 
-    @Test fun disconnectInEditorRequiresConfirmationAndRemainsOpen() {
+    @Test fun disconnectInEditorRequiresConfirmationAndRemainsOpen()=checkDisconnect(false)
+    @Test fun expressiveDisconnectRequiresConfirmationAndRemainsOpen()=checkDisconnect(true)
+
+    private fun checkDisconnect(expressive: Boolean) {
         val host=ServerProfile.create("Shipyard","https://shipyard.example")
         var status by mutableStateOf(ServerStatus("connected"))
         var disconnects=0
         var closes=0
-        ui.setContent {
-            RexTheme(false,ThemeCatalog.defaults[1]) {
-                ServerEditor(host,onClose={closes++},status=status,onDisconnect={
-                    disconnects++
-                    status=ServerStatus()
-                },onRemove={}) {_,_,_->null}
-            }
-        }
+        ui.setContent { RexTheme(false,ThemeCatalog.defaults[1]) {
+            ServerEditor(host,onClose={closes++},status=status,onDisconnect={
+                disconnects++
+                status=ServerStatus()
+            },onRemove={}) {_,_,_->null}
+        }}
         val disconnect=ui.onNodeWithText("Disconnect",substring=false)
         disconnect.performScrollTo().performClick()
         ui.onNodeWithText("Disconnect host?").assertIsDisplayed()

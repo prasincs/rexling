@@ -413,8 +413,12 @@ static int rp_mouse(RpTerminal *t,GhosttyMouseButton button,int release,GhosttyM
   }
   ghostty_mouse_event_free(event);ghostty_mouse_encoder_free(encoder);return r;
 }
-int rp_wheel(RpTerminal *t,int down,int shift,int col,int row,uint32_t cw,uint32_t ch,char *out,size_t capacity,size_t *len) {
-  return rp_mouse(t,down?GHOSTTY_MOUSE_BUTTON_FIVE:GHOSTTY_MOUSE_BUTTON_FOUR,0,shift?GHOSTTY_MODS_SHIFT:0,col,row,cw,ch,out,capacity,len);
+int rp_wheel(RpTerminal *t,int down,int mode,int col,int row,uint32_t cw,uint32_t ch,char *out,size_t capacity,size_t *len) {
+  // mode matches Rust WheelMode (vertical, Shift+vertical, horizontal).
+  GhosttyMouseButton button = mode == 2
+      ? (down ? GHOSTTY_MOUSE_BUTTON_SEVEN : GHOSTTY_MOUSE_BUTTON_SIX)
+      : (down ? GHOSTTY_MOUSE_BUTTON_FIVE : GHOSTTY_MOUSE_BUTTON_FOUR);
+  return rp_mouse(t,button,0,mode == 1 ? GHOSTTY_MODS_SHIFT : 0,col,row,cw,ch,out,capacity,len);
 }
 int rp_click(RpTerminal *t,int col,int row,uint32_t cw,uint32_t ch,char *out,size_t capacity,size_t *len) {
   return rp_mouse(t,GHOSTTY_MOUSE_BUTTON_LEFT,1,0,col,row,cw,ch,out,capacity,len);

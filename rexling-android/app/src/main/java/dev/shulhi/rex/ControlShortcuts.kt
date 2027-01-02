@@ -37,12 +37,11 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 internal val controlShortcuts=ControlShortcutConfig.defaults.map {it.keys}
-internal enum class ControlShortcutGesture { HOLD, DOUBLE_TAP }
 private const val CONTROL_SHORTCUT_COLUMNS=3
 private const val CONTROL_SHORTCUT_PAGE_SIZE=12
 
-@Composable internal fun ControlDockKey(enabled: Boolean,active: Boolean,readable: Boolean,modifier: Modifier,
-    onToggle: ()->Unit,onShortcut: (String)->Unit,gesture: ControlShortcutGesture=ControlShortcutGesture.HOLD,
+@Composable internal fun ControlDockKey(enabled: Boolean,control: ControlKeyState,readable: Boolean,modifier: Modifier,
+    onChange: (ControlKeyState)->Unit,onShortcut: (String)->Unit,
     shortcuts: List<ControlShortcut> = ControlShortcutConfig.defaults,inputKey: String="") {
     val pages=((shortcuts.size+CONTROL_SHORTCUT_PAGE_SIZE-1)/CONTROL_SHORTCUT_PAGE_SIZE).coerceAtLeast(1)
     val pager=rememberPagerState(pageCount={pages})
@@ -55,17 +54,20 @@ private const val CONTROL_SHORTCUT_PAGE_SIZE=12
     var screenAnchor by remember {mutableStateOf(Rect.Zero)}
     var popup by remember {mutableStateOf(IntRect.Zero)}
     val scope=rememberCoroutineScope()
-    val toggle by rememberUpdatedState(onToggle)
+    val changeControl by rememberUpdatedState(onChange)
     val send by rememberUpdatedState(onShortcut)
-    val latched by rememberUpdatedState(active)
+    val currentControl by rememberUpdatedState(control)
     val density=LocalDensity.current
     val padding=with(density) {8.dp.toPx()}
     val gap=with(density) {4.dp.toPx()}
     val configuration=LocalViewConfiguration.current
     val haptics=LocalHapticFeedback.current
     fun dismiss() {visible=false;highlighted=-1}
-    fun closeFromTrigger() {dismiss();if(latched) toggle()}
-    LaunchedEffect(enabled,gesture,shortcuts,inputKey) {dismiss();pressed=false;pager.scrollToPage(0)}
+    fun tap() {
+        dismiss()
+        changeControl(currentControl.tap())
+    }
+    LaunchedEffect(enabled,shortcuts,inputKey) {dismiss();pressed=false;pager.scrollToPage(0)}
     fun choose(index: Int) {if(enabled) shortcuts.getOrNull(index)?.let {send(it.keys)};dismiss()}
     fun hit(x: Float,y: Float): Int {
         val px=x-popup.left-padding;val py=y-popup.top-padding
@@ -78,28 +80,42 @@ private const val CONTROL_SHORTCUT_PAGE_SIZE=12
     }
     BackHandler(visible) {dismiss()}
     val provider=rememberSpeechBubblePositioner(tailSize=0.dp) {popup=it}
-    val selected=active || pressed || visible
+    val selected=control.active || pressed || visible
     Box(modifier.fillMaxHeight().onGloballyPositioned {
         anchor=it.boundsInWindow()
         screenAnchor=Rect(it.localToScreen(Offset.Zero),androidx.compose.ui.geometry.Size(it.size.width.toFloat(),it.size.height.toFloat()))
     }
-        .clip(RoundedCornerShape(11.dp)).background(if(selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+        .toolbarKeySurface(selected)
         .semantics {
-            contentDescription="Control";this.selected=active;role=Role.Button
-            if(enabled) {onClick {if(visible) closeFromTrigger() else toggle();true};onLongClick(label="Control shortcuts") {visible=true;true}} else disabled()
-        }.pointerInput(enabled,gesture,shortcuts,inputKey) {
+            contentDescription="Control"
+            this.selected=control.active
+            stateDescription=when(control) {
+                ControlKeyState.OFF -> "Off"
+                ControlKeyState.NEXT -> "Next key"
+                ControlKeyState.LOCKED -> "Locked"
+            }
+            role=Role.Button
+            if(enabled) {
+                onClick {tap();true}
+                onLongClick(label="Control shortcuts") {visible=true;true}
+                if(control!=ControlKeyState.LOCKED) customActions=listOf(CustomAccessibilityAction("Lock Ctrl") {
+                    dismiss()
+                    changeControl(ControlKeyState.LOCKED)
+                    true
+                })
+            } else disabled()
+        }.pointerInput(enabled,shortcuts,inputKey) {
             if(!enabled) return@pointerInput
             var lastTap: Long?=null
             awaitEachGesture {
                 val down=awaitFirstDown();down.consume();pressed=true
-                // Trigger taps bypass outside dismissal, so the release can close and clear Ctrl.
                 val closingPopup=visible
-                val doubleTap=gesture==ControlShortcutGesture.DOUBLE_TAP && lastTap?.let {
+                val doubleTap=lastTap?.let {
                     down.uptimeMillis-it in configuration.doubleTapMinTimeMillis..configuration.doubleTapTimeoutMillis
                 }==true
                 lastTap=null
                 var opened=false;var released=false;var moved=false
-                val timer=if(!closingPopup && gesture==ControlShortcutGesture.HOLD) scope.launch {delay(configuration.longPressTimeoutMillis);opened=true;visible=true;haptics.performHapticFeedback(HapticFeedbackType.LongPress)} else null
+                val timer=if(!closingPopup) scope.launch {delay(configuration.longPressTimeoutMillis);opened=true;visible=true;haptics.performHapticFeedback(HapticFeedbackType.LongPress)} else null
                 try {
                     while(true) {
                         val change=awaitPointerEvent().changes.firstOrNull {it.id==down.id} ?: break
@@ -109,15 +125,16 @@ private const val CONTROL_SHORTCUT_PAGE_SIZE=12
                         if(opened && visible) highlighted=hit(change.position.x+anchor.left,change.position.y+anchor.top)
                         if(!change.pressed) {
                             released=true;timer?.cancel()
-                            if(closingPopup) {closeFromTrigger();lastTap=null}
+                            if(closingPopup) {if(currentControl.active) tap() else dismiss()}
                             else if(opened) {if(visible && highlighted>=0) choose(highlighted)}
                             else if(!moved && change.position.x in 0f..size.width.toFloat() && change.position.y in 0f..size.height.toFloat()) {
-                                // Each tap toggles immediately; the second restores the first toggle.
-                                toggle()
-                                if(doubleTap && change.uptimeMillis-down.uptimeMillis<configuration.longPressTimeoutMillis) {
-                                    visible=true;haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                // A key may have consumed the first tap before this one arrived.
+                                if(doubleTap && currentControl==ControlKeyState.NEXT) {
+                                    changeControl(ControlKeyState.LOCKED)
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 } else {
-                                    if(gesture==ControlShortcutGesture.DOUBLE_TAP && change.uptimeMillis-down.uptimeMillis<configuration.longPressTimeoutMillis) lastTap=change.uptimeMillis
+                                    if(!currentControl.active) lastTap=change.uptimeMillis
+                                    tap()
                                 }
                             }
                             break
@@ -126,7 +143,8 @@ private const val CONTROL_SHORTCUT_PAGE_SIZE=12
                 } finally {timer?.cancel();pressed=false;if(!released || opened) dismiss()}
             }
         },contentAlignment=Alignment.Center) {
-        ChromeSymbol(ChromeIcon.CONTROL,Modifier.size(20.dp),
+        val symbol=if(control==ControlKeyState.LOCKED) ChromeIcon.CONTROL_LOCKED else ChromeIcon.CONTROL
+        ChromeSymbol(symbol,Modifier.size(20.dp),
             (if(selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface).copy(alpha=if(readable) 1f else .38f))
         if(visible) Popup(popupPositionProvider=provider,onDismissRequest={dismiss()},
             properties=PopupProperties(focusable=false,dismissOnClickOutside=true)) {
@@ -165,7 +183,7 @@ private const val CONTROL_SHORTCUT_PAGE_SIZE=12
                 }
                 if(pages>1) Row(Modifier.fillMaxWidth().height(28.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
                     TextButton(onClick={highlighted=-1;scope.launch {pager.animateScrollToPage(pager.currentPage-1)}},enabled=pager.currentPage>0,contentPadding=PaddingValues(0.dp),modifier=Modifier.height(28.dp).semantics {contentDescription="Previous Ctrl shortcuts page"}) {Text("↑",fontSize=13.sp)}
-                    Text("${pager.currentPage+1}/$pages",fontFamily=MonoUi,style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${pager.currentPage+1}/$pages",fontFamily=MonoUi,style=SettingsType.row,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(onClick={highlighted=-1;scope.launch {pager.animateScrollToPage(pager.currentPage+1)}},enabled=pager.currentPage<pages-1,contentPadding=PaddingValues(0.dp),modifier=Modifier.height(28.dp).semantics {contentDescription="Next Ctrl shortcuts page"}) {Text("↓",fontSize=13.sp)}
                 }
             }

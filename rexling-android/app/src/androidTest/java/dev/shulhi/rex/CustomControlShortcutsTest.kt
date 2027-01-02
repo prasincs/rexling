@@ -19,7 +19,7 @@ class CustomControlShortcutsTest {
         val target=mutableStateOf("pane-a");val sent=mutableListOf<String>()
         val items=ControlShortcutConfig.parse("Workspace = Space + L\nL")
         ui.setContent {MaterialTheme {Box(Modifier.size(340.dp,360.dp)) {
-            ControlDockKey(true,false,true,Modifier.align(Alignment.BottomCenter).size(36.dp),{}, {sent+=ControlShortcutConfig.decode(it)},shortcuts=items,inputKey=target.value)
+            ControlDockKey(true,ControlKeyState.OFF,true,Modifier.align(Alignment.BottomCenter).size(36.dp),{}, {sent+=ControlShortcutConfig.decode(it)},shortcuts=items,inputKey=target.value)
         }}}
         open();ui.onNodeWithContentDescription("Control shortcut Workspace").performClick()
         ui.runOnIdle {assertEquals(listOf("\u0000l"),sent)}
@@ -31,7 +31,7 @@ class CustomControlShortcutsTest {
         val sent=mutableListOf<String>()
         val items=ControlShortcutConfig.parse((0..13).joinToString("\n") {"Key $it = ${('a'.code+it).toChar()}"})
         ui.setContent {MaterialTheme {Box(Modifier.size(340.dp,400.dp)) {
-            ControlDockKey(true,false,true,Modifier.align(Alignment.BottomCenter).size(36.dp),{}, {sent+=it},shortcuts=items)
+            ControlDockKey(true,ControlKeyState.OFF,true,Modifier.align(Alignment.BottomCenter).size(36.dp),{}, {sent+=it},shortcuts=items)
         }}}
         open();ui.onNodeWithContentDescription("Next Ctrl shortcuts page").performClick()
         ui.onNodeWithText("2/2").assertIsDisplayed()
