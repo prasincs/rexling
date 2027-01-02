@@ -42,10 +42,10 @@ class ForwardNoticeUiTest {
                     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                         Box(Modifier.matchParentSize()
                             .then(if(backdrop!=null) Modifier.layerBackdrop(backdrop) else Modifier).background(background))
-                        ProgramPanePositionIndicator(0,blocks,emptyMap(),haze,
+                        Box(
                             Modifier.align(if(indicatorAtEnd.value) Alignment.BottomEnd else Alignment.BottomStart)
                                 .offset(y=-indicatorInset.value)
-                                .testTag("Pane indicator"),offset={0f})
+                                .size(58.dp,24.dp).workspaceNoticeObstacle(PaneIndicatorNoticeAnchor).testTag("Pane indicator"))
                         WorkspaceTransferNotices(null)
                     }
                 }

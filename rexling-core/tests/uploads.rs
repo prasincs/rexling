@@ -160,6 +160,7 @@ async fn run(mode: &'static str) -> (Phase, String, Vec<(Phase, u64, u64)>) {
     });
     let result = upload::upload(
         Request {
+            directory: None,
             endpoint,
             session: "session:original",
             block: "block:original",
@@ -233,4 +234,36 @@ async fn slow_receiver_reports_multiple_confirmed_progress_updates_before_finish
             .iter()
             .any(|e| e.0 == Phase::Sending && e.1 == 512 * 1024)
     );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable Rex file browser and a temporary destination directory"]
+async fn uploads_into_browser_directory() {
+    let setting = |key| std::env::var(key).unwrap();
+    let endpoint = Endpoint::new(&setting("REX_UPLOAD_SERVER"), Duration::from_secs(10)).unwrap();
+    let directory = setting("REX_UPLOAD_DIRECTORY");
+    let source = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(source.path(), b"folder transfer fixture").unwrap();
+    let (_cancel, receive) = oneshot::channel();
+    let (phase, error) = upload::upload(Request {
+        endpoint, session: &setting("REX_UPLOAD_SESSION"), block: &setting("REX_UPLOAD_BROWSER"),
+        path: source.path(), name: "browser upload.txt", reference: &setting("REX_UPLOAD_REFERENCE"),
+        directory: Some(&directory),
+    }, receive, |_, _, _| {}).await;
+    assert_eq!(phase, Phase::Done, "{error}");
+    assert_eq!(std::fs::read(std::path::Path::new(&directory).join("browser upload.txt")).unwrap(),
+        b"folder transfer fixture");
+    let endpoint = Endpoint::new(&setting("REX_UPLOAD_SERVER"), Duration::from_secs(10)).unwrap();
+    let mut verified = false;
+    for _ in 0..10 {
+        let folder = rexling_core::download::browser_folder(endpoint.clone(), &setting("REX_UPLOAD_SESSION"),
+            &setting("REX_UPLOAD_BROWSER"), &directory, "").await.unwrap();
+        let row = &folder["entries"][0];
+        if row["name"] == "browser upload.txt" && row["size"] == 23 && row["modified_at"].is_string() {
+            verified = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(verified, "expected size and modification time for the selected file");
 }

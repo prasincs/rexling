@@ -1,6 +1,7 @@
 package dev.shulhi.rex
 
 import androidx.compose.runtime.*
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -14,6 +15,26 @@ class AllPanesDrawerTest {
     @get:Rule val ui=createComposeRule()
     private val mac=ServerProfile.create("Shulhi MBP","https://fixture.example","mac")
     private val linux=ServerProfile.create("Ubuntu","https://linux.example","linux")
+    @Test fun lastPaneScrollsAboveExpressiveFade() {
+        val session=SessionItem("s","Workspace")
+        val panes=(1..32).map {i->
+            PaneCatalogTarget(mac,session,PaneCatalogEntry("s","p$i","Terminal",ProgramIdentity.Terminal,
+                "Task $i","~/work"),null)
+        }
+        var opened: PaneCatalogTarget?=null
+        ui.setContent {
+            RexTheme(false,ThemeCatalog.defaults[1]) {
+                AllPanesDrawer(listOf(PaneCatalogSource(mac,panes,false,false)),mac.id,"s","p1",{},{}) {opened=it;true}
+            }
+        }
+        val list=ui.onNode(hasScrollToIndexAction())
+        list.performScrollToIndex(panes.size+1)
+        val last=ui.onNodeWithText("Task 32")
+        assertTrue(list.getUnclippedBoundsInRoot().bottom-last.getUnclippedBoundsInRoot().bottom>=32.dp)
+        last.performClick()
+        ui.runOnIdle {assertEquals(panes.last(),opened)}
+    }
+
     @Test fun allPanesSearchesRemoteDirectoriesAndKeepsTheExactServerTarget() {
         val codex=ProgramIdentity.resolve(listOf("codex"))
         val local=PaneCatalogTarget(mac,SessionItem("s","Rexling development"),

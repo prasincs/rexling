@@ -1,21 +1,17 @@
 {
-  "source": "Latest user-supplied rounded blue paper dinosaur on a baked-in checkerboard, 2026-11-05",
-  "preparation": "Checkerboard extracted with built-in image_gen, followed by alpha cleanup. Real transparency retained. Android supplies the existing white adaptive background; foreground keeps square aspect ratio and is shifted downward to fill the mask bottom.",
-  "source_sha256": "e4ba37c7b8236405acb53a7de3b51021f7d30bed9ea9215699cbfefcd6a83f01",
-  "foreground_sha256": "b2fd3875ffb7d1c687f98a383ff8cf33619b9461fa8e01de77e95701fe2767c4",
+  "source": "source.png",
+  "preparation": "Final user-supplied transparent PNG, copied unchanged to the Android foreground. The README uses a 128 px export.",
+  "source_sha256": "5f5df33f4750c9faec0f53fbf6d80fbe4c8f6678ad08c3f5296b9d31f8347c32",
+  "foreground_sha256": "5f5df33f4750c9faec0f53fbf6d80fbe4c8f6678ad08c3f5296b9d31f8347c32",
   "foreground": "app/src/main/res/drawable-nodpi/rexlink_dinosaur.png",
   "notification": "app/src/main/res/drawable/ic_notification.xml",
-  "tool": "built-in image_gen",
-  "prompt": "artwork/rexlink/preparation-prompt.txt",
   "launcher_layout": {
     "background": "white",
     "insets_percent": {
-      "left": 16.5,
-      "top": 21.5,
-      "right": 16.5,
-      "bottom": 11.5
-    },
-    "framing": "Restored original transparent artwork. Insets account for the original canvas margins to retain similar visible dinosaur scale to build 77; bottom anchored."
-  },
-  "cleanup_prompt": "artwork/rexlink/cleanup-prompt.txt"
+      "left": 19,
+      "right": 17,
+      "top": 16,
+      "bottom": 20
+    }
+  }
 }

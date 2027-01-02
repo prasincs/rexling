@@ -86,6 +86,14 @@ class SettingsScreensTest {
     }
 
     @Test fun settingsRemainReadableInBothThemes() {
+        checkSettingsThemes(false)
+    }
+
+    @Test fun expressiveSettingsRemainReadableInBothThemes() {
+        checkSettingsThemes(true)
+    }
+
+    private fun checkSettingsThemes(expressive: Boolean) {
         var dark by mutableStateOf(false)
         ui.setContent {
             RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
@@ -104,45 +112,18 @@ class SettingsScreensTest {
             assertTrue("Preference header must contrast with its background: dark=$isDark luminance=$luminance",if(isDark) luminance>.5f else luminance<.3f)
             ui.onNodeWithText("Connections").performScrollTo().assertIsDisplayed()
             ui.onNodeWithText("Portside").assertDoesNotExist()
-            capture("preferences",isDark)
+            capture(if(expressive) "expressive" else "preferences",isDark)
 
         }
     }
-    @Test fun editingOneTabProfileDoesNotChangeTheCurrentProfile() {
-        val layouts=mutableStateMapOf(TabWidthClass.MEDIUM to TabBarLayout(TabBarPosition.LEFT),TabWidthClass.WIDE to TabBarLayout())
-        ui.setContent {RexTheme(false,ThemeCatalog.defaults[1]) {
-            PreferencesPage(SettingsCategory.WORKSPACE,{},tabLayouts=layouts,tabWidth=TabWidthClass.MEDIUM to 555,
-                onTabLayout={width,layout->layouts[width]=layout})
-        }}
-        val inTabProfiles=hasAnyAncestor(hasTestTag("Tab width profiles"))
-        val medium=ui.onNode(hasText("Medium") and inTabProfiles)
-        val wide=ui.onNode(hasText("Wide") and inTabProfiles)
-        val expanded=SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"Expanded")
-        val collapsed=SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"Collapsed")
-        medium.performScrollTo().assert(expanded)
-        ui.onNode(hasText("Medium") and hasText("Now")).assertExists()
-        ui.onNodeWithText("Left").performScrollTo().assertIsSelected()
-        ui.onNodeWithText("440–759 dp · This window is 555 dp").performScrollTo().assertIsDisplayed()
-        medium.performScrollTo().performClick().assert(collapsed)
-        ui.onNode(hasText("Medium") and hasText("Left tabs · icons")).assertExists()
-        ui.onNodeWithText("Position").assertDoesNotExist()
-        wide.performScrollTo().performClick().assert(expanded)
-        ui.onNode(hasText("Medium") and hasText("Now")).assertExists()
-        ui.onNodeWithText("Bottom").performScrollTo().assertIsSelected()
-        ui.onNodeWithText("Sidebar style").assertDoesNotExist()
-        ui.onNodeWithText("Right").performClick()
-        ui.onNodeWithText("Icons and titles").performScrollTo().performClick().assertIsSelected()
-        medium.performScrollTo().performClick().assert(expanded)
-        ui.onNodeWithText("Left").performScrollTo().assertIsSelected()
-        ui.onNode(hasText("Wide") and hasText("Right tabs · icons and titles")).assertExists()
-        val profiles=ui.onNodeWithTag("Tab width profiles").performScrollTo().captureToImage().asAndroidBitmap()
-        File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,"tab-width-profiles.png").outputStream().use {
-            profiles.compress(Bitmap.CompressFormat.PNG,100,it)
-        }
-        ui.runOnIdle {
-            assertEquals(TabBarLayout(TabBarPosition.LEFT),layouts[TabWidthClass.MEDIUM])
-            assertEquals(TabBarLayout(TabBarPosition.RIGHT,TabRailStyle.TITLES),layouts[TabWidthClass.WIDE])
-        }
+    @Test fun workspaceShowsMaterialLayoutControls() {
+        var expressive by mutableStateOf(true)
+        ui.setContent {PreferencesPage(SettingsCategory.WORKSPACE,{})}
+        val classicControls=listOf("Tabs by window width","Pane indicator","Compact top bar")
+        classicControls.forEach {ui.onNodeWithText(it).assertDoesNotExist()}
+        ui.onNodeWithText("Panes by orientation").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Immersive mode").performScrollTo().assertIsDisplayed()
+
     }
 
     @Test fun paneProfilesInheritAndSaveChoicesIndependently() {
@@ -185,18 +166,6 @@ class SettingsScreensTest {
         } finally {
             ui.runOnUiThread {store.clear()}
             app.deleteSharedPreferences(name)
-        }
-    }
-
-    @Test fun compactTopBarUsesSegmentedChoices() {
-        var mode by mutableStateOf(CompactHeaderMode.NEVER)
-        ui.setContent {MaterialTheme {
-            PreferencesPage(SettingsCategory.WORKSPACE,{},compactHeaderMode=mode,onCompactHeaderMode={mode=it})
-        }}
-        ui.onNodeWithText("Never").performScrollTo().assertIsSelected()
-        listOf(CompactHeaderMode.ALWAYS,CompactHeaderMode.WITH_KEYBOARD,CompactHeaderMode.NEVER).forEach {next->
-            ui.onNodeWithText(next.label).performScrollTo().performClick().assertIsSelected()
-            ui.runOnIdle {assertEquals(next,mode)}
         }
     }
 

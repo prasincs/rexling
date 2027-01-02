@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProgramIdentityTest {
+    @Test fun neovimDisplayNamePreservesTaskTitlesAndOtherPrograms() {
+        val nvim = ProgramIdentity.resolve(listOf("/opt/homebrew/bin/nvim"))
+        assertEquals("Neovim", nvim.displayNameForTitle(nvim.tabTitle("Window 1", "shell", 1)))
+        assertEquals("Neovim", nvim.displayNameForTitle(nvim.tabTitle("nvim", "shell", 1)))
+        assertEquals("init.lua", nvim.displayNameForTitle(nvim.tabTitle("Window 1", "shell", 1, "init.lua")))
+        assertEquals("nvim config", nvim.displayNameForTitle(nvim.tabTitle("nvim config", "shell", 1)))
+        assertEquals("nvim", ProgramIdentity.Terminal.displayNameForTitle("nvim"))
+    }
     @Test fun cloudflareFollowsExecutableAndEffectiveAppMetadataWithoutGuessingFromTitles() {
         for(candidate in listOf("cloudflared","/opt/homebrew/bin/cloudflared","C:\\tools\\cloudflared.exe","cloudflare")) {
             val program=ProgramIdentity.resolve(listOf(candidate,"fish"))

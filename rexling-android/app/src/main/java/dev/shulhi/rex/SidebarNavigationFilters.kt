@@ -1,5 +1,6 @@
 package dev.shulhi.rex
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -38,102 +39,37 @@ internal enum class SidebarHostFilter { ALL, ONLINE, CURRENT, CUSTOM }
 
 @Stable internal class SidebarNavigationState(
     mode: SidebarHostFilter=SidebarHostFilter.ALL,hosts: List<String> = emptyList(),query: String="",
+    private val preferences: android.content.SharedPreferences?=null,
 ) {
+    private val savedSort=preferences?.getString("sidebar_session_sort",null)
+    private var orderState by mutableStateOf(SidebarSort.entries.firstOrNull {it.name==savedSort} ?: SidebarSort.DEFAULT)
+    private var groupedState by mutableStateOf(preferences?.getBoolean("sidebar_group_hosts",true) ?: true)
+    var sort: SidebarSort
+        get()=orderState
+        set(value) {orderState=value; preferences?.edit()?.putString("sidebar_session_sort",value.name)?.apply()}
+    var groupByHost: Boolean
+        get()=groupedState
+        set(value) {groupedState=value; preferences?.edit()?.putBoolean("sidebar_group_hosts",value)?.apply()}
+    var activityCommand by mutableStateOf<ActivityCommand?>(null)
+    var activityFilters by mutableStateOf(emptySet<ActivityFilter>())
+    var expressiveHosts by mutableStateOf(emptySet<String>())
     var mode by mutableStateOf(mode)
     var hosts by mutableStateOf(hosts)
     var query by mutableStateOf(query)
 }
 
-@Composable internal fun rememberSidebarNavigationState(): SidebarNavigationState = rememberSaveable(saver=listSaver(
-    save={listOf(it.mode.name,it.query)+it.hosts},
-    restore={SidebarNavigationState(SidebarHostFilter.valueOf(it[0]),it.drop(2),it[1])},
-)) {SidebarNavigationState()}
-
-@Composable internal fun SidebarNavigationFilters(
-    query: String,onQuery: (String)->Unit,onSearchFocus: (Boolean)->Unit,
-    hosts: List<ServerProfile>,shownHosts: List<String>,filter: SidebarHostFilter,
-    hazeState: dev.chrisbanes.haze.HazeState,menuOpen: Boolean,onMenuOpen: (Boolean)->Unit,
-    onFilter: (SidebarHostFilter)->Unit,onToggleHost: (String)->Unit,modifier: Modifier=Modifier,offlineHosts: Set<String> = emptySet(),
-) {
-    val scheme=MaterialTheme.colorScheme
-    val menuLabel=SettingsType.row
-    val focus=LocalFocusManager.current
-    val filterButton: @Composable ()->Unit = {
-        val filtered=filter!=SidebarHostFilter.ALL
-        Box(Modifier.size(sidebarActionSize).clip(CircleShape)
-            .clickable(role=Role.Button) {focus.clearFocus();onMenuOpen(true)}
-            .semantics {
-                contentDescription="Filter hosts"
-                stateDescription=when(filter) {
-                    SidebarHostFilter.ALL->"All hosts"
-                    SidebarHostFilter.ONLINE->"Online hosts, ${shownHosts.size} shown"
-                    SidebarHostFilter.CURRENT->"Current host"
-                    SidebarHostFilter.CUSTOM->"${shownHosts.size} hosts selected"
-                }
-            },contentAlignment=Alignment.Center) {
-            val ink=if(filtered) scheme.onPrimary else scheme.onSurfaceVariant
-            Canvas(Modifier.size(22.dp)) {
-                val stroke=1.35.dp.toPx()
-                val radius=(size.minDimension-stroke)/2
-                if(filtered) drawCircle(scheme.primary,radius)
-                else drawCircle(ink,radius,style=Stroke(stroke))
-                fun line(y: Float,length: Float) {
-                    val halfWidth=size.width*length/2
-                    val centerY=size.height*y
-                    drawLine(ink,Offset(center.x-halfWidth,centerY),Offset(center.x+halfWidth,centerY),
-                        strokeWidth=stroke,cap=StrokeCap.Round)
-                }
-                line(.35f,.50f)
-                line(.50f,.33f)
-                line(.65f,.17f)
+@Composable internal fun rememberSidebarNavigationState(): SidebarNavigationState {
+    val prefs=androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("rex",0)
+    return rememberSaveable(saver=listSaver(
+        // Keep the retired program slot empty so previously saved host selections still restore.
+        save={listOf(it.mode.name,it.query)+it.hosts+listOf("",it.expressiveHosts.firstOrNull().orEmpty(),"")+it.expressiveHosts.drop(1)+listOf("")+it.activityFilters.map {status->status.name}},
+        restore={values->
+            val hosts=values.drop(2).takeWhile {it.isNotEmpty()}
+            SidebarNavigationState(SidebarHostFilter.valueOf(values[0]),hosts,values[1],prefs).apply {
+                val tail=values.drop(hosts.size+5)
+                activityFilters=ActivityFilter.entries.filter {it!=ActivityFilter.ALL && it.name in tail.dropWhile(String::isNotEmpty).drop(1)}.toSet()
+                expressiveHosts=(listOfNotNull(values.getOrNull(hosts.size+3))+tail.takeWhile(String::isNotEmpty)).filter {it.isNotEmpty()}.toSet()
             }
-        }
-    }
-    Row(modifier.fillMaxWidth().padding(start=2.dp),
-        verticalAlignment=Alignment.CenterVertically) {
-        filterButton()
-        SwitcherSearchField(query,onQuery,"Search",Modifier.weight(1f).onFocusChanged {onSearchFocus(it.isFocused)},
-            keyboardOptions=KeyboardOptions(imeAction=ImeAction.Done),
-            keyboardActions=KeyboardActions(onDone={focus.clearFocus()}),containerColor=Color.Transparent) {
-            if(query.isNotEmpty()) ChromeButton(ChromeIcon.CLOSE,"Clear sidebar search",modifier=Modifier.size(22.dp)) {onQuery("")}
-        }
-    }
-    if (menuOpen) SettingsDrawer("Filter hosts", "Close host filter", { onMenuOpen(false) }, hazeState) {
-        val dismiss = LocalDrawerDismiss.current ?: { onMenuOpen(false) }
-        Column(Modifier.weight(1f, fill = false).fillMaxWidth()
-            .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp)
-            .testTag("Frosted host filter")) {
-            val padding = PaddingValues(horizontal = 12.dp)
-            val leadingIcon = Modifier.size(18.dp)
-            val presets = listOf(
-                Triple(SidebarHostFilter.ALL, "All hosts", ChromeIcon.ALL_HOSTS),
-                Triple(SidebarHostFilter.ONLINE, "Online hosts", ChromeIcon.ONLINE_HOSTS),
-                Triple(SidebarHostFilter.CURRENT, "Current host", ChromeIcon.CURRENT_HOST),
-            )
-            presets.forEach { (mode, label, icon) ->
-                DropdownMenuItem(
-                    text = { Text(label, style = menuLabel) },
-                    onClick = { onFilter(mode); dismiss() },
-                    contentPadding = padding,
-                    leadingIcon = { ChromeSymbol(icon, leadingIcon, scheme.onSurfaceVariant) },
-                    trailingIcon = {
-                        if (filter == mode) ChromeSymbol(ChromeIcon.CHECK, Modifier.size(18.dp), scheme.primary)
-                    },
-                    modifier = Modifier.semantics { stateDescription = if (filter == mode) "Selected" else "Not selected" },
-                )
-            }
-            if (hosts.isNotEmpty()) HorizontalDivider(Modifier.padding(horizontal = 12.dp))
-            hosts.forEach { host ->
-                val checked = host.id in shownHosts
-                DropdownMenuItem(
-                    text = { Text(host.label, style = menuLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    onClick = { onToggleHost(host.id) },
-                    contentPadding = padding,
-                    leadingIcon = { ServerGlyph(host.icon, leadingIcon, offline=host.id in offlineHosts) },
-                    trailingIcon = { Checkbox(checked, null, modifier = Modifier.size(20.dp)) },
-                    modifier = Modifier.semantics { stateDescription = if (checked) "Selected" else "Not selected" },
-                )
-            }
-        }
-    }
+        },
+    )) {SidebarNavigationState(preferences=prefs)}
 }

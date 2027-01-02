@@ -9,6 +9,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -69,10 +70,19 @@ class PreferenceDrawerNavigationTest {
         }
     }
 
+    private fun openSettings(): String {
+        if(ui.onAllNodesWithContentDescription("Terminal menu").fetchSemanticsNodes().isEmpty()) {
+            ui.onNodeWithContentDescription("Settings").performClick()
+            return "Settings"
+        }
+        ui.onNodeWithContentDescription("Terminal menu").performClick()
+        ui.onNodeWithText("Settings").performScrollTo().performClick()
+        return "Terminal menu"
+    }
+
     @Test fun backReturnsFromEachSettingsPageToItsParent() {
         ActivityScenario.launch(MainActivity::class.java).use {
-            ui.onNodeWithContentDescription("Terminal menu").performClick()
-            ui.onNodeWithText("Settings").performScrollTo().performClick()
+            val entry=openSettings()
             ui.onNodeWithTag("Full settings page").assertIsDisplayed()
             ui.onNodeWithContentDescription("Drawer handle").assertDoesNotExist()
             ui.onNodeWithText("Settings").assertIsDisplayed()
@@ -94,9 +104,9 @@ class PreferenceDrawerNavigationTest {
             ui.onNodeWithText("Connections").performScrollTo().performClick()
             ui.onNodeWithText("Remote hosts").performScrollTo().performClick()
             ui.onNodeWithText("Remote hosts").assertIsDisplayed()
-            ui.onNodeWithContentDescription("Back").performClick()
-            ui.onNodeWithText("Manage port forwards").performScrollTo().performClick()
-            ui.onNodeWithText("Port forwarding").assertIsDisplayed()
+            ui.onNodeWithContentDescription("Back from remote hosts").performClick()
+            ui.onNodeWithText("Port forwards").performScrollTo().performClick()
+            ui.onNodeWithText("Port forwards").assertIsDisplayed()
             ui.onNodeWithContentDescription("Back").performClick()
             ui.onNodeWithContentDescription("Back").performClick()
 
@@ -107,7 +117,7 @@ class PreferenceDrawerNavigationTest {
 
             ui.onNodeWithContentDescription("Back to terminal").performClick()
             ui.onNodeWithContentDescription("Close terminal menu").assertDoesNotExist()
-            ui.onNodeWithContentDescription("Terminal menu").assertIsDisplayed()
+            ui.onNodeWithContentDescription(entry).assertIsDisplayed()
         }
     }
 
@@ -125,8 +135,7 @@ class PreferenceDrawerNavigationTest {
                 scenario.onActivity {wide=it.resources.configuration.screenWidthDp>=760}
                 wide
             }
-            ui.onNodeWithContentDescription("Terminal menu").performClick()
-            ui.onNodeWithText("Settings").performScrollTo().performClick()
+            val entry=openSettings()
 
             val navigation=ui.onNodeWithTag("Settings navigation").assertIsDisplayed()
             val detail=ui.onNodeWithTag("Settings detail").assertIsDisplayed()
@@ -145,7 +154,7 @@ class PreferenceDrawerNavigationTest {
 
             ui.onNodeWithContentDescription("Back to terminal").performClick()
             navigation.assertDoesNotExist()
-            ui.onNodeWithContentDescription("Terminal menu").assertIsDisplayed()
+            ui.onNodeWithContentDescription(entry).assertIsDisplayed()
         }
     }
 

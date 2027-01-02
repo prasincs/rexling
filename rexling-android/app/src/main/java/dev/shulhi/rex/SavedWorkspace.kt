@@ -32,5 +32,5 @@ internal class SavedWorkspace(private val preferences: SharedPreferences,endpoin
             if(current) remove(sessionKey)
         }
     }
-    fun target(state: AppState)=navigation.target(state,session)
+    fun target(state: AppState)=navigation.target(state,session,preferences.minimizeFloatingPanes())
 }

@@ -1,5 +1,6 @@
 package dev.shulhi.rex
 
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 import android.graphics.Bitmap
@@ -14,6 +15,24 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class TerminalBackgroundTest {
+    @Test fun liveGridLeavesRoomForZoomedDock() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val context = instrumentation.targetContext
+            val grid = TerminalFonts(context).configure(android.graphics.Paint(), 10f)
+            val chromeDensity = context.resources.displayMetrics.density * 1.2f
+            val dockPixels = (84 * chromeDensity).roundToInt()
+            val height = ceil(20 * grid.cellHeight).toInt() + dockPixels
+            var reportedRows = 0
+            TerminalView(context).apply {
+                onDimensions = { _, rows -> reportedRows = rows }
+                setTerminalPaddingDp(0, 0, 84, bottomDensity = chromeDensity)
+                layout(0, 0, 640, height)
+            }
+            assertEquals(20, reportedRows)
+        }
+    }
+
     @Test fun changingThemeKeepsExistingTextReadableOnAnExplicitPromptBackground() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.runOnMainSync {
@@ -77,17 +96,17 @@ class TerminalBackgroundTest {
             val context=instrumentation.targetContext
             val grid=TerminalFonts(context).configure(android.graphics.Paint(),10f)
             val density=context.resources.displayMetrics.density
-            val horizontal=kotlin.math.round(6*density).toInt()
-            val top=kotlin.math.round(8*density).toInt()
-            val bottom=kotlin.math.round(10*density).toInt()
+            val horizontal=(6*density).roundToInt()
+            val top=(8*density).roundToInt()
+            val bottom=(10*density).roundToInt()
             val cells=(0..1).flatMap {y->(0..1).map {x->TerminalCell(x,y,"",-1,colors[y*2+x],0,1)}}
             val view=TerminalView(context).apply {
                 onDimensions={columns,rows->reported=columns to rows}
                 setTerminalPaddingDp(6,8,10)
                 screen=TerminalScreen(2,2,null,null,-1,0,cells)
             }
-            val w=(2*grid.cellWidth).toInt()+horizontal*2
-            val h=(2*grid.cellHeight).toInt()+top+bottom
+            val w=ceil(2*grid.cellWidth).toInt()+horizontal*2
+            val h=ceil(2*grid.cellHeight).toInt()+top+bottom
             view.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY))
             view.layout(0,0,w,h)
             result=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);view.draw(Canvas(result))
@@ -193,6 +212,35 @@ class TerminalBackgroundTest {
             val fresh=draw(view(changed))
             org.junit.Assert.assertTrue("Cached and fresh rows must render identically",image.sameAs(fresh))
             image.recycle();fresh.recycle()
+        }
+    }
+
+    @Test fun redrawDoesNotRescanAnAlreadyValidatedReplacementRow() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val cells = List(40) { x -> TerminalCell(x, 0, "A", -1, -1, 0, 1) }
+            val frame = TerminalScreen(40, 1, null, null, -1, -1, cells)
+            var reads = 0
+            val replacement = object : AbstractList<TerminalCell>() {
+                override val size get() = cells.size
+                override fun get(index: Int): TerminalCell {
+                    reads++
+                    return cells[index]
+                }
+            }
+            val view = TerminalView(instrumentation.targetContext)
+            view.layout(0, 0, 800, 160)
+            val image = Bitmap.createBitmap(800, 160, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(image)
+                view.screen = frame
+                view.draw(canvas)
+                view.screen = frame.copy(lines = listOf(replacement))
+                view.draw(canvas)
+                reads = 0
+                repeat(3) { view.draw(canvas) }
+                assertEquals("Repeated draws should reuse the validated row", 0, reads)
+            } finally { image.recycle() }
         }
     }
 

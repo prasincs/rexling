@@ -1,0 +1,4 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp" android:height="288dp" android:viewportWidth="288" android:viewportHeight="288">
+    <path android:pathData="M140,144 Q140,140 144,140 Q149,140 148,144 Q148,148 144,148 Q140,148 140,144" android:fillColor="@color/dino_paint"/>
+</vector>

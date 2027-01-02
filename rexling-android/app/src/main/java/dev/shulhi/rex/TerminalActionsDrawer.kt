@@ -1,11 +1,17 @@
 package dev.shulhi.rex
 
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.text.style.TextOverflow
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Switch
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,78 +52,66 @@ internal data class TerminalDrawerAction(
     val opensDrawer: Boolean = false,
     val destructive: Boolean = false,
     val onlineHostCount: Int? = null,
+    val checked: Boolean? = null,
+    val alternate: SplitOption? = null,
     val run: () -> Unit,
 )
-
-@Composable internal fun TerminalActionsDrawer(
-    title: String,
-    subtitle: String,
-    buttons: List<TerminalDrawerAction>,
-    sessionActions: List<TerminalDrawerAction>,
-    onDismiss: () -> Unit,
-    hazeState: HazeState? = null,
-    showProgramResume: Boolean = false,
-    programResume: ProgramResumeStatus? = null,
-) {
-    SettingsDrawer(title, "Close terminal menu", onDismiss, hazeState, subtitle = subtitle.ifBlank { null }) {
-        Column(
-            Modifier.weight(1f, fill = false).fillMaxWidth()
-                .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            TerminalActionButtons(buttons, onRunAction = onDismiss)
-            if (showProgramResume) SettingsCard { ProgramResumeRow(programResume) }
-            TerminalActionRows(sessionActions, onRunAction = onDismiss)
-        }
-    }
-}
 
 @Composable internal fun TerminalActionButtons(
     actions: List<TerminalDrawerAction>,
     onRunAction: () -> Unit,
+    compact: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(12.dp)
-    val buttonColor = colors.surfaceVariant.copy(alpha = .45f).compositeOver(colors.surface)
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (action in actions) {
+    val buttonColor = colors.surfaceVariant
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        for ((index,action) in actions.withIndex()) {
+            val start=if(index==0) 24.dp else 6.dp
+            val end=if(index==actions.lastIndex) 24.dp else 6.dp
+            val shape=RoundedCornerShape(start,end,end,start)
             val tint = if (action.enabled) colors.onSurface else colors.onSurface.copy(alpha = .38f)
-            Column(
-                Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp)
-                    .clip(shape).background(buttonColor)
-                    .clickable(enabled = action.enabled, role = Role.Button) {
-                        if (!action.opensDrawer) onRunAction()
-                        action.run()
-                    }
-                    .semantics {
+            SplitButtonAnchor(Modifier.weight(1f).fillMaxHeight(),action.alternate,action.enabled,shape,
+                { run -> onRunAction(); run() }) { button, buttonShape, alt, hold ->
+                Column(
+                    button.fillMaxHeight().heightIn(min = 48.dp)
+                        .clip(buttonShape).background(if(action.checked==true) colors.primaryContainer else buttonColor)
+                        .combinedClickable(enabled = action.enabled, role = Role.Button, onLongClick = hold) {
+                            if (alt != null) alt.run() else {
+                                if (!action.opensDrawer) onRunAction()
+                                action.run()
+                            }
+                        }
+                        .semantics {
+                            action.onlineHostCount?.let { count ->
+                                stateDescription = if (count == 1) "1 online host" else "$count online hosts"
+                            }
+                        }
+                        .padding(horizontal = if(compact) 1.dp else 4.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                ) {
+                    Box(Modifier.size(20.dp)) {
+                        ChromeSymbol(alt?.split?.icon ?: action.icon, Modifier.size(20.dp), tint)
                         action.onlineHostCount?.let { count ->
-                            stateDescription = if (count == 1) "1 online host" else "$count online hosts"
+                            val diameter = with(LocalDensity.current) { (if (count > 99) 20.sp else 14.5.sp).toDp() }
+                            Box(
+                                Modifier.align(Alignment.Center).offset(x = 12.dp, y = (-6).dp)
+                                    .wrapContentSize(Alignment.Center, unbounded = true).size(diameter)
+                                    .background(if (count > 0) colors.primary else colors.surfaceVariant, CircleShape)
+                                    .border(1.dp, if (count > 0) colors.surface else colors.outline, CircleShape)
+                                    .clearAndSetSemantics {},
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(if (count > 99) "99+" else count.toString(),
+                                    style = SettingsType.detail.copy(fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold),
+                                    color = if (count > 0) colors.onPrimary else colors.onSurfaceVariant,
+                                    maxLines = 1)
+                            }
                         }
                     }
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-            ) {
-                Box(Modifier.size(20.dp)) {
-                    ChromeSymbol(action.icon, Modifier.size(20.dp), tint)
-                    action.onlineHostCount?.let { count ->
-                        val diameter = with(LocalDensity.current) { (if (count > 99) 20.sp else 14.5.sp).toDp() }
-                        Box(
-                            Modifier.align(Alignment.Center).offset(x = 12.dp, y = (-6).dp)
-                                .wrapContentSize(Alignment.Center, unbounded = true).size(diameter)
-                                .background(if (count > 0) colors.primary else colors.surfaceVariant, CircleShape)
-                                .border(1.dp, if (count > 0) colors.surface else colors.outline, CircleShape)
-                                .clearAndSetSemantics {},
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(if (count > 99) "99+" else count.toString(),
-                                style = SettingsType.detail.copy(fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold),
-                                color = if (count > 0) colors.onPrimary else colors.onSurfaceVariant,
-                                maxLines = 1)
-                        }
-                    }
+                    Text(alt?.split?.label ?: action.label, Modifier.fillMaxWidth(), style = if(compact) SettingsType.detail.copy(fontSize=12.sp) else SettingsType.detail,
+                        color = tint, textAlign = TextAlign.Center)
                 }
-                Text(action.label, style = SettingsType.row, color = tint, textAlign = TextAlign.Center)
             }
         }
     }
@@ -127,21 +121,18 @@ internal data class TerminalDrawerAction(
     actions: List<TerminalDrawerAction>,
     onRunAction: () -> Unit,
 ) {
-    SettingsCard {
-        Column(Modifier.fillMaxWidth()) {
-            actions.forEachIndexed { index, action ->
-                if (index > 0) SettingsDivider()
-                TerminalDrawerRow(action) {
-                    if (!action.opensDrawer) onRunAction()
-                    action.run()
-                }
+    Column(verticalArrangement=Arrangement.spacedBy(2.dp)) {
+        actions.forEachIndexed {index,action->
+            TerminalDrawerRow(action,Modifier.clip(settingsGroupShape(index,actions.lastIndex))
+                .background(MaterialTheme.colorScheme.surfaceVariant)) {
+                if(!action.opensDrawer) onRunAction()
+                action.run()
             }
         }
     }
 }
 
-@Composable private fun ProgramResumeRow(status: ProgramResumeStatus?) {
-    val colors = MaterialTheme.colorScheme
+internal fun resumeDetail(status: ProgramResumeStatus?): String {
     val text = when (status?.state) {
         "ready" -> "Ready to resume"
         "blocked" -> "Can’t resume"
@@ -161,23 +152,10 @@ internal data class TerminalDrawerAction(
         "config_incomplete" -> "Rex couldn’t load its configuration"
         else -> "Rex didn’t trust the resume command"
     } else null
-    val detail = listOfNotNull(status?.program?.takeIf { it.isNotBlank() }, text, reason).joinToString(" · ")
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        val ready = status?.state == "ready"
-        ChromeSymbol(if (ready) ChromeIcon.CHECK else ChromeIcon.REFRESH, Modifier.size(20.dp),
-            if (ready) colors.primary else colors.onSurfaceVariant)
-        Column(Modifier.weight(1f)) {
-            Text("Program resume", style = SettingsType.row)
-            Text(detail, style = SettingsType.detail, color = colors.onSurfaceVariant)
-        }
-    }
+    return listOfNotNull(status?.program?.takeIf { it.isNotBlank() }, text, reason).joinToString(" · ")
 }
 
-@Composable private fun TerminalDrawerRow(action: TerminalDrawerAction, onClick: () -> Unit) {
+@Composable private fun TerminalDrawerRow(action: TerminalDrawerAction, modifier: Modifier=Modifier, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val tint = when {
         !action.enabled -> colors.onSurface.copy(alpha = .38f)
@@ -185,13 +163,17 @@ internal data class TerminalDrawerAction(
         else -> colors.onSurface
     }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = action.enabled, role = Role.Button, onClick = onClick)
+        modifier.fillMaxWidth().heightIn(min = 48.dp).then(
+            if(action.checked==null) Modifier.clickable(enabled=action.enabled,role=Role.Button,onClick=onClick)
+            else Modifier.toggleable(value=action.checked,enabled=action.enabled,role=Role.Switch,onValueChange={onClick()})
+        )
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         ChromeSymbol(action.icon, Modifier.size(20.dp), if (action.destructive || !action.enabled) tint else colors.onSurfaceVariant)
-        Text(action.label, Modifier.weight(1f), style = SettingsType.row, color = tint)
+        Text(action.label, Modifier.weight(1f), style = WorkspaceType.menu, color = tint)
+        if(action.checked!=null) Switch(checked=action.checked,onCheckedChange=null,enabled=action.enabled)
         if (action.opensDrawer) ChromeSymbol(ChromeIcon.CHEVRON, Modifier.size(16.dp).rotate(-90f), colors.onSurfaceVariant)
     }
 }

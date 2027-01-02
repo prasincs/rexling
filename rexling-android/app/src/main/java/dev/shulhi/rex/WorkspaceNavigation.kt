@@ -51,12 +51,12 @@ class WorkspaceNavigation {
         return pane(session, window)
     }
 
-    fun target(state: AppState,savedSession: String): WorkspaceTarget? {
+    fun target(state: AppState,savedSession: String,dockFloating: Boolean=false): WorkspaceTarget? {
         if(!state.connected || state.creating || state.awaitingPaneSelection) return null
         val session=state.sessions.firstOrNull {it.id==savedSession}
             ?: state.sessions.firstOrNull {it.id==state.selectedSession} ?: state.sessions.firstOrNull() ?: return null
         if(session.id!=state.selectedSession) return WorkspaceTarget(session.id)
-        val block=pane(session.id,state.windows.map {window->window.copy(blocks=window.visiblePanes())}) ?: return null
+        val block=pane(session.id,state.windows.map {window->window.copy(blocks=window.carouselPanes(dockFloating,selected=""))}) ?: return null
         return if(block!=state.selectedBlock) WorkspaceTarget(session.id,block) else null
     }
 

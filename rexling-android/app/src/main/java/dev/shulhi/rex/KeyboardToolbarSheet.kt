@@ -78,13 +78,13 @@ import dev.chrisbanes.haze.HazeState
                 },cancel={dragged=null})
             }) {
             Column(Modifier.fillMaxWidth().heightIn(max=640.dp).padding(horizontal=16.dp).padding(top=8.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                Text("Hold and drag buttons between the two areas. Up to seven buttons; the keyboard stays on the right.",style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Your toolbar · ${draft.size}/7",style=SettingsType.section,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Hold and drag buttons between the two areas. Up to seven buttons; the keyboard stays on the right.",style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Your toolbar · ${draft.size}/7",style=PreferenceType.section,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth().height(48.dp).onGloballyPositioned {toolbarBounds=it.boundsInRoot()}
                     .semantics {contentDescription="Your toolbar drop area"},horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically) {
                     if(draft.isEmpty()) Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(11.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.45f)),contentAlignment=Alignment.Center) {
-                        Text("Drag buttons here",style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Drag buttons here",style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     draft.forEachIndexed {index,item->key(item.id) {
                         DisposableEffect(item) {onDispose {slotBounds.remove(item)}}
@@ -106,10 +106,10 @@ import dev.chrisbanes.haze.HazeState
                     ChromeSymbol(ChromeIcon.KEYBOARD,Modifier.padding(horizontal=8.dp).size(20.dp),MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    Text(if(fromToolbar && dragged!=null) "Drop below to remove" else "Available buttons",Modifier.weight(1f),style=SettingsType.section,
+                    Text(if(fromToolbar && dragged!=null) "Drop below to remove" else "Available buttons",Modifier.weight(1f),style=PreferenceType.section,
                         color=if(overPalette && fromToolbar) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                     if(dragged==null && draft.isNotEmpty()) TextButton(onClick={update(draft.filterIndexed {index,_->index!=selected})},contentPadding=PaddingValues(horizontal=8.dp,vertical=0.dp),modifier=Modifier.height(28.dp)) {
-                        Text("Remove selected",style=SettingsType.detail)
+                        Text("Remove selected",style=PreferenceType.detail)
                     }
                 }
                 LazyVerticalGrid(columns=GridCells.Fixed(4),modifier=Modifier.fillMaxWidth().weight(1f,fill=false).heightIn(min=96.dp,max=240.dp)
@@ -127,14 +127,14 @@ import dev.chrisbanes.haze.HazeState
                             }.semantics {contentDescription="Available button: ${item.label}"},
                             horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                             if(item.icon!=null) ChromeSymbol(item.icon,Modifier.size(19.dp),MaterialTheme.colorScheme.primary)
-                            Text(item.label,style=SettingsType.detail,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Text(item.label,style=PreferenceType.detail,maxLines=2,overflow=TextOverflow.Ellipsis)
                         }
                     }
                 }
-                Text("Drag within the toolbar to reorder. When full, drop onto a slot to replace it. You can also tap an available button to add it or replace the selected slot.",style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Drag within the toolbar to reorder. When full, drop onto a slot to replace it. You can also tap an available button to add it or replace the selected slot.",style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-                    TextButton(onClick={update(ToolbarLayout.defaults)}) {Text("Reset defaults",style=SettingsType.detail)}
-                    Button(onClick={onSave(draft);onClose()}) {Text("Save",style=SettingsType.row)}
+                    TextButton(onClick={update(ToolbarLayout.defaults)}) {Text("Reset defaults",style=PreferenceType.detail)}
+                    Button(onClick={onSave(draft);onClose()}) {Text("Save",style=PreferenceType.row)}
                 }
             }
             dragged?.let {item->
@@ -150,5 +150,5 @@ import dev.chrisbanes.haze.HazeState
 
 @Composable private fun ToolbarButtonFace(item: ToolbarKey) {
     if(item.icon!=null) ChromeSymbol(item.icon,Modifier.size(20.dp))
-    else Text(item.label,style=SettingsType.detail,maxLines=2,overflow=TextOverflow.Ellipsis)
+    else Text(item.label,style=PreferenceType.detail,maxLines=2,overflow=TextOverflow.Ellipsis)
 }

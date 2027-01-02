@@ -41,27 +41,30 @@ Rexling is an unofficial native Android client for Superlogical Rex.
 Access your terminal sessions from your phone, tablet or Chromebook, with touch controls
 for everyday shell work, Neovim, Codex and Claude.
 
+Rexling’s redesigned interface follows **Material 3 Expressive**, from the floating
+terminal dock to the grouped controls in the Sessions sidebar.
+
 ### Fold cover display
 
 | Light · Keyboard open | Dark · Keyboard closed |
 | :---: | :---: |
-| <img src="docs/images/rexlink-android.png" alt="Codex in Rexling on the Fold cover display in light theme with the keyboard open" width="340"> | <img src="docs/images/rexlink-android-dark.png" alt="Codex in Rexling on the Fold cover display in dark theme with the keyboard closed" width="340"> |
+| <img src="docs/images/rexlink-android.png" alt="Light cover display with Codex in the terminal and the keyboard open" width="340"> | <img src="docs/images/rexlink-android-dark.png" alt="Dark cover display with the Rexling client tab and pane icons in the floating dock" width="340"> |
 
 ### Unfolded portrait
 
-The expanded sidebar shows sessions and tabs alongside the terminal.
+Pin the Sessions sidebar to keep the host, session and tab list beside the terminal.
 
 | Light theme | Dark theme |
 | :---: | :---: |
-| <img src="docs/images/rexlink-android-unfolded-portrait-light.png" alt="Codex and the expanded sidebar on the unfolded Fold in portrait and light theme" width="340"> | <img src="docs/images/rexlink-android-unfolded-portrait-dark.png" alt="Codex and the expanded sidebar on the unfolded Fold in portrait and dark theme" width="340"> |
+| <img src="docs/images/rexlink-android-unfolded-portrait-light.png" alt="Light portrait layout with the Sessions sidebar pinned beside the terminal" width="340"> | <img src="docs/images/rexlink-android-unfolded-portrait-dark.png" alt="Dark portrait layout with the Sessions sidebar pinned beside the terminal" width="340"> |
 
 ### Unfolded landscape
 
-Three tiled panes with the sidebar collapsed to the icon rail.
+In landscape, the pinned Sessions sidebar sits beside two tiled Codex panes.
 
 | Light theme | Dark theme |
 | :---: | :---: |
-| <img src="docs/images/rexlink-android-unfolded-landscape-light.png" alt="Three terminal panes on the unfolded Fold in landscape and light theme" width="420"> | <img src="docs/images/rexlink-android-unfolded-landscape-dark.png" alt="Three terminal panes on the unfolded Fold in landscape and dark theme" width="420"> |
+| <img src="docs/images/rexlink-android-unfolded-landscape-light.png" alt="Light landscape layout with two side-by-side Codex panes" width="420"> | <img src="docs/images/rexlink-android-unfolded-landscape-dark.png" alt="Dark landscape layout with two side-by-side Codex panes" width="420"> |
 
 ## Installation and build
 
@@ -102,17 +105,17 @@ Studio to work on the app.
   optional built-in Tailscale and custom Headscale control servers. [Connection setup](docs/connections.md)
 - **Servers and sessions** — connect to multiple Rex servers, create and rename
   sessions, and restore your last session, tab and pane.
-- **Tabs and panes** — put tabs at the bottom or in a sidebar. Create tabs with
-  **+** in the sidebar or on medium and wide bottom layouts. Rename and reorder
+- **Tabs and panes** — switch tabs from the dock or Sessions sidebar. Use **+** beside
+  a session to add a tab. Rename and reorder
   terminals, preview layouts, split right or below, and dock or float panes.
 - **Foldables and tablets** — show up to four tiled panes at once on supported
   full-screen layouts. Floating panes can sit over tiled terminals on unfolded
   foldables.
-- **Floating pane dock** — hold and drag the dock to move it. Tap it to open a
-  pane or fan out a group. The dock shows the pane count and unread activity,
-  and panes animate into and out of it.
+- **Floating panes** — use the floating-pane button beside the keyboard control
+  to reopen a floating terminal.
 - **Automatic pane takeover** — opening a pane takes control and resizes its
   terminal to fit your screen, letting terminal applications reflow their text.
+- **Optional focus following** — enable **Settings → Workspace → Follow Rex’s focus** to follow the current tab. It is off by default. When another client or program focuses a pane, Rexling can show it without taking control. It stays put while you type. To let a command addressed to this device open another session or tab, also enable **Allow session and tab switching**.
 - **Kitty graphics** — display terminal images through libghostty, including
   PNG/RGB/RGBA images, transparency and animation. Images restore with the
   terminal snapshot when reconnecting.

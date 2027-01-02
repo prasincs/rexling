@@ -33,6 +33,12 @@ class PaneActivationTest {
         assertFalse(a.shouldTake(ready.copy(controlled=true),NavigationRequest(block="b",id=2),true,size))
         assertTrue(a.shouldTake(ready.copy(selectedBlock="b",navigationId=2),NavigationRequest(id=2),true,size))
     }
+    @Test fun aFollowedPaneIsClaimedOnlyOnceTheUserNavigates() {
+        val a=PaneActivation();val followed=ready.copy(selectedBlock="b",followed=true)
+        assertFalse(a.shouldTake(followed,request,true,size))
+        a.resume();assertFalse(a.shouldTake(followed,request,true,size))
+        a.navigate();assertTrue(a.shouldTake(ready.copy(navigationId=2),NavigationRequest(id=2),true,size))
+    }
     @Test fun returningToAnOwnedPaneDoesNotFightAnExplicitTakeover() {
         val a=PaneActivation()
         assertFalse(a.shouldTake(ready.copy(controlled=true,screen=null),request,true,size))

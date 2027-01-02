@@ -87,9 +87,37 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
     }
     private val preferences=application.getSharedPreferences(preferenceName,0)
     private var serverSwitchSerial=0L
+    internal val promptDrafts=mutableMapOf<PromptPane,PromptDraft>()
+    internal var pendingFolderUpload: FileDownloadTarget?=null
     internal var pendingImageTarget: ImageTarget?=null
     internal val images=ImageUploads(application,viewModelScope)
     internal val downloads=FileDownloads(application,viewModelScope)
+    internal fun insertDraft(draft: PromptDraft, target: String): Boolean {
+        val client=activeClient
+        val destination=imageTarget() ?: return false
+        if(draft.sending || target!=client.imageInputTarget() || draft.pane!=PromptPane(
+                destination.server,destination.session,destination.block)) return false
+        val attachment=draft.attachment
+        val text=draft.value.text
+        if(attachment==null) {
+            if(!client.insertPrompt(target,text)) return false
+            promptDrafts.remove(draft.pane)
+            return true
+        }
+        // Rex inserts the uploaded path itself. Only append the text after it confirms the upload.
+        draft.sending=true
+        val started=images.start(attachment,destination,onInserted={
+            draft.sending=false
+            draft.attachment=null
+            if(text.isBlank() || activeClient===client && client.insertPrompt(target," $text")) {
+                promptDrafts.remove(draft.pane)
+            } else {
+                images.notice="File inserted. Reopen Compose in the original pane to insert the saved text."
+            }
+        },onCancelled={draft.sending=false})
+        if(!started) draft.sending=false
+        return started
+    }
     internal fun imageTarget(): ImageTarget? {
         val client=activeClient;val state=client.state.value
         if(!foreground || !state.connected || !state.controlled || state.creating || client.navigationRequest.pending || state.selectedBlock.isBlank()) return null
@@ -100,8 +128,29 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
         if(target==null) {onCopied();images.notice="Take control of a pane before attaching a file.";return false}
         val profile=servers.firstOrNull {it.id==target.server && it.endpoint==target.endpoint}
         if(profile==null) {onCopied();images.notice="The original Rex server is no longer available.";return false}
-        return images.start(uri,target,onCopied)
+        return images.start(uri,target,onCopied=onCopied)
     }
+    internal var expressiveMonochrome by mutableStateOf(preferences.getBoolean("expressive_monochrome", false))
+        private set
+    internal fun changeExpressiveMonochrome(enabled: Boolean) {
+        preferences.edit { putBoolean("expressive_monochrome", enabled) }
+        expressiveMonochrome = enabled
+    }
+
+    internal var expressiveMonochromeIcons by mutableStateOf(preferences.getBoolean("expressive_monochrome_icons", false))
+        private set
+    internal fun changeExpressiveMonochromeIcons(enabled: Boolean) {
+        preferences.edit { putBoolean("expressive_monochrome_icons", enabled) }
+        expressiveMonochromeIcons = enabled
+    }
+
+    internal var expressiveSidebarPinned by mutableStateOf(preferences.getBoolean("expressive_sidebar_pinned", true))
+        private set
+    internal fun changeExpressiveSidebarPinned(pinned: Boolean) {
+        preferences.edit { putBoolean("expressive_sidebar_pinned", pinned) }
+        expressiveSidebarPinned = pinned
+    }
+
     internal var experimentalCodexAttention by mutableStateOf(CodexAttentionPolicy.enabled(preferences))
         private set
     internal fun changeCodexAttention(enabled: Boolean) {
@@ -110,6 +159,12 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
     }
     internal var backgroundAlerts by mutableStateOf(preferences.getBoolean(BackgroundAlerts.ENABLED,false))
         private set
+    internal var needsYouAlertsOnly by mutableStateOf(preferences.getBoolean(BackgroundAlerts.NEEDS_YOU_ONLY,false))
+        private set
+    internal fun changeNeedsYouAlertsOnly(value: Boolean) {
+        needsYouAlertsOnly=value
+        preferences.edit {putBoolean(BackgroundAlerts.NEEDS_YOU_ONLY,value)}
+    }
     internal var notificationNotice by mutableStateOf("")
     private var pendingAlert: AlertDestination?=null
     private val alertsListener=SharedPreferences.OnSharedPreferenceChangeListener {_,key->if(key==BackgroundAlerts.ENABLED) {
@@ -137,7 +192,7 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
     internal val themes by lazy {ThemeCatalog.load(application)}
     private var darkTheme by mutableStateOf(preferences.getString("dark_theme","charcoal-atelier").orEmpty())
     private var lightTheme by mutableStateOf(preferences.getString("light_theme","rexlink-default-light").orEmpty())
-    internal var keepScreenAwake by mutableStateOf(runCatching {KeepScreenAwake.valueOf(preferences.getString("keep_screen_awake","SYSTEM")!!)}.getOrDefault(KeepScreenAwake.SYSTEM))
+    internal var keepScreenAwake by mutableStateOf(runCatching {KeepScreenAwake.valueOf(preferences.getString("keep_screen_awake","ACTIVE")!!)}.getOrDefault(KeepScreenAwake.ACTIVE))
         private set
     internal fun changeKeepScreenAwake(value: KeepScreenAwake) {keepScreenAwake=value;preferences.edit {putString("keep_screen_awake",value.name)}}
     internal var backgroundConnectionMinutes by mutableIntStateOf(preferences.getInt("background_connection_minutes",5).coerceIn(0,30))
@@ -162,26 +217,11 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
         }
         return preferences.getInt("overlay_glass_level_$theme",legacyLevel).coerceIn(0,100)
     }
-    internal var overlayGlassLevels by mutableStateOf(OverlayGlassLevels().let {defaults->
+    internal val overlayGlassLevels = OverlayGlassLevels().let { defaults ->
         OverlayGlassLevels(
-            light=readOverlayGlassLevel("light",defaults.light),
-            dark=readOverlayGlassLevel("dark",defaults.dark),
+            light = readOverlayGlassLevel("light", defaults.light),
+            dark = readOverlayGlassLevel("dark", defaults.dark),
         )
-    })
-        private set
-    internal fun changeOverlayGlassLevel(theme: OverlayGlassTheme,value: Int) {
-        val level=value.coerceIn(0,100)
-        val updated=when(theme) {
-            OverlayGlassTheme.LIGHT -> overlayGlassLevels.copy(light=level)
-            OverlayGlassTheme.DARK -> overlayGlassLevels.copy(dark=level)
-            OverlayGlassTheme.BOTH -> OverlayGlassLevels(light=level,dark=level)
-        }
-        if(overlayGlassLevels==updated) return
-        overlayGlassLevels=updated
-        preferences.edit {
-            putInt("overlay_glass_level_light",updated.light)
-            putInt("overlay_glass_level_dark",updated.dark)
-        }
     }
     internal var immersiveStatusBar by mutableStateOf(preferences.getBoolean("immersive_status_bar",false))
         private set
@@ -205,7 +245,7 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
 
     internal var fontSizes by mutableStateOf(TabWidthClass.entries.associateWith {profile->
         val key=fontSizeKey(profile)
-        val default=if(profile==TabWidthClass.WIDE) 10.5f else 11f
+        val default=if(profile==TabWidthClass.NARROW) 11.5f else 12f
         val previous=when {
             preferences.contains(key)->preferences.getInt(key,11).toFloat()
             preferences.contains("font_size")->preferences.getInt("font_size",11).toFloat()
@@ -223,7 +263,7 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
         family=TerminalFontFamily.entries.firstOrNull {it.name==preferences.getString("terminal_font_family",null)}
             ?: TerminalFontFamily.JETBRAINS,
         weight=TerminalFontWeight.entries.firstOrNull {it.name==preferences.getString("terminal_font_weight",null)}
-            ?: TerminalFontWeight.REGULAR,
+            ?: TerminalTypography().weight,
         lineHeight=preferences.getInt("terminal_line_height",100)
             .coerceIn(TerminalLineHeights.first,TerminalLineHeights.last),
     ))
@@ -276,15 +316,29 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
     }
     var appearance by mutableStateOf(runCatching {Appearance.valueOf(preferences.getString("appearance","LIGHT")!!)}.getOrDefault(Appearance.LIGHT))
         private set
-    internal var minimizeFloatingPanes by mutableStateOf(preferences.getBoolean("minimize_floating_panes",true))
+    internal var followRexFocus by mutableStateOf(preferences.getBoolean(FOLLOW_REX_FOCUS,false))
+        private set
+    internal var allowSessionSwitching by mutableStateOf(preferences.getBoolean(ALLOW_SESSION_SWITCHING,false))
+        private set
+    internal fun changeAllowSessionSwitching(value: Boolean) {
+        allowSessionSwitching=value
+        preferences.edit {putBoolean(ALLOW_SESSION_SWITCHING,value)}
+        connections.values.forEach {it.setFollowRexFocus(followRexFocus)}
+    }
+    internal fun changeFollowRexFocus(value: Boolean) {
+        followRexFocus=value
+        preferences.edit {putBoolean(FOLLOW_REX_FOCUS,value)}
+        connections.values.forEach {it.setFollowRexFocus(value)}
+    }
+    internal var minimizeFloatingPanes by mutableStateOf(preferences.minimizeFloatingPanes())
         private set
     internal fun changeMinimizeFloatingPanes(value: Boolean) {
         minimizeFloatingPanes=value
-        preferences.edit {putBoolean("minimize_floating_panes",value)}
+        preferences.edit {putBoolean(MINIMIZE_FLOATING_PANES,value)}
     }
     internal var paneIndicatorStyle by mutableStateOf(
         PaneIndicatorStyle.entries.firstOrNull {it.name==preferences.getString("pane_indicator_style",null)}
-            ?: PaneIndicatorStyle.DOTS,
+            ?: PaneIndicatorStyle.PROGRAM_ICONS,
     )
         private set
     internal fun changePaneIndicatorStyle(value: PaneIndicatorStyle) {
@@ -314,21 +368,6 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
     internal var arrowJoystickEnabled by mutableStateOf(preferences.getBoolean("arrow_joystick_enabled",true))
         private set
     internal fun changeArrowJoystick(value: Boolean) {arrowJoystickEnabled=value;preferences.edit {putBoolean("arrow_joystick_enabled",value)}}
-    // Earlier builds on this branch saved layouts by fold posture; their choices seed the width classes
-    // they correspond to (folded is medium, unfolded landscape is wide).
-    internal val tabLayouts=androidx.compose.runtime.mutableStateMapOf<TabWidthClass,TabBarLayout>().apply {
-        val earlier=mapOf(TabWidthClass.MEDIUM to "tab_layout_folded",TabWidthClass.WIDE to "tab_layout_unfolded_landscape")
-        TabWidthClass.entries.forEach {width->
-            val fallback=TabBarLayout.decode(earlier[width]?.let {preferences.getString(it,null)},
-                if(width==TabWidthClass.NARROW) TabBarLayout() else TabBarLayout(position=TabBarPosition.LEFT))
-            put(width,TabBarLayout.decode(preferences.getString(width.key,null),fallback))
-        }
-    }
-    internal fun tabLayout(width: TabWidthClass)=tabLayouts[width] ?: TabBarLayout()
-    internal fun changeTabLayout(width: TabWidthClass,layout: TabBarLayout) {
-        tabLayouts[width]=layout
-        preferences.edit {putString(width.key,layout.encode())}
-    }
     internal var wideSidebarWidth by mutableStateOf(preferences.getInt("wide_sidebar_width",267)
         .takeIf {it in MinWideSidebarWidth..MaxWideSidebarWidth})
         private set
@@ -344,6 +383,7 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
         preferences.getBoolean(orientation.preferenceKey,preferences.getBoolean("multi_pane_unfolded",orientation==PaneOrientation.LANDSCAPE))
     })
         private set
+
     internal fun changePaneLayout(orientation: PaneOrientation,multiple: Boolean) {
         paneLayouts=paneLayouts+(orientation to multiple)
         preferences.edit {putBoolean(orientation.preferenceKey,multiple)}
@@ -351,21 +391,15 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
     internal var toolbarWithKeyboardOnly by mutableStateOf(preferences.getBoolean("keyboard_toolbar_auto_hide",true))
         private set
     internal fun changeToolbarWithKeyboardOnly(value: Boolean) {toolbarWithKeyboardOnly=value;preferences.edit {putBoolean("keyboard_toolbar_auto_hide",value)}}
+    internal var compactFloatingDock by mutableStateOf(preferences.getBoolean("compact_floating_dock",false))
+        private set
+    internal fun changeCompactFloatingDock(value: Boolean) {
+        compactFloatingDock=value
+        preferences.edit { putBoolean("compact_floating_dock",value) }
+    }
     internal var toolbarSystemColors by mutableStateOf(preferences.getBoolean("keyboard_toolbar_system_colors",true))
         private set
     internal fun changeToolbarSystemColors(value: Boolean) {toolbarSystemColors=value;preferences.edit {putBoolean("keyboard_toolbar_system_colors",value)}}
-    internal var compactHeaderMode by mutableStateOf(
-        preferences.getString("compact_header_mode",null)?.let {saved->CompactHeaderMode.entries.firstOrNull {it.name==saved}}
-            ?: when {
-                !preferences.contains("compact_header_with_keyboard")->CompactHeaderMode.ALWAYS
-                preferences.getBoolean("compact_header_with_keyboard",false)->CompactHeaderMode.WITH_KEYBOARD
-                else->CompactHeaderMode.NEVER
-            })
-        private set
-    internal fun changeCompactHeaderMode(value: CompactHeaderMode) {
-        compactHeaderMode=value
-        preferences.edit {putString("compact_header_mode",value.name)}
-    }
     internal var enterSubmits by mutableStateOf(preferences.getBoolean(KEYBOARD_ENTER_SUBMITS,false))
         private set
     internal fun changeEnterSubmits(value: Boolean) {enterSubmits=value;preferences.edit {putBoolean(KEYBOARD_ENTER_SUBMITS,value)}}
@@ -381,10 +415,7 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
         hideKeyboardAfterSending = value
         preferences.edit { putBoolean(HIDE_KEYBOARD_AFTER_SENDING, value) }
     }
-    internal var shortcutGesture by mutableStateOf(runCatching {ControlShortcutGesture.valueOf(preferences.getString("ctrl_shortcut_gesture","HOLD")!!)}.getOrDefault(ControlShortcutGesture.HOLD))
-        private set
-    internal fun changeShortcutGesture(value: ControlShortcutGesture) {shortcutGesture=value;preferences.edit {putString("ctrl_shortcut_gesture",value.name)}}
-    internal var neovimShortcutLayout by mutableStateOf(runCatching {NeovimShortcutLayout.valueOf(preferences.getString("neovim_shortcut_layout","CAROUSEL")!!)}.getOrDefault(NeovimShortcutLayout.CAROUSEL))
+    internal var neovimShortcutLayout by mutableStateOf(runCatching {NeovimShortcutLayout.valueOf(preferences.getString("neovim_shortcut_layout","CIRCULAR")!!)}.getOrDefault(NeovimShortcutLayout.CIRCULAR))
         private set
     internal fun changeNeovimShortcutLayout(value: NeovimShortcutLayout) {neovimShortcutLayout=value;preferences.edit {putString("neovim_shortcut_layout",value.name)}}
     internal var neovimShortcutEffect by mutableStateOf(NeovimShortcutEffect.fromPreference(preferences.getString("neovim_shortcut_effect","FAN_OUT")))
@@ -404,7 +435,7 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
         private set
     private var carouselNeovimPosition by mutableStateOf(androidx.compose.ui.geometry.Offset(
         preferences.getFloat("neovim_carousel_edge",1f).takeIf {it==0f} ?: 1f,
-        preferences.getFloat("neovim_carousel_y",.4054f).takeIf {it.isFinite()}?.coerceIn(0f,1f) ?: .4054f))
+        preferences.getFloat("neovim_carousel_y",.53658f).takeIf {it.isFinite()}?.coerceIn(0f,1f) ?: .53658f))
     internal val neovimShortcutPosition get()=if(neovimShortcutLayout==NeovimShortcutLayout.CAROUSEL) carouselNeovimPosition else standardNeovimPosition
     internal fun moveNeovimShortcut(value: androidx.compose.ui.geometry.Offset) {
         if(!value.x.isFinite() || !value.y.isFinite()) return
@@ -426,6 +457,10 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
     var activeServerId by mutableStateOf(preferences.getString("active_server",null)?.takeIf {id->servers.any {it.id==id}} ?: servers.firstOrNull()?.id.orEmpty())
         private set
     var serverStatuses by mutableStateOf<Map<String,ServerStatus>>(emptyMap())
+        private set
+    internal var hostsLoadingSessions by mutableStateOf(emptySet<String>())
+        private set
+    internal var hostsLoadingTabs by mutableStateOf(emptySet<String>())
         private set
     internal var sessionTargets by mutableStateOf<List<SessionTarget>>(emptyList())
         private set
@@ -596,7 +631,10 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
         }
     }
     private fun updateSessionTargets() {
-        val next=SessionCatalog.collect(servers,connections.mapValues {it.value.state.value})
+        val states=connections.mapValues {it.value.state.value}
+        hostsLoadingSessions=states.filterValues {it.phase=="connecting" || it.phase=="reconnecting"}.keys
+        hostsLoadingTabs=states.filterValues {it.connected && it.sessionTabsLoading}.keys
+        val next=SessionCatalog.collect(servers,states)
         if(next!=sessionTargets) sessionTargets=next
     }
     private fun updatePaneCatalog() {
@@ -854,6 +892,7 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
         PortForwards.forgetServer(getApplication(),id)
         servers.firstOrNull {it.id==id}?.let {profile->NetworkSettings.forget(profile.endpoint,servers.filter {it.id!=id}.map {it.endpoint})}
         images.forget(id)
+        promptDrafts.keys.removeAll {it.server==id}
         if(activeServerId==id) serverSwitchSerial++
         disconnectServer(id)
         observers.remove(id)?.cancel();connections.remove(id)?.close()
@@ -877,7 +916,7 @@ class RexModel @JvmOverloads constructor(application: Application, preferenceNam
         pausedAt=android.os.SystemClock.elapsedRealtime();foreground=false;updateActivity();networkJob?.cancel();networkChecks.values.forEach {it.cancel()};networkChecks.clear();networkMonitor.stop()
         connectionFeedbackTimers.keys.toList().forEach(::resetConnectionFeedback)
         timedOutConnections=emptySet()
-        connections.values.forEach {it.pause(backgroundConnectionMinutes)}
+        connections.forEach {(id,client)->client.pause(backgroundConnectionMinutes,if(backgroundAlerts && id in desired) id else "")}
     }
     fun resume() {
         // Re-STUN only after a real absence (the device may have slept), never on a cold start or a quick switch.

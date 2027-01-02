@@ -1,9 +1,18 @@
 package dev.shulhi.rex
 
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
 import android.view.KeyEvent
 import androidx.test.platform.app.InstrumentationRegistry
 
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
+import dev.chrisbanes.haze.HazeState
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
@@ -15,34 +24,263 @@ import org.junit.Test
 
 class KeyboardToolbarTest {
     @get:Rule val ui=createComposeRule()
-    @Test fun escapeStaysAvailableAndQuickActionsOnlyAppearsWithTheKeyboard() {
+    @Test fun floatingToolbarFadeLeavesPinnedSidebarGapClear() {
+        ui.setContent {
+            Box(Modifier.size(160.dp,200.dp).testTag("footer").background(Color.Gray)
+                .floatingToolbarFade(Color.White,PinnedSidebarGap) { 0 })
+        }
+        val image=ui.onNodeWithTag("footer").captureToImage().toPixelMap()
+        val gap=with(ui.density) { PinnedSidebarGap.roundToPx() }
+        for(y in 0 until image.height) assertEquals(Color.Gray,image[gap-1,y])
+        assertEquals(Color.White,image[gap,image.height-1])
+    }
+
+    @Test fun expandedFloatingPanelCoversContentAndOmitsActiveKeyOutline() {
+        var primary=Color.Unspecified
+        var surface=Color.Unspecified
+        ui.setContent { RexTheme(false,ThemeCatalog.defaults[1]) {
+            primary=MaterialTheme.colorScheme.primary
+            surface=MaterialTheme.colorScheme.surface
+            CompositionLocalProvider(LocalFloatingKeyRow provides true) {
+                val dockPixels=with(androidx.compose.ui.platform.LocalDensity.current) { DockActionHeight.roundToPx() }
+                Column(Modifier.testTag("footer").background(Color.Magenta).floatingToolbarFade(surface) { dockPixels }) {
+                    Spacer(Modifier.height(DockActionHeight))
+                    KeyboardBar(true,true,ControlKeyState.OFF,false,false,false,{},{},{},{},{},{},
+                        onQuickActions={},onKeyboard=null,quickOpen=true)
+                    QuickActionPanel(true,true,true,false,emptyList(),{},{},{},{},{},null,{},{},
+                        modifier=Modifier.testTag("panel"))
+                }
+            }
+        }}
+        val panel=ui.onNodeWithTag("panel").captureToImage().toPixelMap()
+        val footer=ui.onNodeWithTag("footer").captureToImage().toPixelMap()
+        val border=with(ui.density) { DockFadeLeadIn.roundToPx() }
+        val edge=border+with(ui.density) { (DockActionHeight+FloatingKeyRowHeight-ToolbarKeyVerticalPadding).roundToPx() }
+        assertTrue(footer[0,border].green in .67f.. .73f)
+        assertTrue(footer[0,0].green < footer[0,edge/2].green)
+        assertTrue(footer[0,edge/2].green < surface.green)
+        assertEquals(surface,footer[0,edge])
+        assertEquals(surface,panel[panel.width/2,0])
+        assertEquals(surface,panel[0,panel.height/2])
+        val key=ui.onNodeWithContentDescription("Quick actions").captureToImage().toPixelMap()
+        assertEquals(primary,key[key.width/2,0])
+    }
+
+    @Test fun escapeAndQuickActionsStayAvailableWithoutTheKeyboard() {
         var keyboardVisible by mutableStateOf(false)
         var open by mutableStateOf(false)
         var photos=0
-        var releases=0
+        var menus=0
         ui.setContent {RexTheme(false,ThemeCatalog.defaults[1]) {
-            KeyboardBar(true,true,false,false,false,keyboardVisible,{},{},{},{},{},{},
+            KeyboardBar(true,true,ControlKeyState.OFF,false,false,keyboardVisible,{},{},{},{},{},{},
                 onQuickActions={open=true},onKeyboard=null)
-            if(open) QuickActionsDrawer(true,true,true,null,{},{photos++},{},{},{open=false},
-                paneActions=listOf(TerminalDrawerAction("Release control",ChromeIcon.POINTER) {releases++}))
+            if(open) QuickActionPanel(true,true,true,false,emptyList(),{},{},{photos++},{},{},null,{menus++},{open=false})
         }}
-        ui.onNodeWithContentDescription("Quick actions").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Quick actions").assertIsDisplayed()
         ui.onNodeWithContentDescription("Escape").assertIsDisplayed()
         ui.runOnIdle {keyboardVisible=true}
         ui.onNodeWithContentDescription("Escape").assertIsDisplayed()
         ui.onNodeWithContentDescription("Quick actions").assertIsDisplayed().performClick()
-        ui.onNodeWithText("Choose photo").assertIsDisplayed().performClick()
-        ui.onNodeWithText("Choose photo").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Photo").assertIsDisplayed().performClick()
+        ui.onNodeWithContentDescription("Photo").assertDoesNotExist()
         ui.runOnIdle {assertEquals(1,photos)}
         ui.onNodeWithContentDescription("Quick actions").performClick()
-        ui.onNodeWithText("Release control").performScrollTo().performClick()
-        ui.runOnIdle {assertEquals(1,releases)}
+        ui.onNodeWithText("Release control").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Menu").performClick()
+        ui.runOnIdle {assertEquals(1,menus)}
+    }
+    @Test fun quickActionSwitchReflectsFunctionPanelState() {
+        var expanded by mutableStateOf(false)
+        ui.setContent {MaterialTheme {TerminalActionRows(listOf(
+            TerminalDrawerAction("Function keys",ChromeIcon.FUNCTION_KEYS,checked=expanded) {expanded=!expanded}
+        ),onRunAction={})}}
+        val toggle=ui.onNodeWithText("Function keys")
+        toggle.assertIsOff().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        toggle.assertIsOn().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        toggle.assertIsOff()
+    }
+
+    @Test fun expressiveQuickActionsUseConnectedShortcuts() {
+        var primary=Color.Unspecified
+        val calls=mutableListOf<String>()
+        ui.setContent {
+            RexTheme(true,ThemeCatalog.defaults[0]) {
+                primary=MaterialTheme.colorScheme.primary
+                QuickActionPanel(true,true,true,false,
+                    listOf(TerminalDrawerAction("Split right",ChromeIcon.SPLIT_RIGHT){calls+="split"},
+                        TerminalDrawerAction("Split below",ChromeIcon.SPLIT_BELOW){},TerminalDrawerAction("Float",ChromeIcon.FLOAT){},
+                        TerminalDrawerAction("Swap",ChromeIcon.SWITCH_SESSIONS){}),
+                    {calls+="compose"},{calls+="paste"},{calls+="photo"},{calls+="file"},
+                    {calls+="keys"},{calls+="close"},{calls+="menu"},{})
+            }
+        }
+        val compose=ui.onNodeWithText("Compose")
+        val photo=ui.onNodeWithContentDescription("Photo")
+        val split=ui.onNodeWithContentDescription("Split right")
+        val keys=ui.onNodeWithText("F1–F12")
+        val top=photo.getUnclippedBoundsInRoot()
+        val face=compose.captureToImage().toPixelMap()
+        assertEquals(primary,face[face.width/2,1])
+        val primaryBounds=compose.getUnclippedBoundsInRoot()
+        assertTrue(primaryBounds.right-primaryBounds.left>top.right-top.left)
+        assertTrue(top.bottom<split.getUnclippedBoundsInRoot().top)
+        assertTrue(split.getUnclippedBoundsInRoot().bottom<keys.getUnclippedBoundsInRoot().top)
+        listOf(photo,ui.onNodeWithContentDescription("File"),compose,split,keys,ui.onNodeWithText("Close pane"),
+            ui.onNodeWithContentDescription("Menu")).forEach {it.performClick()}
+        ui.runOnIdle {assertEquals(listOf("photo","file","compose","split","keys","close","menu"),calls)}
+        captureExpressiveScreen("quick-action-group")
+    }
+
+    @Test fun widePanelSendsFunctionKeysAndGroupsTabActions() {
+        val calls=mutableListOf<String>()
+        ui.setContent {
+            val px=androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width
+            CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(px/800f)) {
+                Box(Modifier.fillMaxSize().navigationBarsPadding(),contentAlignment=androidx.compose.ui.Alignment.BottomCenter) {
+                    KeyboardToolbarTheme(true,replacingKeyboard=true) {
+                        QuickActionPanel(true,true,true,false,listOf(
+                            TerminalDrawerAction("Split right",ChromeIcon.SPLIT_RIGHT){}, TerminalDrawerAction("Split below",ChromeIcon.SPLIT_BELOW){},
+                            TerminalDrawerAction("Float",ChromeIcon.FLOAT){},TerminalDrawerAction("Swap",ChromeIcon.SWITCH_SESSIONS){}
+                        ),{},{},{},{},{},{},{},{calls+="dismiss"},onTerminalKey={calls+=it},onCloseTab={calls+="close tab"})
+                    }
+                }
+            }
+        }
+        val keys=(1..12).map {ui.onNodeWithText("F$it").assertIsDisplayed()}
+        val first=keys.first().fetchSemanticsNode().boundsInRoot
+        val last=keys.last().fetchSemanticsNode().boundsInRoot
+        val compose=ui.onNodeWithText("Compose").fetchSemanticsNode().boundsInRoot
+        val split=ui.onNodeWithContentDescription("Split right").fetchSemanticsNode().boundsInRoot
+        assertEquals(first.top,last.top,1f)
+        val navigation=listOf("home","end","pgup","pgdn","ins","del").map {ui.onNodeWithText(it).assertIsDisplayed()}
+        val home=navigation.first().fetchSemanticsNode().boundsInRoot
+        assertTrue(home.top>=first.bottom && compose.top>=home.bottom && compose.right<=split.left)
+        ui.onNodeWithText("F1–F12").assertDoesNotExist()
+        captureExpressiveScreen("quick-panel-wide")
+        keys.first().performClick()
+        keys.last().performClick()
+        navigation.forEach {it.performClick()}
+        ui.onNodeWithText("Close tab").performClick()
+        ui.runOnIdle {assertEquals(listOf("f1","f12","home","end","pageup","pagedown","insert","delete","dismiss","close tab"),calls)}
+    }
+
+    @Test fun composeKeepsDraftAndUsesTheToolbarForInsertion() {
+        val draft = PromptDraft(PromptPane("server", "session", "pane"))
+        var open by mutableStateOf(false)
+        var composing by mutableStateOf(false)
+        val inserted = mutableListOf<String>()
+        ui.setContent {
+            RexTheme(false, ThemeCatalog.defaults[0]) {
+                Column {
+                    Box(Modifier.width(260.dp).height(220.dp).testTag("Pane")) {
+                        if (composing) PromptComposer(draft, remember { HazeState() }, null) { composing = false }
+                    }
+                    KeyboardBar(true, true, ControlKeyState.OFF, false, false, true, {}, {}, {}, {}, {},
+                        draft::move, onKeyboard = null, composer = draft.takeIf { composing },
+                        enterAction = ToolbarEnterAction.SEND, onEnter = { inserted.add(draft.value.text); composing = false },
+                        onQuickActions = { if (composing) composing = false else open = true },
+                        onCompose = { composing = true })
+                }
+                if (open) QuickActionPanel(true,true,true,false,emptyList(),onPaste={},onPhoto={},onFile={},onKeys={},onClosePane=null,onMenu={},
+                    onCompose = { composing = true }, onDismiss = { open = false })
+            }
+        }
+        val text = "Review this\n  Indent it."
+        ui.onNodeWithContentDescription("Quick actions").performTouchInput {
+            swipe(center, center - Offset(0f, 48.dp.toPx()), durationMillis = 100)
+        }
+        ui.onNodeWithText("Quick actions").assertDoesNotExist()
+        ui.onNodeWithText("Insert").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Send prompt").assertIsNotEnabled()
+        ui.onNode(hasSetTextAction()).performTextInput(text)
+        val panel = ui.onNodeWithTag("Prompt composer").fetchSemanticsNode().boundsInRoot
+        val pane = ui.onNodeWithTag("Pane").fetchSemanticsNode().boundsInRoot
+        val field = ui.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot
+        val plus = ui.onNodeWithContentDescription("Add to prompt").fetchSemanticsNode().boundsInRoot
+        val close = ui.onNodeWithContentDescription("Close composer").fetchSemanticsNode().boundsInRoot
+        assertTrue(field.bottom <= minOf(plus.top, close.top))
+        assertTrue(field.width > panel.width * .8f)
+        assertTrue(panel.left >= pane.left && panel.right <= pane.right && panel.bottom <= pane.bottom)
+        assertEquals(144f, with(ui.density) { panel.height.toDp().value }, 3f)
+        ui.onNodeWithContentDescription("Arrow keys").performTouchInput {
+            down(center)
+            moveTo(center + Offset(-24.dp.toPx(), 0f))
+            up()
+        }
+        ui.runOnIdle {
+            assertEquals(TextRange(text.length - 1), draft.value.selection)
+            draft.move("up")
+            assertTrue(draft.value.selection.end < text.indexOf('\n') + 1)
+            draft.move("down")
+            assertEquals(TextRange(text.length - 1), draft.value.selection)
+        }
+        ui.onNodeWithContentDescription("Save draft").performClick()
+        ui.onNodeWithTag("Prompt composer").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Quick actions").performClick()
+        ui.onNodeWithText("Compose").performClick()
+        ui.onNodeWithText(text).assertIsDisplayed()
+        ui.onNodeWithContentDescription("Add to prompt").performClick()
+        ui.onNodeWithTag("Prompt actions").assertIsDisplayed()
+        val actions = ui.onNodeWithTag("Prompt actions").fetchSemanticsNode().boundsInRoot
+        assertTrue(actions.left >= plus.right && actions.right <= close.left)
+        val buttons = listOf("Collapse prompt actions", "Choose photo", "Attach file", "Paste").map {
+            ui.onNodeWithContentDescription(it).getUnclippedBoundsInRoot()
+        }
+        for (button in buttons) {
+            assertTrue(button.right - button.left >= 47.5.dp && button.bottom - button.top >= 47.5.dp)
+        }
+        for ((left, right) in buttons.zipWithNext()) {
+            assertTrue(right.left - left.right >= 7.5.dp)
+        }
+        val paste = ui.onNodeWithContentDescription("Paste").performScrollTo().assertIsDisplayed()
+        assertTrue(paste.fetchSemanticsNode().boundsInRoot.right <= close.left)
+        ui.onNodeWithContentDescription("Collapse prompt actions").performClick()
+        ui.onNodeWithTag("Prompt actions").assertDoesNotExist()
+        ui.runOnIdle { draft.attachment = TestImageProvider.uri }
+        ui.onNodeWithContentDescription("Remove attachment").performClick()
+        ui.runOnIdle { assertNull(draft.attachment) }
+        ui.onNodeWithContentDescription("Close composer").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Send prompt").performClick()
+        ui.runOnIdle { assertEquals(listOf(text), inserted) }
+    }
+    @Test fun expressiveComposerAndUploadClearTheFloatingControls() {
+        val draft=PromptDraft(PromptPane("host","session","pane"))
+        val target=ImageTarget("host","https://fixture","session","pane",1,1,ProgramKind.CODEX,"Fixture")
+        var composing by mutableStateOf(true)
+        var controlsHeight by mutableStateOf(96.dp)
+        ui.setContent {
+            CompositionLocalProvider(LocalWorkspaceNoticeObstacles provides remember { mutableStateMapOf<Any,androidx.compose.ui.geometry.Rect>() }) {
+                RexTheme(false,ThemeCatalog.defaults[1]) {
+                    val haze=remember { HazeState() }
+                    Box(Modifier.fillMaxSize().imePadding()) {
+                        if(composing) PromptComposer(draft,haze,null) {}
+                        else WorkspaceTransferNotices(haze) {
+                            ImageUploadOverlay(ImageUploadStatus(target,ImagePhase.UPLOADING,progress=.5f),
+                                {},{},Modifier.testTag("Upload"))
+                        }
+                        Spacer(Modifier.align(androidx.compose.ui.Alignment.BottomCenter).fillMaxWidth().height(controlsHeight)
+                            .workspaceNoticeObstacle(FloatingControlsNoticeAnchor).testTag("Controls"))
+                    }
+                }
+            }
+        }
+        fun assertClear(tag: String) {
+            ui.waitForIdle()
+            val controls=ui.onNodeWithTag("Controls").getUnclippedBoundsInRoot()
+            val panel=ui.onNodeWithTag(tag).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("$tag should sit above the controls",panel.bottom <= controls.top-7.dp)
+        }
+        assertClear("Prompt composer")
+        ui.runOnIdle {composing=false}
+        assertClear("Upload")
+        ui.runOnIdle {controlsHeight=60.dp}
+        assertClear("Upload")
     }
     @Test fun complementaryActionReusesTheEnterSlot() {
         var action by mutableStateOf(ToolbarEnterAction.ENTER)
         val sent = mutableListOf<ToolbarEnterAction>()
         ui.setContent { RexTheme(false, ThemeCatalog.defaults[1]) {
-            KeyboardBar(true, true, false, false, false, true, {}, {}, {}, {}, {}, {},
+            KeyboardBar(true, true, ControlKeyState.OFF, false, false, true, {}, {}, {}, {}, {}, {},
                 toolbarKeys = listOf(ToolbarKey.ENTER), enterAction = action, onEnter = { sent += it }, onKeyboard = null)
         } }
         ui.onNodeWithContentDescription("Enter").performClick()
@@ -150,7 +388,7 @@ class KeyboardToolbarTest {
         val layout=mutableStateOf(listOf(ToolbarKey.PASTE,ToolbarKey.ENTER,ToolbarKey.CTRL_C))
         val sent=mutableListOf<String>();var pasted=0;var keyboard=0
         ui.setContent {RexTheme(false,ThemeCatalog.defaults[1]) {
-            KeyboardBar(true,true,false,false,false,true,{},{},{},{},{},{sent+=it},onControlShortcut={sent+="ctrl-$it"},onPaste={pasted++},toolbarKeys=layout.value,onKeyboard={keyboard++})
+            KeyboardBar(true,true,ControlKeyState.OFF,false,false,true,{},{},{},{},{},{sent+=it},onControlShortcut={sent+="ctrl-$it"},onPaste={pasted++},toolbarKeys=layout.value,onKeyboard={keyboard++})
         }}
         ui.onNodeWithContentDescription("Paste").performClick()
         ui.onNodeWithContentDescription("Enter").performClick()

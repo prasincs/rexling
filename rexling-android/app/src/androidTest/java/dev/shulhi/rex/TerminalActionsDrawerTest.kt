@@ -1,7 +1,11 @@
 package dev.shulhi.rex
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -12,6 +16,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.sp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -23,58 +31,65 @@ import org.junit.runner.RunWith
 class TerminalActionsDrawerTest {
     @get:Rule val ui = createComposeRule()
 
-    @Test fun actionsScrollWhileHeaderStaysVisible() {
-        val open = mutableStateOf(true)
-        val connectedHosts = mutableStateOf(2)
-        val events = mutableListOf<String>()
+    private fun expressiveSettings(dark: Boolean) {
+        val themeLabel=if(dark) "Light theme" else "Dark theme"
+        var theme=dark
         ui.setContent {
-            RexTheme(true, ThemeCatalog.defaults[0]) {
-                if (open.value) TerminalActionsDrawer(
-                    title = "nvim",
-                    subtitle = "Work · Shipyard",
-                    buttons = listOf(
-                        TerminalDrawerAction("Settings", ChromeIcon.SETTINGS, opensDrawer = true) { events += "settings" },
-                        TerminalDrawerAction("Port forwarding", ChromeIcon.PORT_FORWARD, opensDrawer = true) {},
-                        TerminalDrawerAction("Remote hosts", ChromeIcon.SERVER, opensDrawer = true,
-                            onlineHostCount = connectedHosts.value) {},
-                        TerminalDrawerAction("Light theme", ChromeIcon.SUN) { events += "theme" },
-                    ),
-                    sessionActions = listOf(
-                        TerminalDrawerAction("New session", ChromeIcon.ADD, opensDrawer = true) {},
-                        TerminalDrawerAction("Rename session", ChromeIcon.EDIT) {},
-                        TerminalDrawerAction("Refresh sessions", ChromeIcon.REFRESH) {},
-                        TerminalDrawerAction("Close session", ChromeIcon.CLOSE, destructive = true) {},
-                    ),
-                    onDismiss = { open.value = false; events += "dismiss" },
-                )
+            RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
+                WorkspaceActionSheet({}) {
+                    ContextMenuHeader("Workspace","Host · pane",{ },dark,{theme=!dark},{})
+                    TerminalActionButtons(listOf(
+                        TerminalDrawerAction("Split right",ChromeIcon.SPLIT_RIGHT){},TerminalDrawerAction("Split below",ChromeIcon.SPLIT_BELOW){},
+                        TerminalDrawerAction("Float",ChromeIcon.FLOAT){},TerminalDrawerAction("Swap",ChromeIcon.SWITCH_SESSIONS){}
+                    ),{})
+                    ContextMenuRow(listOf(TerminalDrawerAction("Port forwards",ChromeIcon.PORT_FORWARD){},
+                        TerminalDrawerAction("Remote hosts",ChromeIcon.SERVER,onlineHostCount=2){}),{})
+                    ContextMenuRow(listOf(TerminalDrawerAction("Close pane",ChromeIcon.CLOSE){},
+                        TerminalDrawerAction("Close tab",ChromeIcon.CLOSE){}),{},centered=true)
+                }
             }
         }
+        ui.onNodeWithContentDescription("Settings").assertIsDisplayed()
+        captureExpressiveScreen("context-$dark")
+        ui.onNodeWithText("Port forwards").assertHasClickAction()
+        ui.onNodeWithText("Remote hosts").assertHasClickAction()
+        ui.onNodeWithContentDescription(themeLabel).performClick()
+        ui.runOnIdle {assertEquals(!dark,theme)}
+    }
+    @Test fun expressiveLight()=expressiveSettings(false)
+    @Test fun expressiveDark()=expressiveSettings(true)
 
-        ui.onNodeWithText("nvim").assertIsDisplayed()
-        ui.onNodeWithText("Quick actions").assertDoesNotExist()
-        ui.onNodeWithText("Release control").assertDoesNotExist()
-        ui.onNodeWithText("Close pane").assertDoesNotExist()
-        val buttons = listOf("Settings", "Port forwarding", "Remote hosts", "Light theme")
-        val bounds = buttons.map { ui.onNodeWithText(it).assertIsDisplayed().assertHasClickAction().fetchSemanticsNode().boundsInRoot }
-        val remoteHosts = ui.onNodeWithText("Remote hosts")
-        remoteHosts.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "2 online hosts"))
-        ui.runOnIdle { connectedHosts.value = 0 }
-        remoteHosts.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "0 online hosts"))
-        for ((left, right) in bounds.zipWithNext()) {
-            assertTrue(left.right <= right.left)
-            assertEquals(left.top, right.top, 1f)
+    @Test fun sessionsSelectByHostAndSession() {
+        val first=SessionTarget(ServerProfile("local","Mac",""),SessionItem("one","Workspace"))
+        val second=SessionTarget(ServerProfile("remote","Linux",""),SessionItem("one","Build"))
+        var selected=""
+        ui.setContent { RexTheme(false,ThemeCatalog.defaults[1]) {
+            WorkspaceActionSheet({}) {
+                SessionMenu(listOf(first,second),first.key,{}, {selected=it.key},true,{},true,{},{})
+            }
+        } }
+        ui.onNodeWithText("Rename").assertIsDisplayed()
+        ui.onNodeWithText("Close session").assertIsDisplayed()
+        ui.onNodeWithText("Build").performClick()
+        ui.runOnIdle {assertEquals(second.key,selected)}
+    }
+
+    @Test fun swapUsesPaneGeometryAndExcludesTheSource() {
+        val panes=listOf(PanePlacement("a",0f,0f,.5f,1f),PanePlacement("b",.5f,0f,.5f,.5f),PanePlacement("c",.5f,.5f,.5f,.5f))
+        var target=""
+        ui.setContent {
+            RexTheme(false,ThemeCatalog.defaults[1]) {
+                WorkspaceActionSheet({}) {
+                    SwapMenu("codex",panes,"a",true,{it},"rexling",{}) {target=it}
+                }
+            }
         }
-        ui.onNodeWithText("Settings").performClick()
-        ui.runOnIdle { assertEquals(listOf("settings"), events) }
-        ui.onNodeWithText("Close session").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithContentDescription("Close terminal menu").assertIsDisplayed()
-        val rows = listOf("New session", "Rename session", "Refresh sessions", "Close session")
-        for ((upper, lower) in rows.zipWithNext()) {
-            val first = ui.onNodeWithText(upper).fetchSemanticsNode().layoutInfo.coordinates.positionInRoot().y
-            val second = ui.onNodeWithText(lower).fetchSemanticsNode().layoutInfo.coordinates.positionInRoot().y
-            assertTrue("$upper should precede $lower", first < second)
-        }
-        ui.onNodeWithText("Light theme").performScrollTo().performClick()
-        ui.runOnIdle { assertEquals(listOf("settings", "dismiss", "theme"), events) }
+        ui.onNodeWithText("This pane").assertIsDisplayed()
+        val a=ui.onNodeWithText("a").fetchSemanticsNode().boundsInRoot
+        val b=ui.onNodeWithText("b").fetchSemanticsNode().boundsInRoot
+        val c=ui.onNodeWithText("c").fetchSemanticsNode().boundsInRoot
+        assertTrue(a.right<=b.left && b.bottom<=c.top)
+        ui.onNodeWithText("c").performClick()
+        ui.runOnIdle {assertEquals("c",target)}
     }
 }

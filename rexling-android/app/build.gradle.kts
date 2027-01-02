@@ -32,7 +32,7 @@ android {
         applicationId = "dev.shulhi.rex"
         minSdk = 29
         targetSdk = 37
-        versionCode = 193
+        versionCode = 198
         versionName = dateVersion
         buildConfigField("String","GIT_REVISION","\"$revision\"")
         buildConfigField("boolean","LOCAL_CHANGES",modified.toString())
@@ -80,7 +80,7 @@ dependencies {
     implementation("dev.chrisbanes.haze:haze-blur:$hazeVersion")
     implementation("io.github.kyant0:backdrop:2.0.1")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
-    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material3:material3:1.5.0")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.3")

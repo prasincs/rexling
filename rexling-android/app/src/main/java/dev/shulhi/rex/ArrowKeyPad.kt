@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.dp
                         },pressRepeatDelayMillis=JoystickRepeatDelayMs.takeIf {pressToSend}) {onKey(key)},
                         contentAlignment=Alignment.Center) {
                         val color=MaterialTheme.colorScheme.onSurface.copy(alpha=if(readable) 1f else .38f)
-                        if(page) Text(if(key=="pageup") "PgUp" else "PgDn",fontFamily=MonoUi,style=SettingsType.detail,color=color)
+                        if(page) Text(if(key=="pageup") "PgUp" else "PgDn",fontFamily=MonoUi,style=ChromeType.detail,color=color)
                         else ChromeSymbol(icons.getValue(key),Modifier.size(22.dp),color)
                     }
                 }

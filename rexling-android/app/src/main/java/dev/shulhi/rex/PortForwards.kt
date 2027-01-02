@@ -158,5 +158,10 @@ internal object PortForwards {
     fun openBrowser(context: Context,url: String): Boolean = runCatching {
         require(TerminalLinks.webUrl(url)!=null)
         context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));true
-    }.getOrElse {notice="No browser is available to open this link.";android.widget.Toast.makeText(context,notice,android.widget.Toast.LENGTH_SHORT).show();false}
+    }.getOrElse {
+        val message="No browser is available to open this link."
+        notice=message
+        showRexMessage(context,message)
+        false
+    }
 }

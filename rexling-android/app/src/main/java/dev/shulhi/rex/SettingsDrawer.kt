@@ -66,7 +66,6 @@ private class DrawerPull(val start: ()->Unit,val move: (Float)->Unit,val finish:
 private val LocalDrawerPull=staticCompositionLocalOf<DrawerPull?> {null}
 internal val LocalNestedDrawer=staticCompositionLocalOf {false}
 internal val LocalDrawerDismiss=staticCompositionLocalOf<(() -> Unit)?> {null}
-internal val LocalDrawerLiquidBackdrop=staticCompositionLocalOf<WindowLiquidBackdrop?> {null}
 internal val LocalFullPageSettings=staticCompositionLocalOf {false}
 private val LocalWideSettingsPage=staticCompositionLocalOf<Boolean?> {null}
 private val LocalSettingsPageBackdrop=staticCompositionLocalOf<Color?> {null}
@@ -94,30 +93,8 @@ internal val LocalSettingsHeaderInset=staticCompositionLocalOf {0.dp}
     onNavigateUp: (() -> Unit)?=null,surfaceColor: Color=MaterialTheme.colorScheme.surface,tagged: Boolean=true,
     hazeState: HazeState?=null,
     content: @Composable ColumnScope.(() -> Unit)->Unit) {
-    val shape=BottomSheetDefaults.ExpandedShape
-    val dark=MaterialTheme.colorScheme.surface.luminance()<.45f
-    val glassEnabled=LocalGlassEffects.current && !LocalThemeTransition.current
-    val liquid=LocalDrawerLiquidBackdrop.current.takeIf {glassEnabled && !dark}
-    if(liquid!=null) DisposableEffect(liquid) {
-        liquid.visibleSurfaces++
-        onDispose {liquid.visibleSurfaces--}
-    }
-    // Sample the host workspace, which is drawn in a different window.
-    val surface=when {
-        liquid!=null -> Modifier.background(surfaceColor,shape).drawBackdrop(
-            backdrop=liquid,shape={shape},
-            effects={
-                blur(18.dp.toPx())
-                lens(8.dp.toPx(),12.dp.toPx(),depthEffect=true)
-            },
-            highlight=null,
-            shadow={Shadow(radius=8.dp,color=Color.Black.copy(alpha=.14f))},
-            onDrawSurface={drawRect(surfaceColor.copy(alpha=.76f))},
-        )
-        hazeState!=null && glassEnabled && dark -> Modifier.paneFrost(hazeState,shape,edge=false,
-            tint=lerp(surfaceColor,Color.Black,.15f),opacity=.70f,blur=24.dp)
-        else -> Modifier.clip(shape).background(surfaceColor)
-    }
+    val shape=RoundedCornerShape(topStart=32.dp,topEnd=32.dp)
+    val surface=Modifier.clip(shape).background(surfaceColor)
     val close by rememberUpdatedState(onClose)
     var closing by remember {mutableStateOf(false)}
     var entered by remember {mutableStateOf(!animated)}
@@ -125,8 +102,9 @@ internal val LocalSettingsHeaderInset=staticCompositionLocalOf {0.dp}
     var dragOffset by remember {mutableFloatStateOf(0f)}
     var drawerHeight by remember {mutableIntStateOf(0)}
     val progress=remember {Animatable(if(animated) 0f else 1f)}
+    val sheetMotion=MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     LaunchedEffect(closing) {
-        if(animated || closing) progress.animateTo(if(closing) 0f else 1f,tween(if(closing) 160 else 220))
+        if(animated || closing) progress.animateTo(if(closing) 0f else 1f,sheetMotion)
         if(closing) close() else entered=true
     }
     LaunchedEffect(returning) {
@@ -157,7 +135,7 @@ internal val LocalSettingsHeaderInset=staticCompositionLocalOf {0.dp}
             else if(!closing && dragOffset>0f) returning=true
         },
     )
-    val scrim=BottomSheetDefaults.ScrimColor
+    val scrim=Color.Black.copy(alpha=.5f)
     val immersive=LocalImmersiveStatusBar.current
     val canNavigateBack=dismissEnabled && (LocalNestedDrawer.current || onNavigateUp!=null)
     // Compose recreates the dialog window when its density changes. Zoom only the contents.
@@ -183,8 +161,8 @@ internal val LocalSettingsHeaderInset=staticCompositionLocalOf {0.dp}
                 }
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).imePadding()) {
                     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface,LocalDrawerPull provides pull) {
-                        Column(Modifier.align(Alignment.BottomCenter).padding(horizontal=20.dp)
-                            .widthIn(max=BottomSheetDefaults.SheetMaxWidth).fillMaxWidth()
+                        Column(Modifier.align(Alignment.BottomCenter).padding(horizontal=0.dp)
+                            .widthIn(max=560.dp).fillMaxWidth()
                             .onSizeChanged {drawerHeight=it.height}
                             .graphicsLayer {translationY=size.height-progress.value*(size.height-dragOffset.coerceAtMost(size.height))}
                             .then(surface)
@@ -201,7 +179,7 @@ internal val LocalSettingsHeaderInset=staticCompositionLocalOf {0.dp}
 @Composable internal fun DrawerHandle(onDismiss: ()->Unit) {
     val dismissDrawer by rememberUpdatedState(onDismiss)
     val pull by rememberUpdatedState(LocalDrawerPull.current)
-    Box(Modifier.fillMaxWidth().height(18.dp),contentAlignment=Alignment.Center) {
+    Box(Modifier.fillMaxWidth().height(24.dp),contentAlignment=Alignment.Center) {
         Box(Modifier.width(80.dp).fillMaxHeight().semantics {
             contentDescription="Drawer handle"
             dismiss {dismissDrawer();true}
@@ -213,7 +191,8 @@ internal val LocalSettingsHeaderInset=staticCompositionLocalOf {0.dp}
                 onVerticalDrag={change,amount->change.consume();pull?.move?.invoke(amount)},
             )
         },contentAlignment=Alignment.Center) {
-            Box(Modifier.width(28.dp).height(3.dp).background(MaterialTheme.colorScheme.outlineVariant,RoundedCornerShape(3.dp)))
+            Box(Modifier.size(36.dp,4.dp)
+                .background(MaterialTheme.colorScheme.outline,CircleShape))
         }
     }
 }
@@ -239,7 +218,10 @@ internal val LocalSettingsHeaderInset=staticCompositionLocalOf {0.dp}
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
             DrawerHandle(dismiss)
             SettingsSurfaceHeader(title,onBack,backDescription,subtitle,dismissEnabled,headerActions) {
-                if(showClose) ChromeButton(ChromeIcon.CLOSE,closeDescription,enabled=dismissEnabled,onClick=dismiss)
+                if(showClose)
+                    ExpressiveIcon(ChromeIcon.CLOSE,closeDescription,dismiss,Modifier.padding(end=8.dp).size(40.dp),
+                        fill=MaterialTheme.colorScheme.surfaceVariant,enabled=dismissEnabled,shape=CircleShape,iconSize=20.dp)
+                else if(showClose) ChromeButton(ChromeIcon.CLOSE,closeDescription,enabled=dismissEnabled,onClick=dismiss)
             }
             CompositionLocalProvider(LocalDrawerDismiss provides dismiss) {content()}
         }
@@ -283,7 +265,7 @@ internal val LocalSettingsHeaderInset=staticCompositionLocalOf {0.dp}
     val headerHeight=with(density) {
         if(headerHeightPx==0) minimumHeader+statusInsets.getTop(this).toDp() else headerHeightPx.toDp()
     }
-    val background=MaterialTheme.colorScheme.background
+    val background=MaterialTheme.colorScheme.surface
     val haze=remember {HazeState()}
     Box(modifier) {
         val capture=if(scrollUnderHeader) Modifier.captureHaze(haze) else Modifier
@@ -323,10 +305,12 @@ internal enum class SettingsCategory(val title: String,val summary: String,val g
             verticalArrangement=Arrangement.spacedBy(16.dp)) {
             val (primary,secondary)=sections.partition {!it.second.secondary}
             for(group in listOf(primary,secondary)) {
-                SettingsSection("",compact=true,showTitle=false) {
+                Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
                     group.forEachIndexed {index,(destination,category)->
-                        if(index>0) SettingsDivider()
-                        SettingsRow(category.title,category.summary,category.glyph,{onSelect(destination)})
+                        Surface(shape=settingsGroupShape(index,group.lastIndex),color=MaterialTheme.colorScheme.surfaceVariant) {
+                            val summary=if(category==SettingsCategory.WORKSPACE) "Pane layout and screen preferences" else category.summary
+                            SettingsRow(category.title,summary,category.glyph,{onSelect(destination)})
+                        }
                     }
                 }
             }
@@ -349,14 +333,14 @@ internal enum class SettingsCategory(val title: String,val summary: String,val g
                     sections.forEachIndexed {index,(destination,category)->
                         if(category.secondary && sections.getOrNull(index-1)?.second?.secondary==false) Spacer(Modifier.height(8.dp))
                         val active=destination==selected
-                        val shape=RoundedCornerShape(12.dp)
+                                            val shape=settingsGroupShape(index,sections.lastIndex)
                         Row(Modifier.fillMaxWidth().clip(shape)
-                            .background(if(active) colors.primaryContainer else colors.surfaceVariant.copy(alpha=.35f))
+                            .background(if(active) colors.primaryContainer else colors.surfaceVariant)
                             .selectable(active,role=Role.Tab,onClick={onSelect(destination)})
                             .heightIn(min=48.dp).padding(horizontal=16.dp,vertical=8.dp),
                             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                             SettingsIcon(category.glyph)
-                            Text(category.title,style=if(active) SettingsType.section else SettingsType.row,
+                            Text(category.title,style=if(active) PreferenceType.section else PreferenceType.row,
                                 color=if(active) colors.onPrimaryContainer else colors.onSurface)
                         }
                     }
@@ -372,7 +356,7 @@ internal enum class SettingsCategory(val title: String,val summary: String,val g
 }
 
 @Composable private fun SettingsPageSurface(content: @Composable BoxScope.()->Unit) {
-    val background=MaterialTheme.colorScheme.background
+    val background=MaterialTheme.colorScheme.surface
     Surface(
         Modifier.fillMaxSize().testTag("Full settings page").pointerInput(Unit) {
             // Keep empty areas of the page from passing touches to the terminal behind it.
@@ -388,6 +372,16 @@ internal enum class SettingsCategory(val title: String,val summary: String,val g
     }
 }
 
+@Composable internal fun NavigationBackButton(onBack: ()->Unit,description: String="Back",enabled: Boolean=true) {
+    FilledTonalIconButton(onClick=onBack,enabled=enabled,shape=CircleShape,
+        colors=IconButtonDefaults.filledTonalIconButtonColors(containerColor=MaterialTheme.colorScheme.surfaceVariant,
+            contentColor=MaterialTheme.colorScheme.onSurface),
+        modifier=Modifier.size(48.dp).semantics {contentDescription=description}) {
+        ChromeSymbol(if(androidx.compose.ui.platform.LocalLayoutDirection.current==androidx.compose.ui.unit.LayoutDirection.Rtl)
+            ChromeIcon.RIGHT else ChromeIcon.LEFT,Modifier.size(24.dp),LocalContentColor.current)
+    }
+}
+
 @Composable private fun SettingsSurfaceHeader(
     title: String,onBack: (() -> Unit)?,backDescription: String,subtitle: String?,
     dismissEnabled: Boolean,headerActions: @Composable RowScope.()->Unit,
@@ -395,23 +389,14 @@ internal enum class SettingsCategory(val title: String,val summary: String,val g
 ) {
     Row(modifier.fillMaxWidth().heightIn(min=48.dp).padding(start=16.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically) {
         if(onBack!=null) {
-            FilledTonalIconButton(
-                onClick=onBack,enabled=dismissEnabled,shape=CircleShape,
-                colors=IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor=MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor=MaterialTheme.colorScheme.onSurface,
-                ),
-                modifier=Modifier.size(48.dp).semantics {contentDescription=backDescription},
-            ) {
-                ChromeSymbol(ChromeIcon.LEFT,Modifier.size(24.dp),LocalContentColor.current)
-            }
+            NavigationBackButton(onBack,backDescription,dismissEnabled)
             Spacer(Modifier.width(12.dp))
         }
         Column(Modifier.weight(1f)) {
-            if(subtitle==null) Text(title,style=SettingsType.title)
+            if(subtitle==null) Text(title,style=PreferenceType.title)
             else {
-                Text(title,style=SettingsType.title,maxLines=1,overflow=TextOverflow.Ellipsis)
-                Text(subtitle,style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant,
+                Text(title,style=PreferenceType.title,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Text(subtitle,style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines=1,overflow=TextOverflow.Ellipsis)
             }
         }
@@ -424,13 +409,14 @@ internal enum class SettingsCategory(val title: String,val summary: String,val g
     modifier: Modifier=Modifier,destructive: Boolean=false) {
     val cancel=LocalDrawerDismiss.current ?: onCancel
     val colors=MaterialTheme.colorScheme
-    Row(modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick=cancel,modifier=Modifier.weight(1f)) {Text("Cancel")}
-        Button(onClick=onConfirm,enabled=enabled,modifier=Modifier.weight(1f),
-            colors=if(destructive) ButtonDefaults.buttonColors(containerColor=colors.error,contentColor=colors.onError)
-                else ButtonDefaults.buttonColors()) {
-            Text(confirmLabel)
+    Row(modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
+        FilledTonalButton(onClick=cancel,modifier=Modifier.weight(1f),shape=RoundedCornerShape(24.dp,6.dp,6.dp,24.dp),
+            colors=ButtonDefaults.filledTonalButtonColors(containerColor=colors.surfaceVariant,contentColor=colors.onSurface)) {
+            Text("Cancel",style=ExpressiveType.group)
         }
+        Button(onClick=onConfirm,enabled=enabled,modifier=Modifier.weight(1f),shape=RoundedCornerShape(6.dp,24.dp,24.dp,6.dp),
+            colors=if(destructive) ButtonDefaults.buttonColors(containerColor=colors.error,contentColor=colors.onError)
+                else ButtonDefaults.buttonColors()) {Text(confirmLabel,style=ExpressiveType.group)}
     }
 }
 
@@ -441,9 +427,9 @@ internal enum class SettingsCategory(val title: String,val summary: String,val g
         SettingsDrawer(title,closeDescription,onCancel,hazeState) {
             Column(Modifier.fillMaxWidth().padding(start=16.dp,end=16.dp,top=4.dp,bottom=16.dp),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Text(subject,style=SettingsType.paneTitle,maxLines=2,overflow=TextOverflow.Ellipsis)
-                Text(message,style=SettingsType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                error?.let {Text(it,style=SettingsType.detail,color=MaterialTheme.colorScheme.error)}
+                Text(subject,style=PreferenceType.paneTitle,maxLines=2,overflow=TextOverflow.Ellipsis)
+                Text(message,style=PreferenceType.detail,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                error?.let {Text(it,style=PreferenceType.detail,color=MaterialTheme.colorScheme.error)}
                 DrawerActionRow(confirmLabel,enabled,onCancel,onConfirm,Modifier.padding(top=8.dp),destructive)
             }
         }

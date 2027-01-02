@@ -31,6 +31,7 @@ internal enum class ToolbarKey(val id: String,val label: String,val icon: Chrome
     UP("up","Up",ChromeIcon.UP,"up"),DOWN("down","Down",ChromeIcon.DOWN,"down"),LEFT("left","Left",ChromeIcon.LEFT,"left"),RIGHT("right","Right",ChromeIcon.RIGHT,"right"),
     CTRL_C("ctrl-c","Ctrl+C",controlLetter="c"),CTRL_D("ctrl-d","Ctrl+D",controlLetter="d"),CTRL_Z("ctrl-z","Ctrl+Z",controlLetter="z"),
     CTRL_L("ctrl-l","Ctrl+L",controlLetter="l"),CTRL_R("ctrl-r","Ctrl+R",controlLetter="r"),
+    FUNCTION_KEYS("function-keys","Fn",ChromeIcon.FUNCTION_KEYS),
     F1("f1","F1",terminal="f1"),F2("f2","F2",terminal="f2"),F3("f3","F3",terminal="f3"),F4("f4","F4",terminal="f4"),
     F5("f5","F5",terminal="f5"),F6("f6","F6",terminal="f6"),F7("f7","F7",terminal="f7"),F8("f8","F8",terminal="f8"),
     F9("f9","F9",terminal="f9"),F10("f10","F10",terminal="f10"),F11("f11","F11",terminal="f11"),F12("f12","F12",terminal="f12")

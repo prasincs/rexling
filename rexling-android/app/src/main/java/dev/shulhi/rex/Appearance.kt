@@ -48,35 +48,34 @@ internal class TerminalTextColors {
         return adjusted
     }
 
-    private fun readableColor(text: Int, surface: Int): Int {
-        val surfaceLuminance = luminance(surface)
-        if (contrast(luminance(text), surfaceLuminance) >= MIN_CONTRAST) return text
-        val toward = if (contrast(0.0, surfaceLuminance) >= contrast(1.0, surfaceLuminance)) 0 else 255
-        var low = 1
-        var high = 255
-        while (low < high) {
-            val amount = (low + high) / 2
-            val candidate = blend(text, toward, amount)
-            if (contrast(luminance(candidate), surfaceLuminance) >= MIN_CONTRAST) high = amount else low = amount + 1
+    companion object {
+        internal fun readableColor(text: Int, surface: Int, minimumContrast: Double = 4.5): Int {
+            val surfaceLuminance = luminance(surface)
+            if (contrast(luminance(text), surfaceLuminance) >= minimumContrast) return text
+            val toward = if (contrast(0.0, surfaceLuminance) >= contrast(1.0, surfaceLuminance)) 0 else 255
+            var low = 1
+            var high = 255
+            while (low < high) {
+                val amount = (low + high) / 2
+                val candidate = blend(text, toward, amount)
+                if (contrast(luminance(candidate), surfaceLuminance) >= minimumContrast) high = amount else low = amount + 1
+            }
+            return blend(text, toward, low)
         }
-        return blend(text, toward, low)
-    }
 
-    private fun blend(color: Int, toward: Int, amount: Int): Int {
-        fun mix(shift: Int) = (((color ushr shift) and 255) * (255 - amount) + toward * amount + 127) / 255
-        return (color and 0xff000000.toInt()) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
-    }
+        private fun blend(color: Int, toward: Int, amount: Int): Int {
+            fun mix(shift: Int) = (((color ushr shift) and 255) * (255 - amount) + toward * amount + 127) / 255
+            return (color and 0xff000000.toInt()) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
+        }
 
-    private companion object {
-        const val MIN_CONTRAST = 4.5
-        val linear = DoubleArray(256) { channel ->
+        private val linear = DoubleArray(256) { channel ->
             val value = channel / 255.0
             if (value <= .04045) value / 12.92 else ((value + .055) / 1.055).pow(2.4)
         }
-        fun luminance(color: Int) =
+        private fun luminance(color: Int) =
             .2126 * linear[(color ushr 16) and 255] + .7152 * linear[(color ushr 8) and 255] + .0722 * linear[color and 255]
 
-        fun contrast(first: Double, second: Double) =
+        private fun contrast(first: Double, second: Double) =
             (maxOf(first, second) + .05) / (minOf(first, second) + .05)
     }
 }

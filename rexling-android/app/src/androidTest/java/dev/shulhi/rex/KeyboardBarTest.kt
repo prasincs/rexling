@@ -64,7 +64,7 @@ class KeyboardBarTest {
             var shift by remember {mutableStateOf(ShiftKeyState())}
             MaterialTheme {
                 Box(Modifier.width(width).statusBarsPadding().testTag("Keyboard test area")) {
-                    KeyboardBar(controlled(),ready,false,false,shift.active,true,{},{},
+                    KeyboardBar(controlled(),ready,ControlKeyState.OFF,false,shift.active,true,{},{},
                         {shift=ShiftKeyState(latched=!shift.active)},
                         {shift=shift.press()},{shift=shift.release(it)},
                         {sent+=TerminalInput.key(it,shift=shift.active);shift=shift.consume()},onKeyboard={keyboardToggles++})
@@ -76,7 +76,7 @@ class KeyboardBarTest {
         var pasted=0;var toggles=0
         val controlled=mutableStateOf(true)
         ui.setContent {MaterialTheme {
-            KeyboardBar(controlled.value,true,false,false,false,false,{},{},{},{},{},{},onPaste={pasted++},onKeyboard={toggles++})
+            KeyboardBar(controlled.value,true,ControlKeyState.OFF,false,false,false,{},{},{},{},{},{},onPaste={pasted++},onKeyboard={toggles++})
         }}
         ui.onNodeWithContentDescription("Show keyboard").performTouchInput {longClick()}
         ui.runOnIdle {assertEquals(1,pasted);assertEquals(0,toggles)}
@@ -147,7 +147,7 @@ class KeyboardBarTest {
         val feedback=mutableListOf<HapticFeedbackType>()
         val haptics=object: HapticFeedback {override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {feedback+=hapticFeedbackType}}
         ui.setContent {CompositionLocalProvider(LocalHapticFeedback provides haptics) {MaterialTheme {Box(Modifier.width(360.dp)) {
-            KeyboardBar(true,true,false,false,false,true,{},{},{},{},{},{sent+=it},onKeyboard={})
+            KeyboardBar(true,true,ControlKeyState.OFF,false,false,true,{},{},{},{},{},{sent+=it},onKeyboard={})
         }}}}
         ui.waitForIdle();ui.mainClock.autoAdvance=false
         val arrow=ui.onNodeWithContentDescription("Arrow keys")
@@ -196,7 +196,7 @@ class KeyboardBarTest {
 
     @Test fun controlRowKeepsAllKeysWhenTheKeyboardToggleLivesInTheSidebar() {
         ui.setContent {MaterialTheme {
-            KeyboardBar(true,true,false,false,false,true,{},{},{},{},{},{sent+=it},onKeyboard=null)
+            KeyboardBar(true,true,ControlKeyState.OFF,false,false,true,{},{},{},{},{},{sent+=it},onKeyboard=null)
         }}
         ui.onNodeWithContentDescription("Hide keyboard").assertDoesNotExist()
         for(label in listOf("Escape","Control","Alt","Shift","Tab key","Arrow keys","Enter")) {
@@ -224,7 +224,7 @@ class KeyboardBarTest {
         val ready=mutableStateOf(true)
         val showTopDivider=mutableStateOf(true)
         ui.setContent {MaterialTheme {Box(Modifier.width(360.dp).testTag("Keyboard test area")) {
-            KeyboardBar(ready.value,ready.value,false,false,false,true,{},{},{},{},{},
+            KeyboardBar(ready.value,ready.value,ControlKeyState.OFF,false,false,true,{},{},{},{},{},
                 {sent+=it},readable=true,showTopDivider=showTopDivider.value,onKeyboard={})
         }}}
         val before=ui.onNodeWithTag("Keyboard test area").captureToImage().toPixelMap()
@@ -244,6 +244,35 @@ class KeyboardBarTest {
         val seamless=ui.onNodeWithTag("Keyboard test area").captureToImage().toPixelMap()
         assertEquals(before.height,seamless.height)
         for(x in 0 until seamless.width) assertEquals(seamless[0,seamless.height/2],seamless[x,0])
+    }
+
+    @Test fun expressiveKeyRowAloneUsesTheSystemKeyboardSurface() {
+        assumeTrue(Build.VERSION.SDK_INT>=31)
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            val configuration=Configuration(LocalConfiguration.current).apply {
+                uiMode=(uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                    if(dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+            }
+            CompositionLocalProvider(LocalConfiguration provides configuration) {
+                val open=WindowInsets(bottom=320)
+                Column(Modifier.width(320.dp).background(Color.Magenta).testTag("Typing rows")) {
+                    TypingControls({},true,true,null)
+                    KeyboardToolbarTheme(true,ime=open,source=open,target=open,navigation=WindowInsets(bottom=24)) {
+                        KeyboardBar(true,true,ControlKeyState.OFF,false,false,true,{},{},{},{},{},{},onKeyboard=null)
+                    }
+                }
+            }
+        }
+        for(night in listOf(false,true)) {
+            ui.runOnIdle { dark=night }
+            val expected=(if(night) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)).surfaceContainer
+            val pixels=ui.onNodeWithTag("Typing rows").captureToImage().toPixelMap()
+            val inset=with(ui.density) {12.dp.roundToPx()}
+            assertEquals(Color.Magenta,pixels[0,inset])
+            assertEquals(expected,pixels[0,pixels.height-inset])
+        }
     }
 
     @Test fun toolbarColorTracksTheKeyboardInsetsInBothDirections() {
@@ -268,7 +297,7 @@ class KeyboardBarTest {
                             KeyboardToolbarTheme(enabled,coverNavigation=true,ime=WindowInsets(bottom=keyboardBottom),
                                 source=WindowInsets(bottom=keyboardSource),target=WindowInsets(bottom=keyboardTarget),
                                 navigation=WindowInsets(bottom=24)) {
-                                KeyboardBar(true,true,false,false,false,keyboardBottom>0,{},{},{},{},{},{},
+                                KeyboardBar(true,true,ControlKeyState.OFF,false,false,keyboardBottom>0,{},{},{},{},{},{},
                                     showTopDivider=false,onKeyboard={})
                             }
                         }
@@ -321,6 +350,55 @@ class KeyboardBarTest {
         assertEquals(appSurface,toolbarColor())
         ui.runOnIdle {enabled=false;keyboardBottom=320;keyboardTarget=320}
         assertEquals(appSurface,toolbarColor())
+    }
+
+    @Test fun enablingExtraKeysRevealsTheSelectedFnShortcut() {
+        val extraKeys=mutableStateOf(false)
+        ui.setContent {
+            KeyboardBar(true,true,ControlKeyState.OFF,false,false,true,{},{},{},{},{},{},
+                onQuickActions={},onKeyboard=null,extraKeys=extraKeys)
+        }
+        ui.onNodeWithContentDescription("Show extra keys").assertIsNotDisplayed()
+        ui.runOnIdle {extraKeys.value=true}
+        ui.onNodeWithContentDescription("Hide extra keys").assertIsDisplayed().assertIsSelected().performTouchInput {click()}
+        ui.onNodeWithContentDescription("Function key F1").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Show extra keys").assertIsNotDisplayed()
+    }
+
+    @Test fun quickPanelKeepsKeyboardColorAfterImeHides() {
+        assumeTrue(Build.VERSION.SDK_INT>=Build.VERSION_CODES.S)
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        var open by mutableStateOf(false)
+        ui.setContent {
+            Box(Modifier.fillMaxSize(),contentAlignment=Alignment.BottomCenter) {
+                val config=Configuration(LocalConfiguration.current).apply {
+                    uiMode=(uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_NO
+                }
+                CompositionLocalProvider(LocalConfiguration provides config) {
+                    KeyboardToolbarTheme(true,replacingKeyboard=open,ime=WindowInsets(bottom=if(open) 0 else 320),
+                        source=WindowInsets(bottom=320),target=WindowInsets(bottom=if(open) 0 else 320),navigation=WindowInsets(bottom=0)) {
+                        Column(Modifier.testTag("Keyboard surface")) {
+                            KeyboardBar(true,true,ControlKeyState.OFF,false,false,true,{},{},{},{},{},{},
+                                quickOpen=open,onQuickActions={open=!open},onKeyboard=null,showTopDivider=false)
+                            if(open) QuickActionPanel(true,true,true,false,listOf(
+                                TerminalDrawerAction("Split right",ChromeIcon.SPLIT_RIGHT){},
+                                TerminalDrawerAction("Split below",ChromeIcon.SPLIT_BELOW){},
+                                TerminalDrawerAction("Float",ChromeIcon.FLOAT){},
+                                TerminalDrawerAction("Swap",ChromeIcon.SWITCH_SESSIONS){}
+                            ),{},{},{},{},{},{},{},{})
+                        }
+                    }
+                }
+            }
+        }
+        val toggle=ui.onNodeWithContentDescription("Quick actions")
+        toggle.assertIsNotSelected().performClick().assertIsSelected()
+        val pixels=ui.onNodeWithTag("Keyboard surface").captureToImage().toPixelMap()
+        val background=dynamicLightColorScheme(context).surfaceContainer
+        for(y in 0 until pixels.height) assertEquals(background,pixels[0,y])
+        captureExpressiveScreen("quick-panel-keyboard")
+        toggle.performClick().assertIsNotSelected()
+        ui.onNodeWithText("F1–F12").assertDoesNotExist()
     }
 
     @Test fun keyboardPopupFollowsAppThemeWhenTheToolbarMatchesALightKeyboard() {
@@ -396,10 +474,61 @@ class KeyboardBarTest {
         ui.runOnIdle {assertEquals(listOf("\r"),sent);assertEquals(0,keyboardToggles)}
         capture("hidden-chevron-default",ui.onNodeWithTag("Keyboard test area"))
     }
+    @Test fun expressiveToolbarRevealsAndSendsFunctionKeys() {
+        ui.setContent {MaterialTheme {Box(Modifier.width(360.dp).statusBarsPadding()) {
+            KeyboardBar(true,true,ControlKeyState.OFF,false,false,true,{},{},{},{},{},{sent+=it},onKeyboard=null)
+        }}}
+        ui.onNodeWithContentDescription("Terminal keys").performTouchInput {swipeRight()}
+        ui.onNodeWithContentDescription("Show extra keys").performClick()
+        for(key in listOf("F1","F12")) ui.onNodeWithContentDescription("Function key $key").performClick()
+        ui.runOnIdle {assertEquals(listOf("f1","f12"),sent)}
+        ui.onNodeWithContentDescription("Hide extra keys").performClick()
+        ui.onNodeWithContentDescription("Function key F1").assertDoesNotExist()
+    }
+    @Test fun revealedFnFormsAGroupWithQuickActions() {
+        ui.setContent {MaterialTheme {Box(Modifier.width(360.dp).statusBarsPadding()) {
+            KeyboardBar(true,true,ControlKeyState.OFF,false,false,true,{},{},{},{},{},{},onQuickActions={},onKeyboard=null)
+        }}}
+        val quick=ui.onNodeWithContentDescription("Quick actions")
+        val fn=ui.onNodeWithContentDescription("Show extra keys")
+        val row=ui.onNodeWithContentDescription("Terminal keys")
+        fun quickCorner(): Color {
+            val pixels=quick.captureToImage().toPixelMap()
+            return pixels[pixels.width/6,pixels.height/8]
+        }
+        fn.assertIsNotDisplayed()
+        val standalone=quickCorner()
+        row.performTouchInput {swipeRight()}
+        val gap=quick.getUnclippedBoundsInRoot().left-fn.assertIsDisplayed().getUnclippedBoundsInRoot().right
+        assertTrue("Fn group gap: $gap",gap in 1.dp..3.dp)
+        assertNotEquals(standalone,quickCorner())
+        fn.performClick()
+        ui.onNodeWithContentDescription("Hide extra keys").performClick()
+        fn.assertIsNotDisplayed()
+        assertEquals(standalone,quickCorner())
+    }
+
+    @Test fun optionalFnKeyReflectsAndTogglesTheSharedPanel() {
+        val panel=mutableStateOf(false)
+        ui.setContent {MaterialTheme {Box(Modifier.width(360.dp).statusBarsPadding()) {
+            KeyboardBar(true,true,ControlKeyState.OFF,false,false,true,{},{},{},{},{},{sent+=it},
+                toolbarKeys=listOf(ToolbarKey.FUNCTION_KEYS,ToolbarKey.ENTER),onKeyboard=null,extraKeys=panel)
+        }}}
+        val fn=ui.onNodeWithContentDescription("Function keys")
+        fn.assertIsNotSelected().performClick()
+        fn.assertIsSelected()
+        ui.onNodeWithContentDescription("Function key F5").performClick()
+        ui.runOnIdle {assertEquals(listOf("f5"),sent)}
+        fn.performClick().assertIsNotSelected()
+        ui.onNodeWithContentDescription("Function key F5").assertDoesNotExist()
+        ui.runOnIdle {panel.value=true}
+        fn.assertIsSelected()
+        ui.onNodeWithContentDescription("Function key F12").assertIsDisplayed()
+    }
     @Test fun hidingTheKeyboardCollapsesExtrasAndRestoresEscapeFirst() {
         val visible=mutableStateOf(true)
         ui.setContent {MaterialTheme {Box(Modifier.width(360.dp)) {
-            KeyboardBar(true,true,false,false,false,visible.value,{},{},{},{},{},{sent+=it},onKeyboard={visible.value=!visible.value})
+            KeyboardBar(true,true,ControlKeyState.OFF,false,false,visible.value,{},{},{},{},{},{sent+=it},onKeyboard={visible.value=!visible.value})
         }}}
         val initial=ui.onNodeWithContentDescription("Escape").fetchSemanticsNode().boundsInRoot
         ui.onNodeWithContentDescription("Terminal keys").performTouchInput {swipeRight()}
@@ -418,7 +547,7 @@ class KeyboardBarTest {
     @Test fun changingTheInputTargetCancelsTheJoystick() {
         val target=mutableStateOf("one")
         ui.setContent {val current=target.value;MaterialTheme {Box(Modifier.width(360.dp)) {
-            KeyboardBar(true,true,false,false,false,true,{},{},{},{},{},{sent+=current},inputKey=current,onKeyboard={})
+            KeyboardBar(true,true,ControlKeyState.OFF,false,false,true,{},{},{},{},{},{sent+=current},inputKey=current,onKeyboard={})
         }}}
         ui.mainClock.autoAdvance=false
         ui.onNodeWithContentDescription("Arrow keys").performTouchInput {down(center);moveTo(center+androidx.compose.ui.geometry.Offset(24.dp.toPx(),0f))}
@@ -468,7 +597,7 @@ class KeyboardBarTest {
         ui.setContent {RexTheme(dark.value,ThemeCatalog.defaults[if(dark.value) 0 else 1]) {
             Box(Modifier.fillMaxSize().padding(bottom=80.dp),contentAlignment=Alignment.BottomCenter) {
                 Box(Modifier.width(360.dp).testTag("Keyboard dock")) {
-                    KeyboardBar(true,true,false,false,false,true,{},{},{},{},{},{sent+=it},onKeyboard={})
+                    KeyboardBar(true,true,ControlKeyState.OFF,false,false,true,{},{},{},{},{},{sent+=it},onKeyboard={})
                 }
             }
         }}
@@ -494,7 +623,7 @@ class KeyboardBarTest {
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(top=40.dp,bottom=if(keyboardVisible.value) 220.dp else 0.dp)
                 .semantics {contentDescription="Precision joystick area"},contentAlignment=Alignment.BottomCenter) {
                 Box(Modifier.width(360.dp)) {
-                    KeyboardBar(true,true,false,false,false,keyboardVisible.value,{},{},{},{},{},{sent+=it},onKeyboard={})
+                    KeyboardBar(true,true,ControlKeyState.OFF,false,false,keyboardVisible.value,{},{},{},{},{},{sent+=it},onKeyboard={})
                 }
             }
         }}

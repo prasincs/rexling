@@ -10,7 +10,7 @@ import java.io.File
 import java.util.UUID
 
 internal data class ImageTarget(val server: String,val endpoint: String,val session: String,val block: String,
-    val navigation: Long,val serverSwitch: Long,val program: ProgramKind,val label: String)
+    val navigation: Long,val serverSwitch: Long,val program: ProgramKind,val label: String,val directory: String?=null)
 internal enum class ImagePhase { PREPARING, UPLOADING, FINISHING, SUCCESS, FAILED }
 internal data class ImageUploadStatus(val target: ImageTarget,val phase: ImagePhase,
     val progress: Float=0f,val error: String="",val retrySafe: Boolean=true)
@@ -46,10 +46,15 @@ internal class ImageUploads(private val context: Context,private val scope: Coro
     private var operation=0L
     private val directory=File(context.cacheDir,"image-uploads")
     private var preparing: File?=null
-    fun start(uri: Uri,target: ImageTarget,onCopied: ()->Unit={}): Boolean {
+    private var onInserted: (() -> Unit)?=null
+    private var onCancelled: (() -> Unit)?=null
+    fun start(uri: Uri,target: ImageTarget,onInserted: (() -> Unit)?=null,
+        onCancelled: (() -> Unit)?=null,onCopied: ()->Unit={}): Boolean {
         if(state?.phase==ImagePhase.SUCCESS) clear()
         if(state!=null) {onCopied();notice="Finish or cancel the current upload first.";return false}
         if(uri.scheme!="content") {onCopied();notice="Choose a file from your clipboard or file picker";return false}
+        this.onInserted=onInserted
+        this.onCancelled=onCancelled
         val released=java.util.concurrent.atomic.AtomicBoolean(false)
         val release={if(released.compareAndSet(false,true)) onCopied()}
         val file=File(directory,UUID.randomUUID().toString());preparing=file
@@ -97,6 +102,10 @@ internal class ImageUploads(private val context: Context,private val scope: Coro
         when(result.phase) {
             "done"->{
                 state=state?.copy(phase=ImagePhase.SUCCESS,progress=1f)
+                val complete=onInserted
+                onInserted=null
+                onCancelled=null
+                complete?.invoke()
                 delay(750)
                 if(id==operation) {job=null;clear()}
                 return
@@ -104,7 +113,7 @@ internal class ImageUploads(private val context: Context,private val scope: Coro
             "uncertain"->{state=state?.copy(phase=ImagePhase.FAILED,error=result.error,retrySafe=false);return}
             "failed"->{state=state?.copy(phase=ImagePhase.FAILED,error=result.error);return}
             "canceled"->return
-            "unsupported"->{state=state?.copy(phase=ImagePhase.FAILED,error="Update the Rex server to enable file uploads (API revision 11 or newer).");return}
+            "unsupported"->{state=state?.copy(phase=ImagePhase.FAILED,error=if(current.target.directory!=null) "This Rex server does not support folder uploads." else "Update the Rex server to enable file uploads (API revision 11 or newer).");return}
             else->error("Unexpected upload state")
         }
     }
@@ -120,6 +129,10 @@ internal class ImageUploads(private val context: Context,private val scope: Coro
     }
     private fun clear() {
         operation++;job?.cancel();job=null
+        val cancelled=onCancelled
+        onInserted=null
+        onCancelled=null
+        cancelled?.invoke()
         val files=listOfNotNull(preparing,staged?.file).distinct()
         preparing=null;staged=null;state=null
         if(files.isNotEmpty()) scope.launch(Dispatchers.IO+NonCancellable) {files.forEach {it.delete()}}

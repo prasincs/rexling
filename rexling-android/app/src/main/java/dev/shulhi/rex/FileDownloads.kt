@@ -1,11 +1,11 @@
 package dev.shulhi.rex
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LinearProgressIndicator
@@ -23,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -44,8 +44,25 @@ internal data class FileDownloadTarget(val server: ServerProfile,val session: St
     val name=path.substringAfterLast('/').takeUnless {it.isBlank() || it=="." || it==".."} ?: "Download"
 }
 
+private fun downloadMimeType(name: String): String? =
+    MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.',"").lowercase())
+
+internal data class SavedDownload(val uri: Uri,val name: String) {
+    fun viewIntent(context: Context): Intent {
+        val reported=context.contentResolver.getType(uri)
+        val type=reported?.takeUnless { it=="application/octet-stream" }
+            ?: downloadMimeType(name) ?: reported ?: "application/octet-stream"
+        return Intent(Intent.ACTION_VIEW).setDataAndType(uri,type)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+}
+
 internal class FileDownloads(private val context: Context,private val scope: CoroutineScope) {
     var prompt by mutableStateOf<FileDownloadTarget?>(null)
+    var savedDownload by mutableStateOf<SavedDownload?>(null)
+        private set
+    fun dismissSaved() { savedDownload=null }
+
     var pendingSave: FileDownloadTarget?=null
     var notice by mutableStateOf("")
     var active by mutableStateOf<FileDownloadTarget?>(null)
@@ -62,6 +79,7 @@ internal class FileDownloads(private val context: Context,private val scope: Cor
 
     fun start(target: FileDownloadTarget,destination: Uri) {
         if(active!=null) return
+        savedDownload=null
         active=target
         fraction=null
         job=scope.launch {
@@ -69,7 +87,7 @@ internal class FileDownloads(private val context: Context,private val scope: Cor
             try {
                 withContext(Dispatchers.IO) {saveFile(target,destination)}
                 saved=true
-                Toast.makeText(context,"Saved ${target.name}",Toast.LENGTH_SHORT).show()
+                savedDownload=SavedDownload(destination,target.name)
             } catch(canceled: CancellationException) {
                 throw canceled
             } catch(error: Exception) {
@@ -86,31 +104,35 @@ internal class FileDownloads(private val context: Context,private val scope: Cor
         }
     }
 
+    internal suspend fun stageFile(target: FileDownloadTarget, staged: File, limit: Long?=null, progress: (Float)->Unit={}) {
+        val request=JSONObject().put("endpoint",target.server.endpoint)
+            .put("session",target.session).put("block",target.block)
+            .put("source",target.path).put("path",staged.absolutePath).put("ref","download:${UUID.randomUUID()}")
+        if(limit!=null) request.put("byteLimit",limit)
+        val handle=NativeBridge.downloadCreate(request.toString())
+        check(handle!=0L) {"Could not start the Rex download."}
+        try {
+            while(true) {
+                val status=JSONObject(NativeBridge.downloadPoll(handle))
+                when(status.getString("phase")) {
+                    "done" -> break
+                    "unsupported" -> error("Update this Rex server to download files.")
+                    "failed","uncertain","canceled" -> error(status.optString("error").ifBlank {"Rex could not download this file."})
+                    "receiving" -> {
+                        val total=status.optLong("total")
+                        val received=status.optLong("sent")
+                        if(total>0) progress((received.toDouble()/total).toFloat().coerceIn(0f,1f))
+                    }
+                }
+                delay(100)
+            }
+        } finally {NativeBridge.downloadDestroy(handle)}
+    }
+
     private suspend fun saveFile(target: FileDownloadTarget,destination: Uri) {
         val staged=File.createTempFile("rex-download-",".part",context.cacheDir)
         try {
-            val request=JSONObject().put("endpoint",target.server.endpoint)
-                .put("session",target.session).put("block",target.block)
-                .put("source",target.path).put("path",staged.absolutePath).put("ref","download:${UUID.randomUUID()}")
-            val handle=NativeBridge.downloadCreate(request.toString())
-            check(handle!=0L) {"Could not start the Rex download."}
-            try {
-                while(true) {
-                    val status=JSONObject(NativeBridge.downloadPoll(handle))
-                    when(status.getString("phase")) {
-                        "done" -> break
-                        "unsupported" -> error("Update this Rex server to download files.")
-                        "failed","uncertain","canceled" -> error(status.optString("error").ifBlank {"Rex could not download this file."})
-                        "receiving" -> {
-                            val total=status.optLong("total")
-                            val received=status.optLong("sent")
-                            if(total>0) fraction=(received.toDouble()/total).toFloat().coerceIn(0f,1f)
-                        }
-                    }
-                    delay(100)
-                }
-            } finally {NativeBridge.downloadDestroy(handle)}
-
+            stageFile(target,staged) { fraction=it }
             val output=context.contentResolver.openOutputStream(destination)
                 ?: error("Android couldn’t open the selected destination.")
             output.use {file->
@@ -136,14 +158,14 @@ internal class FileDownloads(private val context: Context,private val scope: Cor
         if(target!=null && destination!=null) downloads.start(target,destination)
     }
     downloads.prompt?.let {target->
-        AlertDialog(onDismissRequest={downloads.prompt=null},
-            title={Text("Download from ${target.server.label}?",style=SettingsType.title)},
+        RexAlertDialog(onDismissRequest={downloads.prompt=null},
+            title={Text("Download from ${target.server.label}?",style=PreferenceType.title)},
             text={
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                     ChromeSymbol(ChromeIcon.FILE,Modifier.size(22.dp),MaterialTheme.colorScheme.onSurfaceVariant)
                     Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                        Text(target.name,style=SettingsType.section)
-                        Text(target.path,style=SettingsType.detail,fontFamily=MonoUi,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(target.name,style=PreferenceType.section)
+                        Text(target.path,style=PreferenceType.detail,fontFamily=MonoUi,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             },
@@ -151,7 +173,7 @@ internal class FileDownloads(private val context: Context,private val scope: Cor
                 downloads.prompt=null
                 beforePicker {
                     downloads.pendingSave=target
-                    val mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(target.name.substringAfterLast('.',"").lowercase())
+                    val mime=downloadMimeType(target.name)
                     val destination=Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                         .setType(mime ?: "application/octet-stream").putExtra(Intent.EXTRA_TITLE,target.name)
                     runCatching {save.launch(destination)}.onFailure {
@@ -163,7 +185,7 @@ internal class FileDownloads(private val context: Context,private val scope: Cor
             dismissButton={TextButton(onClick={downloads.prompt=null}) {Text("Cancel")}})
     }
     downloads.active?.let {target->
-        AlertDialog(onDismissRequest={},title={Text("Downloading file")},
+        RexAlertDialog(onDismissRequest={},title={Text("Downloading file")},
             text={
                 Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Text(target.name)
@@ -174,6 +196,22 @@ internal class FileDownloads(private val context: Context,private val scope: Cor
             },
             confirmButton={TextButton(onClick=downloads::cancel) {Text("Cancel")}})
     }
-    if(downloads.notice.isNotBlank()) AlertDialog(onDismissRequest={downloads.notice=""},title={Text("File download")},
+    downloads.savedDownload?.let { file ->
+        val context=LocalContext.current
+        RexAlertDialog(onDismissRequest=downloads::dismissSaved,title={Text("File saved")},
+            text={Text(file.name)},
+            confirmButton={Button(onClick={
+                downloads.dismissSaved()
+                try {
+                    context.startActivity(file.viewIntent(context))
+                } catch (_: ActivityNotFoundException) {
+                    downloads.notice="File saved. No app is available to open it."
+                } catch (_: SecurityException) {
+                    downloads.notice="File saved. Android couldn’t grant access to the viewer."
+                }
+            }) {Text("Open")}},
+            dismissButton={TextButton(onClick=downloads::dismissSaved) {Text("Done")}})
+    }
+    if(downloads.notice.isNotBlank()) RexAlertDialog(onDismissRequest={downloads.notice=""},title={Text("File download")},
         text={Text(downloads.notice)},confirmButton={TextButton(onClick={downloads.notice=""}) {Text("OK")}})
 }

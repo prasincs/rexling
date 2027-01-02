@@ -11,7 +11,7 @@ data class ProgramIdentity(val kind: ProgramKind, val label: String, val executa
         else -> false
     }
 
-    internal val supportsHorizontalScroll: Boolean get() = ProgramCatalog.iconKey(executable) == "hunk"
+    internal val supportsHorizontalScroll: Boolean get() = kind == ProgramKind.NEOVIM || ProgramCatalog.iconKey(executable) == "hunk"
 
     val title: String get() = when(kind) {
         ProgramKind.CLAUDE -> "claude"; ProgramKind.CODEX -> "codex"; ProgramKind.NEOVIM -> "nvim"
@@ -19,6 +19,10 @@ data class ProgramIdentity(val kind: ProgramKind, val label: String, val executa
         ProgramKind.NODE -> "node"; ProgramKind.SSH -> "ssh"; ProgramKind.TMUX -> "tmux"
         ProgramKind.MONITOR -> "monitor"; ProgramKind.CLOUDFLARE -> "cloudflared"; ProgramKind.TERMINAL -> label
     }
+    /** The executable is nvim, but the user-facing program name is Neovim. */
+    internal fun displayNameForTitle(resolvedTitle: String): String =
+        if (kind == ProgramKind.NEOVIM && resolvedTitle.equals("nvim", ignoreCase = true)) label else resolvedTitle
+
     /** Shell OSC titles usually describe cwd; keep the executable name above the directory. */
     private val isShell: Boolean get() = kind == ProgramKind.TERMINAL &&
         label.lowercase(Locale.ROOT).removeSuffix(".exe") in shellNames
@@ -39,6 +43,7 @@ data class ProgramIdentity(val kind: ProgramKind, val label: String, val executa
         private val defaultTitle = Regex("(?:(?:Window|Tab|Block)[ _:-]+[0-9a-f]+(?:-[0-9a-f]+)*|Terminal \\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", RegexOption.IGNORE_CASE)
         private fun genericTitle(value: String): Boolean = value.isBlank() ||
             value.lowercase(Locale.ROOT) in setOf("shell", "terminal", "window") || defaultTitle.matches(value)
+        val Files = ProgramIdentity(ProgramKind.TERMINAL, "Files", "com.superlogical.fs.browser")
         val Terminal = ProgramIdentity(ProgramKind.TERMINAL, "Terminal")
         val Loading = ProgramIdentity(ProgramKind.TERMINAL,"Loading…",pending=true)
         fun resolve(candidates: List<String>): ProgramIdentity {

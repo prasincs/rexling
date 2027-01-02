@@ -44,6 +44,40 @@ class PanelReorderTest {
     private fun finish(list: SemanticsNodeInteraction) {
         list.performTouchInput {up()};ui.mainClock.advanceTimeBy(500);ui.waitForIdle()
     }
+    private fun dragFirstPastLast(first: String, last: String) {
+        val source = ui.onNodeWithText(first)
+        val distance = ui.onNodeWithText(last).fetchSemanticsNode().boundsInRoot.center.y -
+            source.fetchSemanticsNode().boundsInRoot.center.y
+        source.performTouchInput {
+            down(center)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100)
+            moveBy(Offset(0f, distance + 10f))
+            up()
+        }
+    }
+
+    @Test fun reorderInDockPanePopup() {
+        show()
+        dragFirstPastLast("Pane A", "Pane C")
+        ui.runOnIdle {
+            assertEquals(listOf("pane:w0:a:null"), moves)
+            assertTrue(actions.isEmpty())
+        }
+    }
+
+    @Test fun reorderInDockTabsPopup() {
+        val tabs = listOf("One", "Two", "Three").map { WindowItem(it, it, emptyList()) }
+        ui.setContent { RexTheme(false, ThemeCatalog.defaults[1]) {
+            ExpressiveTabs(tabs, "One", AppState(), { 0 }, { actions += it }, {}, {}, {}, {}, {},
+                onMove = { id, before -> moves += "$id:$before"; true })
+        } }
+        dragFirstPastLast("One", "Three")
+        ui.runOnIdle {
+            assertEquals(listOf("One:null"), moves)
+            assertTrue(actions.isEmpty())
+        }
+    }
+
     @Test fun draggingAPaneKeepsSelectionAndUsesItsWindowAndStableId() {
         show()
         val layout=windows.value.first().layout

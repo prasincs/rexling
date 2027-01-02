@@ -73,18 +73,18 @@ import java.net.URI
             Image(painterResource(R.drawable.rexlink_dinosaur),contentDescription=null,modifier=Modifier.size(120.dp))
             Spacer(Modifier.height(16.dp))
             Text("Welcome to Rexling",Modifier.semantics {heading()},
-                style=SettingsType.title.copy(fontSize=26.sp,lineHeight=31.sp),textAlign=TextAlign.Center)
+                style=PreferenceType.title.copy(fontSize=26.sp,lineHeight=31.sp),textAlign=TextAlign.Center)
             Spacer(Modifier.height(8.dp))
             Text(if(canScan) "Scan the QR code in Rex’s Tailscale settings or enter your host address."
                 else "Enter your Rex host address to get started.",
-                style=SettingsType.body,color=colors.onSurfaceVariant,textAlign=TextAlign.Center)
+                style=PreferenceType.body,color=colors.onSurfaceVariant,textAlign=TextAlign.Center)
             Spacer(Modifier.height(24.dp))
             if(canScan) {
                 Button(onClick=onScan,modifier=Modifier.heightIn(min=48.dp)) {ScanServerLabel()}
                 Spacer(Modifier.height(4.dp))
-                TextButton(onClick=onAdd) {Text(manualLabel,style=SettingsType.section,textAlign=TextAlign.Center)}
+                TextButton(onClick=onAdd) {Text(manualLabel,style=PreferenceType.section,textAlign=TextAlign.Center)}
             } else Button(onClick=onAdd,modifier=Modifier.heightIn(min=48.dp)) {
-                Text(manualLabel,style=SettingsType.section,textAlign=TextAlign.Center)
+                Text(manualLabel,style=PreferenceType.section,textAlign=TextAlign.Center)
             }
         }
         if(onSettings!=null) ChromeButton(ChromeIcon.SETTINGS,"Settings",
@@ -112,12 +112,12 @@ import java.net.URI
     if(!editor) SettingsDrawer("Remote hosts","Close remote hosts",onDismiss,hazeState,
         onBack=onDismiss,backDescription="Back from remote hosts",showClose=false,
         scrollUnderHeader=true,headerActions={
-        ChromeButton(ChromeIcon.ADD,"Add remote host") {editingId=null;editor=true}
+        HostHeaderAction(ChromeIcon.ADD,"Add remote host") {editingId=null;editor=true}
     }) {
         LazyColumn(Modifier.fillMaxWidth().weight(1f,fill=false).heightIn(max=560.dp),state=scroll,
             contentPadding=PaddingValues(start=16.dp,end=16.dp,top=LocalSettingsHeaderInset.current+8.dp,bottom=28.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             if(model.servers.isEmpty()) item {
-                Text("Add a remote host to get started.",Modifier.padding(vertical=12.dp),style=SettingsType.paneDetail,
+                Text("Add a remote host to get started.",Modifier.padding(vertical=12.dp),style=PreferenceType.paneDetail,
                     color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             items(model.servers,key={it.id}) {server->
@@ -144,6 +144,15 @@ import java.net.URI
     }
 }
 
+@Composable private fun HostHeaderAction(icon: ChromeIcon,label: String,enabled: Boolean=true,onClick: ()->Unit) {
+    ExpressiveIcon(icon,label,onClick,Modifier.padding(end=8.dp).size(40.dp),
+        fill=MaterialTheme.colorScheme.surfaceVariant,enabled=enabled,shape=CircleShape,iconSize=20.dp)
+}
+
+@Composable private fun HostEditorDivider() {
+    SettingsDivider()
+}
+
 @Composable internal fun ServerDrawerRow(
     server: ServerProfile,status: ServerStatus,selected: Boolean,unread: Boolean,working: Boolean,
     onEdit: ()->Unit,
@@ -161,7 +170,7 @@ import java.net.URI
     val accessibilityStatus=listOfNotNull(connection,"Viewing".takeIf {selected},"Working".takeIf {working},
         "Unread activity".takeIf {unread}).joinToString(", ")
     val labelColor=if(inactive && !selected) colors.onSurfaceVariant else colors.onSurface
-    val rowBackground=colors.surfaceVariant.copy(alpha=if(selected) .8f else .35f).compositeOver(colors.surface)
+    val rowBackground=if(selected) colors.surfaceContainerHighest else colors.surfaceVariant
     val dark=LocalTerminalPalette.current.dark
     val connectionColor=when {
         status.connected -> if(dark) Color(0xff73cd87) else Color(0xff217638)
@@ -170,7 +179,7 @@ import java.net.URI
         else -> colors.outline
     }
     Row(Modifier.fillMaxWidth().heightIn(min=64.dp)
-        .clip(RoundedCornerShape(12.dp))
+        .clip(MaterialTheme.shapes.large)
         .background(rowBackground)
         // Let a horizontal drag cancel the row tap.
         .pointerInput(Unit) {detectHorizontalDragGestures {_,_->}}
@@ -181,8 +190,7 @@ import java.net.URI
         }
         .padding(start=8.dp,end=12.dp,top=10.dp,bottom=10.dp),verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.width(3.dp).height(22.dp)
-            .then(if(selected) Modifier.background(colors.primary,RoundedCornerShape(2.dp)) else Modifier))
+
         Box(Modifier.size(36.dp),contentAlignment=Alignment.Center) {
             Box(Modifier.size(22.dp)) {
                 ServerGlyph(server.icon,Modifier.matchParentSize(),if(selected || working) colors.primary else labelColor,
@@ -193,29 +201,29 @@ import java.net.URI
         }
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(1.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                Text(server.label,Modifier.weight(1f),style=SettingsType.paneTitle,
-                    color=if(selected) colors.primary else labelColor,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Text(server.label,Modifier.weight(1f),style=PreferenceType.paneTitle,
+                    color=labelColor,maxLines=1,overflow=TextOverflow.Ellipsis)
                 if(!status.connected && (feedback!=null || status.phase=="paused")) {
-                    Text(connection,Modifier.widthIn(max=118.dp),style=SettingsType.paneDetail,
+                    Text(connection,Modifier.widthIn(max=118.dp),style=PreferenceType.paneDetail,
                         color=if(failed) colors.error else colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
             }
-            Text(server.endpoint,style=SettingsType.paneDetail,fontFamily=MonoUi,color=colors.onSurfaceVariant,
+            Text(server.endpoint,style=PreferenceType.paneDetail,fontFamily=MonoUi,color=colors.onSurfaceVariant,
                 maxLines=1,overflow=TextOverflow.Ellipsis)
             if(status.connected && status.version.isNotBlank()) {
-                Text("Rex ${status.version}",style=SettingsType.paneDetail,color=colors.onSurfaceVariant,
+                Text("Rex ${status.version}",style=PreferenceType.paneDetail,color=colors.onSurfaceVariant,
                     maxLines=1,overflow=TextOverflow.Ellipsis)
             }
             if(feedback!=null && feedback.kind.failed && onRetry!=null) {
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Text(feedback.detail.orEmpty(),Modifier.weight(1f),style=SettingsType.paneDetail,
+                    Text(feedback.detail.orEmpty(),Modifier.weight(1f),style=PreferenceType.paneDetail,
                         color=colors.error,maxLines=2,overflow=TextOverflow.Ellipsis)
                     OutlinedButton(onClick=onRetry,contentPadding=PaddingValues(horizontal=12.dp)) {
-                        Text("Retry",style=SettingsType.paneDetail)
+                        Text("Retry",style=PreferenceType.row)
                     }
                 }
             } else feedback?.detail?.let {detail->
-                Text(detail,style=SettingsType.paneDetail,color=if(failed) colors.error else colors.onSurfaceVariant,
+                Text(detail,style=PreferenceType.paneDetail,color=if(failed) colors.error else colors.onSurfaceVariant,
                     maxLines=2,overflow=TextOverflow.Ellipsis)
             }
         }
@@ -245,7 +253,7 @@ import java.net.URI
     val tailnetConnected=tailnetState=="Running"
     val savedKey=remember(server?.endpoint) {NetworkSettings.selectedKey(server?.endpoint.orEmpty())}
     var name by rememberSaveable(server?.id) {mutableStateOf(server?.label.orEmpty())}
-    var endpoint by rememberSaveable(server?.id) {mutableStateOf(server?.endpoint.orEmpty())}
+    var endpoint by remember(server?.id) {mutableStateOf(server?.endpoint.orEmpty())}
     var icon by rememberSaveable(server?.id) {mutableStateOf(server?.icon ?: ServerIcon.GLOBE)}
     var error by remember {mutableStateOf<String?>(null)}
     var nameError by remember {mutableStateOf<String?>(null)}
@@ -265,8 +273,12 @@ import java.net.URI
     val colors=MaterialTheme.colorScheme
     val address=remember(endpoint) {runCatching {ServerProfile.normalizeEndpoint(endpoint)}}
     val normalized=address.getOrNull()
+    val invitation=adding && endpoint.trim().startsWith("rex://pair?")
+    val paired=normalized?.startsWith("pair://")==true
+    var pairCode by remember {mutableStateOf<String?>(null)}
+    var pairJob by remember {mutableStateOf<kotlinx.coroutines.Job?>(null)}
     val addressError=address.exceptionOrNull()?.message
-        ?.takeIf {addressEdited && !addressFocused && endpoint.isNotBlank()}
+        ?.takeIf {!invitation && addressEdited && !addressFocused && endpoint.isNotBlank()}
     val ssh=normalized?.startsWith("ssh://")==true
     val reachable=status.connected && normalized!=null && normalized==server?.endpoint &&
         route==savedRoute && (route!=ServerNetworkRoute.BUILTIN || tailnet==savedTailnet) && (!ssh || selectedKey==savedKey)
@@ -338,13 +350,60 @@ import java.net.URI
         }
     }
 
+    fun pair(raw: String) {
+        if(busy) return
+        busy=true
+        error=null
+        pairJob=scope.launch {
+            try {
+                val reply=NetworkSettings.requestPair(raw.trim())
+                reply.optString("error").takeIf {it.isNotBlank()}?.let {throw IllegalArgumentException(it)}
+                val target=reply.getString("endpoint")
+                validateEndpoint(target)?.let {throw IllegalArgumentException(it)}
+                val label=name.ifBlank {reply.optString("name").take(64).filterNot(Char::isISOControl).ifBlank {"Rex host"}}
+                val profile=ServerProfile.create(label,target,icon=icon)
+                val credential=reply.getJSONObject("credential")
+                if(name.isBlank()) name=profile.label
+                pairCode=reply.getString("code")
+                val approved=kotlinx.coroutines.withTimeoutOrNull(120_000L) {
+                    while(!NetworkSettings.pairApproved(credential)) delay(1500)
+                    true
+                } ?: false
+                check(approved) {"Pairing timed out. Create a fresh invitation and try again."}
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    NetworkSettings.storePair(target,credential)
+                    try {
+                        onSave(profile.label,target,icon)?.let {throw IllegalStateException(it)}
+                    } catch(failure: Exception) {
+                        NetworkSettings.storePair(target,null)
+                        throw failure
+                    }
+                }
+                onClose()
+            } catch(cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch(failure: Exception) {
+                error=failure.message ?: "Pairing failed"
+            } finally {
+                pairCode=null
+                busy=false
+                pairJob=null
+            }
+        }
+    }
+
     val canScan=adding && hasQrCamera()
     val focus=LocalFocusManager.current
     val scanner=rememberLauncherForActivityResult(ScanContract()) {result->
         val payload=result.contents ?: return@rememberLauncherForActivityResult
+        if(payload.trim().startsWith("rex://pair?")) {
+            endpoint=payload.trim()
+            pair(endpoint)
+            return@rememberLauncherForActivityResult
+        }
         val address=scannedServerAddress(payload)
         if(address==null) {
-            error="Use the address QR code from Rex’s Tailscale settings."
+            error="Scan a Rex pairing invitation or a host address QR code."
         } else {
             val host=URI(address).host
             if(name.isBlank()) name=host.substringBefore('.').take(64)
@@ -357,7 +416,7 @@ import java.net.URI
         focus.clearFocus()
         error=null
         scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-            .setPrompt("Scan the Rex Tailscale QR code").setBeepEnabled(false).setOrientationLocked(false))
+            .setPrompt("Scan a Rex host QR code").setBeepEnabled(false).setOrientationLocked(false))
     }
     var openedScanner by rememberSaveable {mutableStateOf(false)}
     LaunchedEffect(scanOnOpen,canScan) {
@@ -380,13 +439,13 @@ import java.net.URI
     SettingsDrawer(if(adding) "Add remote host" else "Edit remote host","Close remote host editor",onClose,
         onBack=onClose,backDescription=if(adding) "Back from Add remote host" else "Back to remote hosts",
         surfaceColor=colors.surface,showClose=false,dismissEnabled=!busy,headerActions={
-            if(canScan) ChromeButton(ChromeIcon.SCAN_QR,"Pair via QR Code",enabled=!busy,onClick=::scan)
+            if(canScan) HostHeaderAction(ChromeIcon.SCAN_QR,"Pair via QR Code",enabled=!busy,onClick=::scan)
         }) {
         Column(Modifier.fillMaxWidth().weight(1f,fill=false).heightIn(max=560.dp).settingsVerticalScroll(scroll)
             .padding(horizontal=16.dp).padding(top=6.dp,bottom=12.dp),
             verticalArrangement=Arrangement.spacedBy(16.dp)) {
-            if(adding) Text("Connect to Rex with a host address.",Modifier.fillMaxWidth(),
-                style=SettingsType.body,color=colors.onSurfaceVariant,textAlign=TextAlign.Center)
+            if(adding) Text("Paste a host address or a Rex pairing invitation.",Modifier.fillMaxWidth(),
+                style=PreferenceType.body,color=colors.onSurfaceVariant,textAlign=TextAlign.Center)
 
             val fieldColors=TextFieldDefaults.colors(
                 focusedContainerColor=Color.Transparent,unfocusedContainerColor=Color.Transparent,
@@ -398,27 +457,35 @@ import java.net.URI
                 Column {
                     TextField(endpoint,{endpoint=it;addressEdited=true;error=null},
                         Modifier.fillMaxWidth().onFocusChanged {addressFocused=it.isFocused},
-                        label={Text("Host address")},enabled=!busy,singleLine=true,colors=fieldColors,
+                        visualTransformation=if(invitation) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                        label={Text(if(invitation) "Pairing invitation" else "Host address")},enabled=!busy && (adding || !paired),singleLine=true,colors=fieldColors,
                         isError=addressError!=null || urlState is ServerUrlCheck.Error || urlState==ServerUrlCheck.SshHostKeyChanged,
-                        textStyle=SettingsType.body.copy(fontFamily=MonoUi),
+                        textStyle=PreferenceType.body.copy(fontFamily=MonoUi),
                         keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri),
-                        placeholder={Text("https://host.tailnet.ts.net",style=SettingsType.detail,fontFamily=MonoUi)})
-                    HorizontalDivider(Modifier.padding(horizontal=16.dp),color=colors.outlineVariant.copy(alpha=.55f))
+                        placeholder={Text("https://host.tailnet.ts.net",style=PreferenceType.detail,fontFamily=MonoUi)})
+                    HostEditorDivider()
                     Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp)) {
                         val formError=error ?: addressError
                         if(formError!=null) HostFormError(formError)
+                        else if(pairCode!=null) {
+                            Text(pairCode.orEmpty().chunked(3).joinToString("\u00a0"),
+                                modifier=Modifier.fillMaxWidth().padding(bottom=4.dp),textAlign=TextAlign.Center,
+                                fontFamily=MonoUi,fontSize=24.sp,
+                                lineHeight=30.sp,letterSpacing=1.sp,fontWeight=FontWeight.Medium)
+                            Text("Match this code in Rex on the host and approve this device.",style=PreferenceType.body)
+                        } else if(invitation) Text(if(busy) "Contacting Rex…" else "Ready to pair",style=PreferenceType.body)
                         else ServerUrlStatus(urlState,onRetry={
                             urlCheck=ServerUrlCheck.Checking
                             retryCheck++
                         },canRetry=!busy && (route!=ServerNetworkRoute.BUILTIN || tailnetConnected))
                         if(urlState==ServerUrlCheck.LocalNetworkPermission) {
                             TextButton(enabled=!busy,onClick={requestLocalNetwork({error=null},{error="Local network access was denied. Allow it to check this host."})}) {
-                                Text("Allow local network access",style=SettingsType.section)
+                                Text("Allow local network access",style=PreferenceType.section)
                             }
                         }
                         if(!advanced && normalized!=null && route==ServerNetworkRoute.BUILTIN && !tailnetConnected) {
                             TextButton(enabled=!busy,onClick=::openTailnet) {
-                                Text("Set up",style=SettingsType.section)
+                                Text("Set up",style=PreferenceType.section)
                             }
                         }
                     }
@@ -429,20 +496,20 @@ import java.net.URI
                 Row(Modifier.fillMaxWidth().padding(start=12.dp),verticalAlignment=Alignment.CenterVertically) {
                     ServerIconPicker(icon,compact=true,enabled=!busy) {icon=it}
                     TextField(name,{name=it;nameError=null;error=null},Modifier.weight(1f),label={Text("Name")},singleLine=true,
-                        enabled=!busy,isError=nameError!=null,textStyle=SettingsType.body,colors=fieldColors)
+                        enabled=!busy,isError=nameError!=null,textStyle=PreferenceType.body,colors=fieldColors)
                 }
                 nameError?.let {message->
                     Box(Modifier.padding(start=16.dp,end=16.dp,bottom=10.dp)) {HostFormError(message)}
                 }
             }
 
-            SettingsCard(Modifier.fillMaxWidth(),compact=false) {
+            if(!invitation && !paired) SettingsCard(Modifier.fillMaxWidth(),compact=false) {
                 Column {
                     SettingsDisclosureHeader("Advanced",advanced,!busy,subtitle=route.label) {advanced=!advanced}
                     if(advanced) {
-                        HorizontalDivider(Modifier.padding(horizontal=16.dp),color=colors.outlineVariant.copy(alpha=.55f))
+                        HostEditorDivider()
                         Column(Modifier.selectableGroup().padding(top=10.dp,bottom=4.dp)) {
-                            Text("Connection network",Modifier.padding(horizontal=16.dp),style=SettingsType.section)
+                            Text("Connection network",Modifier.padding(horizontal=16.dp),style=PreferenceType.section)
                             for(choice in ServerNetworkRoute.entries) {
                                 val selected=route==choice
                                 val builtIn=choice==ServerNetworkRoute.BUILTIN
@@ -457,10 +524,10 @@ import java.net.URI
                                     RadioButton(selected,onClick=null,enabled=!busy)
                                     Column(Modifier.weight(1f).alignBy(statusBaseline).padding(vertical=6.dp),
                                         verticalArrangement=Arrangement.spacedBy(2.dp)) {
-                                        Text(choice.label,style=SettingsType.row)
+                                        Text(choice.label,style=PreferenceType.row)
                                         Text(if(builtIn) "Use a tailnet IP or device name."
                                             else "Use this phone’s network and existing VPN.",
-                                            style=SettingsType.detail,color=colors.onSurfaceVariant)
+                                            style=PreferenceType.detail,color=colors.onSurfaceVariant)
                                     }
                                     if(showTailscaleAction) {
                                         ServerEditorTailscaleStatus(tailnetState,!busy,
@@ -470,7 +537,7 @@ import java.net.URI
                             }
                         }
                         if(ssh) {
-                            HorizontalDivider(Modifier.padding(horizontal=16.dp),color=colors.outlineVariant.copy(alpha=.55f))
+                            HostEditorDivider()
                             Box(Modifier.padding(horizontal=12.dp,vertical=8.dp)) {
                                 SshKeyEditor(selectedKey,enabled=!busy) {selectedKey=it}
                             }
@@ -496,11 +563,11 @@ import java.net.URI
                 }
             }
         }
-        Button(onClick={save()},enabled=normalized!=null && !busy,
+        Button(onClick={if(invitation && busy) pairJob?.cancel() else if(invitation) {focus.clearFocus();pair(endpoint)} else save()},enabled=invitation || (normalized!=null && !busy && (!paired || server?.endpoint==normalized)),
             modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp).padding(top=4.dp,bottom=16.dp).heightIn(min=48.dp)) {
-            Text(if(adding) {
+            Text(if(invitation) {if(busy) "Cancel pairing" else "Pair"} else if(adding) {
                 if(busy) "Connecting…" else "Connect"
-            } else if(busy) "Saving…" else "Save",style=SettingsType.row)
+            } else if(busy) "Saving…" else "Save",style=PreferenceType.row)
         }
     }
     if(server!=null) confirmation?.let {action->
@@ -533,16 +600,16 @@ import java.net.URI
         Box(touchTarget,contentAlignment=Alignment.BottomEnd) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 HostReadyLabel()
-                Text(action,style=SettingsType.detail.copy(fontWeight=FontWeight.SemiBold),color=actionTint)
+                Text(action,style=PreferenceType.detail.copy(fontWeight=FontWeight.SemiBold),color=actionTint)
             }
         }
         return
     }
     Column(touchTarget,verticalArrangement=Arrangement.spacedBy(2.dp,Alignment.CenterVertically),
         horizontalAlignment=Alignment.End) {
-        if(state!="Off") Text(tailscaleStatusLabel(state),style=SettingsType.detail,
+        if(state!="Off") Text(tailscaleStatusLabel(state),style=PreferenceType.detail,
             color=colors.onSurfaceVariant,textAlign=TextAlign.End)
-        Text(action,style=SettingsType.detail,color=actionTint,textAlign=TextAlign.End)
+        Text(action,style=PreferenceType.detail,color=actionTint,textAlign=TextAlign.End)
     }
 }
 
@@ -550,7 +617,7 @@ import java.net.URI
     val green=hostSuccessTint()
     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
         HostSuccessCheck(green)
-        Text("Ready",style=SettingsType.detail,color=green)
+        Text("Ready",style=PreferenceType.detail,color=green)
     }
 }
 
@@ -569,11 +636,11 @@ import java.net.URI
         horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.Top) {
         Box(Modifier.padding(top=2.dp).size(15.dp).border(1.dp,colors.error,CircleShape),
             contentAlignment=Alignment.Center) {
-            Text("!",style=SettingsType.detail,color=colors.error,modifier=Modifier.clearAndSetSemantics {})
+            Text("!",style=PreferenceType.detail,color=colors.error,modifier=Modifier.clearAndSetSemantics {})
         }
         Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
-            Text(title,style=SettingsType.section,color=colors.error)
-            detail?.let {Text(it,style=SettingsType.detail,color=colors.onSurfaceVariant)}
+            Text(title,style=PreferenceType.section,color=colors.error)
+            detail?.let {Text(it,style=PreferenceType.detail,color=colors.onSurfaceVariant)}
         }
     }
 }
@@ -582,19 +649,19 @@ import java.net.URI
     val colors=MaterialTheme.colorScheme
     val green=hostSuccessTint()
     when(status) {
-        ServerUrlCheck.Editing -> Text("HTTPS address or ssh://user@host",style=SettingsType.detail)
+        ServerUrlCheck.Editing -> Text("HTTPS address or ssh://user@host",style=PreferenceType.detail)
         ServerUrlCheck.SshHostKeyChanged -> HostFormError("SSH host key changed",
             "Verify the new fingerprint with your host before connecting.")
         is ServerUrlCheck.Error -> {
             HostFormError("Can’t reach host","${status.reason}. ${serverCheckAdvice(status.reason)}")
-            if(canRetry) TextButton(onClick=onRetry) {Text("Retry check",style=SettingsType.section)}
+            if(canRetry) TextButton(onClick=onRetry) {Text("Retry check",style=PreferenceType.section)}
         }
         else -> Row(Modifier.semantics {liveRegion=LiveRegionMode.Polite},
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             when(status) {
                 ServerUrlCheck.Checking -> {
                     CircularProgressIndicator(Modifier.size(14.dp),strokeWidth=1.5.dp,color=colors.onSurfaceVariant)
-                    Text("Checking…",style=SettingsType.detail,color=colors.onSurfaceVariant)
+                    Text("Checking…",style=PreferenceType.detail,color=colors.onSurfaceVariant)
                 }
                 is ServerUrlCheck.Reachable -> {
                     HostSuccessCheck(green)
@@ -603,10 +670,10 @@ import java.net.URI
                         if(status.version.isNotBlank()) withStyle(SpanStyle(color=colors.onSurfaceVariant)) {
                             append(" · Rex ${status.version}")
                         }
-                    },style=SettingsType.detail)
+                    },style=PreferenceType.detail)
                 }
-                ServerUrlCheck.VerifySshHost -> Text("Verify the SSH fingerprint when connecting",style=SettingsType.detail)
-                ServerUrlCheck.LocalNetworkPermission -> Text("Local network access is needed to check this host",style=SettingsType.detail)
+                ServerUrlCheck.VerifySshHost -> Text("Verify the SSH fingerprint when connecting",style=PreferenceType.detail)
+                ServerUrlCheck.LocalNetworkPermission -> Text("Local network access is needed to check this host",style=PreferenceType.detail)
                 else -> Unit
             }
         }

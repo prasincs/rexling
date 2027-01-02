@@ -11,9 +11,9 @@ data class SessionTab(val id: String,val label: String,val block: String,val pan
 }
 data class SidebarTabResult(val request: Long,val error: String)
 data class SessionDetail(val attachment: String, val tabs: Int, val panes: Int,val tabItems: List<SessionTab>?=null)
-data class BlockItem(val id: String, val label: String)
+data class BlockItem(val id: String, val label: String, val host: String="")
 data class WindowItem(val id: String, val label: String, val blocks: List<BlockItem>,val layout: List<PanePlacement> = emptyList(),val splits: List<PaneSplitLine> = emptyList(),
-    /** The pane Rex shows over the whole window, or blank. */ val zoomed: String="")
+    /** The pane Rex shows over the whole window, or blank. */ val zoomed: String="", val fileBrowsers: List<BlockItem> = emptyList())
 data class TerminalScroll(val total: Long=0,val offset: Long=0,val visible: Long=0) {
     val available: Long get()=(total-visible).coerceAtLeast(0)
     val below: Long get()=(available-offset).coerceAtLeast(0)
@@ -69,6 +69,7 @@ data class AppState(
     val directories: Map<String, String> = emptyMap(),
     val mirrorWaiting: Set<String> = emptySet(),
     val previewFrames: Map<String, TerminalScreen> = emptyMap(), val sessionDetails: Map<String, SessionDetail> = emptyMap(),
+    internal val sessionTabsLoading: Boolean = false,
     internal val paneCatalog: PaneCatalogSnapshot? = null, internal val paneCatalogLoading: Boolean = false,
     val revision: Long = 0, val phase: String = "disconnected", val endpoint: String = "",
     internal val clipboardWrite: TerminalClipboardWrite?=null,
@@ -90,7 +91,10 @@ data class AppState(
     internal val sidebarTabResult: SidebarTabResult?=null,
     internal val cachedPrograms: Set<String> = emptySet(),
     internal val awaitingPaneSelection: Boolean = false,
+    internal val resumingTerminalStream: Boolean = false,
     internal val otherOwnedBlocks: Set<String> = emptySet(),
+    /** The pane is shown for a focus move the user didn't make, or in place of a closed one. */
+    internal val followed: Boolean = false,internal val focusMoved: Boolean = false,
 ) {
     val connected: Boolean get() = phase == "connected"
     companion object {
@@ -110,9 +114,11 @@ data class AppState(
                 programs = root.optJSONObject("programs")?.let { programs -> programs.keys().asSequence().associateWith { id ->
                     ProgramIdentity.resolve(programs.optJSONArray(id).objects { it as String })
                 } } ?: emptyMap(),
+                resumingTerminalStream=root.optBoolean("resumingTerminalStream"),
                 staleSession=root.optString("staleSession"), awaitingPaneSelection=root.optBoolean("awaitingPaneSelection"),
                 mirrorWaiting=root.optJSONArray("mirrorWaiting").objects {it as String}.toSet(),
                 otherOwnedBlocks=root.optJSONArray("otherOwnedBlocks").objects {it as String}.toSet(),
+                followed=root.optBoolean("followed"),focusMoved=root.optBoolean("focusMoved"),
                 previewFrames = root.optJSONObject("previews")?.let { frames -> frames.keys().asSequence().associateWith { TerminalScreen.parse(frames.getJSONObject(it)) } } ?: emptyMap(),
                 sessionDetails = root.optJSONObject("sessionDetails")?.let { details -> details.keys().asSequence().associateWith { key ->
                     val d=details.getJSONObject(key)
@@ -126,6 +132,7 @@ data class AppState(
                     }
                     SessionDetail(d.optString("attachment"),d.optInt("tabs"),d.optInt("panes"),tabs)
                 } } ?: emptyMap(),
+                sessionTabsLoading=root.optBoolean("sessionTabsLoading"),
                 paneCatalog=root.optJSONObject("paneCatalog")?.let(PaneCatalogSnapshot::parse),paneCatalogLoading=root.optBoolean("paneCatalogLoading"),
                 revision = root.optLong("revision"), navigationId = root.optLong("navigationId"),tabMoveId=root.optLong("tabMoveId"),paneMoveId=root.optLong("paneMoveId"),connectionEpoch=root.optLong("connectionEpoch"),otherOwner=root.optBoolean("otherOwner"),attentionCount=root.optInt("attentionCount").coerceIn(0,1024), phase = root.optString("phase", "disconnected"),
                 clipboardWrite=root.optJSONObject("clipboard")?.let {TerminalClipboardWrite(it.optLong("serial"),it.optString("text"),it.optString("block"),it.optLong("connection"),it.optLong("navigation"),it.optBoolean("local"))},
@@ -148,13 +155,17 @@ data class AppState(
                 windows = root.optJSONArray("windows").objects { value ->
                     val w = value as JSONObject
                     val blocks=w.optJSONArray("blocks").objects { item ->
-                        val b = item as JSONObject; BlockItem(b.getString("id"), b.optString("label", "Terminal"))
+                        val b = item as JSONObject; BlockItem(b.getString("id"), b.optString("label", "Terminal"), b.optString("host"))
                     }
                     val ids=blocks.mapTo(hashSetOf()) {it.id}
                     val layout=w.optJSONArray("layout").objects {PanePlacement.parse(it as? JSONObject)}.filterNotNull()
                         .filter {it.id in ids}.sortedBy {it.layer}.asReversed().distinctBy {it.id}.asReversed()
                     val splits=w.optJSONArray("splits").objects {PaneSplitLine.parse(it as? JSONObject)}.filterNotNull()
-                    WindowItem(w.optString("id"), w.optString("label", "Window"),blocks,layout,splits,w.optString("zoomed"))
+                    WindowItem(w.optString("id"), w.optString("label", "Window"),blocks,layout,splits,w.optString("zoomed"),
+                        w.optJSONArray("browsers").objects { item ->
+                            val browser = item as JSONObject
+                            BlockItem(browser.getString("id"), browser.optString("label").ifBlank { "Files" })
+                        })
                 },
                 selectedSession = root.optString("selectedSession"), selectedBlock = root.optString("selectedBlock"),
                 controlled = root.optBoolean("controlled"), creating = root.optBoolean("creating"), screen = root.optJSONObject("screen")?.let(TerminalScreen::parse),
@@ -214,6 +225,14 @@ object TerminalInput {
         val input=if(control && name=="backspace") "\b" else sequence
         return if(alt) "\u001b$input" else input
     }
+}
+
+internal enum class ControlKeyState {
+    OFF, NEXT, LOCKED;
+
+    val active: Boolean get()=this!=OFF
+    fun tap()=if(active) OFF else NEXT
+    fun consume()=if(this==NEXT) OFF else this
 }
 
 /** A short tap latches one Shift; holding keeps it active until release. */

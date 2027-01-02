@@ -73,10 +73,10 @@ private fun editableTerminalLabel(label: String)=label.takeUnless {
                     }
                     if(showPicker) Box {
                         OutlinedButton(onClick={picker=true},enabled=enabled && anchors.isNotEmpty()) {
-                            Text(selected?.let(::title) ?: "No docked pane in this tab",style=SettingsType.detail,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            Text(selected?.let(::title) ?: "No docked pane in this tab",style=SettingsType.row,maxLines=1,overflow=TextOverflow.Ellipsis)
                         }
                         DropdownMenu(picker,{picker=false}) {
-                            anchors.forEach {block->DropdownMenuItem(text={Text(title(block),style=SettingsType.detail)},onClick={choose(block.id)})}
+                            anchors.forEach {block->DropdownMenuItem(text={Text(title(block),style=WorkspaceType.menu)},onClick={choose(block.id)})}
                         }
                     } else if(selected!=null) {
                         Text("Dock next to ${title(selected)}",style=SettingsType.detail,maxLines=1,overflow=TextOverflow.Ellipsis,
@@ -86,7 +86,7 @@ private fun editableTerminalLabel(label: String)=label.takeUnless {
             }
             Row(Modifier.align(Alignment.CenterHorizontally).widthIn(max=320.dp).fillMaxWidth(),
                 horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                PaneSplit.entries.forEach {direction->
+                listOf(PaneSplit.RIGHT, PaneSplit.BELOW).forEach {direction->
                     val right=direction==PaneSplit.RIGHT
                     FilledTonalButton(
                         onClick={if(onDock(anchor,direction)) onClose() else rejected=true},

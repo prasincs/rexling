@@ -9,6 +9,41 @@ The base client/control/data protocol and native Ghostty source provenance are
 described in README.md. The app connects directly with authenticated control and
 data WebSockets. It does not invoke a Rex executable or a bridge at runtime.
 
+## Device pairing interoperability
+
+On 2026-12-31 an Android ARM64 probe on a Galaxy Fold paired with a disposable
+Mac Rex server (1.1.0-snapshot.3930). The probe used Tailcat revision
+`1fde77416500`. These observations apply to that version. Add Host accepts these invitations by paste or QR scan alongside address QR codes.
+
+The `rex://pair` invitation contains the server name in `n`, an opaque one-time
+token in `t`, and the encoded address in `a`. Keep both the token and the address
+out of logs. In the tested invitations, stripping the literal `rx` prefix from
+`a` and decoding unpadded URL-safe Base64 yielded version byte 1 followed by
+records with a one-byte tag, a one-byte length, and that many value bytes.
+
+| Tag | Observed contents |
+| --- | --- |
+| 1 | 32-byte Tailcat server node public key |
+| 2 | 32-byte Tailcat discovery public key |
+| 3 | 32-byte pre-shared key |
+| 4 | Consecutive big-endian unsigned 16-bit relay IDs |
+
+The probe resolved the advertised relay IDs against
+`https://relays.superlogical.com/v1/relays.json` and established a Tailcat
+connection using its own device key. Inside that connection it sent an HTTP
+`POST /pair` on port 80 with a JSON object containing `token` (the original
+`t` string) and `name` (the device label). The server returned HTTP 200 with
+`state` and a six-digit `code` string. This response precedes owner approval.
+
+The test compared the code and device public ID with the pending request on the
+Mac before confirming it through the disposable server's local socket. A fresh
+Android process loaded the same device identity and transport address, opened
+`/api/control` on tunnel port 80, negotiated `rex.control.v1`, and found the
+named fixture session with `session.attach_all`. This reconnect used no invite
+token. After `server.pairing.remove`, another fresh process could no longer
+list sessions. The test covered the control connection only. App UI, identity
+storage in Rexling, terminal data streams and relay failover remain untested.
+
 ## New tab
 
 UI JNI command: `{"type":"new_tab","session":"session:<id>"}`.

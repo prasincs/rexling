@@ -18,6 +18,13 @@ async fn downloads_file_from_a_rex_terminal() {
     let source = required("REX_DOWNLOAD_SOURCE");
     let destination = required("REX_DOWNLOAD_DESTINATION");
     let reference = required("REX_DOWNLOAD_REFERENCE");
+    let (block, source) = if let Ok(browser) = env::var("REX_DOWNLOAD_BROWSER") {
+        let (source_block, selected_path) = download::selected_file(endpoint.clone(), &session, &browser)
+            .await.expect("resolve the shared browser selection");
+        assert_eq!(source_block, block);
+        assert_eq!(Path::new(&selected_path).canonicalize().unwrap(), Path::new(&source).canonicalize().unwrap());
+        (source_block, selected_path)
+    } else { (block, source) };
     let (_cancel, cancel) = oneshot::channel();
     let (phase, error) = download::download(
         Request {
@@ -26,6 +33,7 @@ async fn downloads_file_from_a_rex_terminal() {
             block: &block,
             source: &source,
             destination: Path::new(&destination),
+            byte_limit: None,
             reference: &reference,
         },
         cancel,

@@ -27,7 +27,12 @@ class AboutSheetTest {
         ui.onNodeWithText(info.version).assertIsDisplayed()
         ui.onNodeWithText("${info.number} · ${info.type}").assertIsDisplayed()
         ui.onNodeWithText(info.commit).assertIsDisplayed()
-        ui.onNodeWithText("Copy build info").performClick()
+        val check=ui.onNodeWithText("Check for updates").performScrollTo().fetchSemanticsNode().boundsInRoot
+        val copy=ui.onNodeWithText("Copy build info")
+        val bounds=copy.fetchSemanticsNode().boundsInRoot
+        assertEquals(check.center.y,bounds.center.y,1f)
+        assertTrue(check.right < bounds.left)
+        copy.performClick()
         ui.runOnIdle {
             assertTrue(copied.startsWith("Rexling "))
             assertTrue(copied.contains(info.version));assertTrue(copied.contains("build ${installed.longVersionCode}"))

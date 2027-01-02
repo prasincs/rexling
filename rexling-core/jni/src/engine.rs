@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use rex_core::{
     control::{Control, PROGRAM_RESUME_API_REVISION, Trace, UNDO_CLOSE_API_REVISION},
     data::{Data, Resume},
-    ghostty::{Frame, Replica, Terminal},
+    ghostty::{Frame, Replica, Terminal, WheelMode},
     transport::Endpoint,
 };
 use serde_json::{Value, json};
@@ -26,6 +26,7 @@ pub struct Shared {
     pub key: String,
     pub wire: crate::updates::WireBase,
 }
+pub type OpenUrl = Box<dyn Fn(&str) -> Result<bool> + Send>;
 pub struct Session {
     latest_navigation: Arc<AtomicU64>,
     tx: mpsc::Sender<Value>,
@@ -33,7 +34,9 @@ pub struct Session {
     pub updates: Arc<crate::updates::Updates>,
 }
 impl Session {
-    pub fn spawn() -> Result<Self> {
+    #[cfg(test)]
+    pub fn spawn() -> Result<Self> { Self::spawn_with_browser(None) }
+    pub fn spawn_with_browser(open_url: Option<OpenUrl>) -> Result<Self> {
         let (tx, rx) = mpsc::channel(128);
         let shared = Arc::new(Mutex::new(Shared {
             revision: 0,
@@ -56,6 +59,7 @@ impl Session {
                     .build();
                 if let Ok(runtime) = runtime {
                     let mut actor=Actor::new(worker,notifier);
+                    actor.open_url = open_url;
                     actor.latest_navigation=worker_navigation;
                     runtime.block_on(actor.run(rx));
                 }
@@ -120,14 +124,18 @@ fn input_event(paste:bool,text:&str)->Value {
 
 fn wheel_text(terminal: &mut Terminal, value: &Value, lines: i32) -> Result<Option<String>> {
     let flags = terminal.input_flags()?;
-    let shift = value["shift"] == true;
+    let mode = match value["wheelMode"].as_str() {
+        Some("horizontal") => WheelMode::Horizontal,
+        Some("shiftVertical") => WheelMode::ShiftVertical,
+        _ => WheelMode::Vertical,
+    };
     let bytes = if flags & 1 != 0 {
-        terminal.wheel(lines > 0, shift,
+        terminal.wheel(lines > 0, mode,
             value["col"].as_i64().unwrap_or(0) as i32,
             value["row"].as_i64().unwrap_or(0) as i32,
             value["cw"].as_u64().unwrap_or(1).clamp(1, 1024) as u32,
             value["ch"].as_u64().unwrap_or(1).clamp(1, 1024) as u32)?
-    } else if shift {
+    } else if mode != WheelMode::Vertical {
         return Ok(Some(String::new()));
     } else if flags & 6 == 6 {
         match (flags & 8 != 0, lines < 0) {
@@ -187,6 +195,38 @@ fn visible_terminal(window: &Value) -> Option<&str> {
         .filter_map(|pane| pane["id"].as_str())
         .filter(|id| !pane_layout(window).any(|pane| pane["id"] == *id && pane["minimized"] == true))
         .min_by_key(|id| (Some(*id) != focused, pane_layout(window).any(|pane| pane["id"] == *id && pane["floating"] == true)))
+}
+
+/// The pane to switch to when Rex's focus in the shown tab moved to another pane since the last view.
+fn focus_to_follow(seen: &BTreeMap<String, Option<String>>, windows: &Value, selected: &str) -> Option<String> {
+    let window = pane_window(windows, selected)?;
+    let focused = window["focused"].as_str()?;
+    let before = seen.get(window["id"].as_str()?)?;
+    (before.as_deref() != Some(focused) && focused != selected && visible_terminal(window) == Some(focused)).then(|| focused.to_owned())
+}
+
+/// The pane to show in place of a closed one: Rex's focused terminal in the tab the closed pane was in.
+fn closed_pane_replacement(before: &Value, after: &Value, closed: &str) -> Option<String> {
+    let tab = &pane_window(before, closed)?["id"];
+    let window = after.as_array()?.iter().find(|window| window["id"] == *tab)?;
+    visible_terminal(window).map(str::to_owned)
+}
+
+/// What the phone last sent to the pane it shows.
+#[derive(Clone, Copy, PartialEq)]
+enum LastInput { Keys, Tap }
+/// How long a focus move still counts as the answer to a tap.
+const TAP_SETTLE: Duration = Duration::from_secs(3);
+/// How long after a key the user still counts as typing. A hardware keyboard reports nothing else.
+const TYPING_PAUSE: Duration = Duration::from_secs(30);
+
+fn just_tapped(last_input: Option<(LastInput, Duration)>) -> bool {
+    last_input.is_some_and(|(input, age)| input == LastInput::Tap && age < TAP_SETTLE)
+}
+/// Whether the user is typing in the shown pane, so focus moved elsewhere must not switch away from it.
+fn typing_holds_pane(last_input: Option<(LastInput, Duration)>, typing: bool) -> bool {
+    let recent_key = last_input.is_some_and(|(input, age)| input == LastInput::Keys && age < TYPING_PAUSE);
+    recent_key || typing && !just_tapped(last_input)
 }
 
 fn visible_target(windows: &Value, block: String) -> String {
@@ -259,7 +299,18 @@ fn new_split_arguments(session: &str,anchor: &str,command: &Value)->Result<Value
         Some(Value::String(value)) if matches!(value.as_str(),"horizontal"|"vertical")=>value.as_str(),
         _=>anyhow::bail!("Choose Split right or Split below"),
     };
-    Ok(json!({"session_id":session,"anchor_id":anchor,"direction":direction,"side":"after",
+    if command["files"] == true {
+        let mut block = json!({"flavor":"com.superlogical.fs.browser","label":"Files"});
+        if let Some(path) = command["directory"].as_str().filter(|p| !p.is_empty()) {
+            block["options"] = json!({"working_dir":path});
+        }
+        if let Some(host) = command["host"].as_str().filter(|s| !s.is_empty()) { block["host_id"]=json!(host); }
+        return Ok(json!({"session_id":session,"anchor_id":anchor,"direction":"horizontal","side":"after",
+            "layout":{"block":block},"focus":true}));
+    }
+    let side = command["side"].as_str().unwrap_or("after");
+    ensure!(matches!(side, "before" | "after"), "Invalid split side");
+    Ok(json!({"session_id":session,"anchor_id":anchor,"direction":direction,"side":side,
         "layout":{"block":{"flavor":"com.superlogical.terminal.shell"}},"focus":false}))
 }
 fn split_anchor<'a>(windows: &Value,command: &'a Value)->Result<&'a str> {
@@ -392,6 +443,7 @@ struct UndoClose {
 }
 
 struct Actor {
+    open_url: Option<OpenUrl>,
     latest_navigation: Arc<AtomicU64>,
     shared: Arc<Mutex<Shared>>,
     updates: Arc<crate::updates::Updates>,
@@ -451,6 +503,22 @@ struct Actor {
     selected_session: String,
     stale_session: String,
     selected_block: String,
+    // Rex's focused pane per tab at the last view, to tell another client's focus move from a view that only repeats it.
+    seen_focus: BTreeMap<String, Option<String>>,
+    // The pane another client focused in the shown tab. Any refresh can see the move first; only
+    // the session event that announces it opens the pane, and the phone's own navigation cancels it.
+    follow_focus: Option<String>,
+    // A pane to open in place of a viewed pane that closed, so the app's closed-pane fallback doesn't take control of another.
+    replace_closed: Option<String>,
+    // The session, pane and navigation of a pane shown for someone else's focus move. The app doesn't claim it.
+    followed: Option<(String, String, u64)>,
+    // The same for a pane opened by any focus move, the answer to a tap included. The app slides to it.
+    focus_moved: Option<(String, String, u64)>,
+    // The app has its keyboard or composer open.
+    follow_enabled: bool,
+    allow_session_switching: bool,
+    typing: bool,
+    last_input: Option<(LastInput, tokio::time::Instant)>,
     awaiting_pane_selection: bool,
     navigation_id: u64,
     tab_move_id: u64,
@@ -473,6 +541,10 @@ struct Actor {
     pane_catalog: Value,
     activity_open: bool,
     monitoring: bool,
+    monitor_host: String,
+    retained_events: Option<crate::host_events::Publisher>,
+    host_subscription: Option<crate::host_events::Subscription>,
+    shared_events: Option<tokio::sync::broadcast::Receiver<Value>>,
     activity_task: Option<ProgramTask>,
     activity_refresh: tokio::time::Instant,
     activity: Value,
@@ -503,6 +575,7 @@ struct Actor {
 impl Actor {
     fn new(shared: Arc<Mutex<Shared>>,updates: Arc<crate::updates::Updates>) -> Self {
         Self {
+            open_url: None,
             latest_navigation:Arc::new(AtomicU64::new(0)),
             shared,
             updates,
@@ -546,6 +619,15 @@ impl Actor {
             selected_session: String::new(),
             stale_session: String::new(),
             selected_block: String::new(),
+            seen_focus: BTreeMap::new(),
+            follow_focus: None,
+            replace_closed: None,
+            followed: None,
+            focus_moved: None,
+            follow_enabled: false,
+            allow_session_switching: false,
+            typing: false,
+            last_input: None,
             awaiting_pane_selection: false,
             navigation_id: 0,
             tab_move_id: 0,
@@ -566,7 +648,7 @@ impl Actor {
             sidebar_tab_result: Value::Null,
             pane_catalog_task: None,
             pane_catalog: Value::Null,
-            activity_open:false,monitoring:false,activity_task:None,activity_refresh:tokio::time::Instant::now(),
+            activity_open:false,monitoring:false,monitor_host:String::new(),retained_events:None,host_subscription:None,shared_events:None,activity_task:None,activity_refresh:tokio::time::Instant::now(),
             activity:json!([]),activity_snapshot:Arc::default(),activity_dirty:true,activity_panes:json!([]),activity_titles:BTreeMap::new(),activity_full:false,activity_inflight_full:false,activity_pending:BTreeSet::new(),activity_inflight:BTreeSet::new(),activity_seen:json!({}),attention_count:0,activity_error:String::new(),activity_partial:false,
             program_task: None,
             programs: json!({}),
@@ -587,6 +669,10 @@ impl Actor {
     }
 
     fn publish(&mut self) {
+        self.publish_terminal_status(false);
+    }
+
+    fn publish_terminal_status(&mut self, resuming_stream: bool) {
         self.mirror_waiting = self.mirror.waiting().map(str::to_owned).collect();
         if self.activity_dirty {
             let mut items=crate::progress::activity(&self.activity,&self.activity_panes,&self.progress_reports);
@@ -607,7 +693,7 @@ impl Actor {
             let mut state=json!({"phase":self.phase,"endpoint":self.server,
                 "terminalProgress":crate::progress::selected(&self.progress_reports,&self.selected_session),"identity":self.identity,"error":self.error,"errorSource":self.error_source,"errorKind":self.error_kind,"notice":self.notice,"clipboard":self.clipboard,"sessions":self.sessions,
                 "mirrorWaiting":self.mirror_waiting,"windows":self.windows,"selectedSession":self.selected_session,"staleSession":self.stale_session,
-                "awaitingPaneSelection":self.awaiting_pane_selection,
+                "awaitingPaneSelection":self.awaiting_pane_selection,"resumingTerminalStream":resuming_stream,
                 "serverVersion":self.server_version, "supportsProgramResume":supports_program_resume, "programResume":resume.map(|watch|&watch.status),
                 "supportsUndoClose":self.phase=="connected" && self.supports_undo_close,
                 "undoClose":self.undo_close.as_ref().map(|close|json!({"serial":close.serial,"tab":close.tab})),
@@ -623,6 +709,10 @@ impl Actor {
                     self.rpc_log.push_back(json!({"n":self.rpc_serial,"m":method,"ms":ms,"s":sent}));
                 }
             }
+            // Upstream's newer keys, also set outside the macro for the same reason.
+            state["sharedAlertConnection"]=json!(self.shared_events.is_some());
+            state["followed"]=json!(self.shows(&self.followed));state["focusMoved"]=json!(self.shows(&self.focus_moved));
+            state["sessionTabsLoading"]=json!(self.summary_task.is_some() || !self.pending_tab_details.is_empty());
             state["rpc"]=json!(self.rpc_log);
             state["switchMarks"]=json!({"nav":self.navigation_id,"marks":self.switch_marks.iter().map(|(p,t)|json!({"p":p,"t":t})).collect::<Vec<_>>()});
             shared.json=state.to_string();
@@ -662,7 +752,7 @@ impl Actor {
         loop {
             // RPC replies can carry earlier events; consume those before reading the socket again.
             if let Some(event)=self.control.as_mut().and_then(|c|c.events.pop_front()) {
-                if !self.paused && let Err(error)=self.event(event).await {self.recover("event",error);}
+                if let Err(error)=self.control_event(event).await {self.recover("event",error);}
                 continue;
             }
             if !self.input_acks.iter().any(|ack|ack.paste) && self.commands.ready(self.input_acks.len(),self.input_limit) {
@@ -683,6 +773,16 @@ impl Actor {
             let mirror_retry = self.mirror.retry_due().filter(|_| self.visible && active && self.control.is_some());
             let undo_expires = self.undo_close.as_ref().map(|close| close.expires);
             let background_disconnect_at = self.background_disconnect_at;
+            let maintenance_deadline = if self.monitoring {
+                let retry = self.retry.filter(|_| self.network_online && self.connect_task.is_none());
+                let refresh = (self.phase == "connected" && self.activity_task.is_none() &&
+                    (self.activity_full || !self.activity_pending.is_empty())).then_some(self.activity_refresh);
+                retry.into_iter().chain(refresh).min()
+            } else {
+                let deadline=if self.dirty && self.visible {render_at}else{maintenance_at};
+                let deadline=retry_due.map_or(deadline,|at|deadline.min(at));
+                Some(animation_at.filter(|_|self.visible).map_or(deadline,|image|image.min(deadline)))
+            };
             tokio::select! {
                 _ = async { if let Some(at) = background_disconnect_at { tokio::time::sleep_until(at).await; } else { pending::<()>().await; } } => {
                     self.lose_connections();
@@ -702,6 +802,19 @@ impl Actor {
                             self.commands.clear();
                             if let Err(error)=self.release_session_panes().await {self.recover("release",error);}self.publish();
                         }
+                        continue;
+                    }
+                    // Not queued: hiding or pausing the app clears the queue, and typing would stay set.
+                    if value["type"]=="follow_rex_focus" {
+                        self.follow_enabled=value["enabled"]==true;
+                        self.allow_session_switching=self.follow_enabled && value["sessionSwitching"]==true;
+                        self.follow_focus=None;
+                        continue;
+                    }
+                    if value["type"]=="typing" {
+                        self.typing=value["typing"]==true;
+                        // Composer and IME text stays on the phone, so the last tap no longer says what the user is doing.
+                        if self.typing {self.last_input=None;}
                         continue;
                     }
                     // Local scrollback does not issue RPCs or mutate input ownership.
@@ -754,11 +867,40 @@ impl Actor {
                 result=async {match &mut self.connect_task {Some(task)=>task.await,None=>pending().await}}=>{
                     self.connect_task=None;
                     self.control_ms=self.dial_started.map_or(0,|at|at.elapsed().as_millis() as u64);
-                    match result {Ok(control)=>if let Err(error)=self.connected(control).await {self.recover("attach",error);},Err(error)=>self.recover("connect",error)}
+                    match result {Ok(control)=>if let Err(error)=self.connected(control).await {self.recover("attach",error);},Err(error)=>self.recover("connect",error.context("workspace control connection"))}
+                },
+                source=async {match &mut self.host_subscription {
+                    Some(subscription)=>subscription.changed().await,None=>pending().await
+                }}=>{
+                    if let Some(source)=source {
+                        // Subscribe before releasing our own socket. A snapshot covers the switch.
+                        self.lose_connections();
+                        self.shared_events=Some(source);
+                        self.phase="connected".into();self.retry=None;self.backoff=1;self.error.clear();
+                        self.activity_full=true;self.activity_refresh=tokio::time::Instant::now();
+                        self.publish();
+                    } else if self.shared_events.is_some() {
+                        self.recover("retained",anyhow::anyhow!("Retained connection ended"));
+                        self.retry=self.network_online.then(tokio::time::Instant::now);
+                    }
+                },
+                event=async {match &mut self.shared_events {
+                    Some(events)=>events.recv().await,None=>pending().await
+                }}=>{
+                    match event {
+                        Ok(event)=>if let Err(e)=self.event(event).await {self.recover("event",e);},
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{self.activity_full=true;},
+                        Err(tokio::sync::broadcast::error::RecvError::Closed)=>{
+                            self.recover("retained",anyhow::anyhow!("Retained connection closed"));
+                            self.retry=self.network_online.then(tokio::time::Instant::now);
+                        }
+                    }
                 },
                 message=async {match &mut self.control{Some(c)=>c.next_message().await,None=>pending().await}}=>{
                     match message {
-                        Ok(message)=>if !self.paused && message["type"]=="event" && let Err(e)=self.event(message).await {self.recover("event",e);},
+                        Ok(message)=>if message["type"]=="event" {
+                            if let Err(error)=self.control_event(message).await {self.recover("event",error);}
+                        },
                         Err(e)=>self.recover("control_read",e),
                     }
                 },
@@ -852,9 +994,9 @@ impl Actor {
                                 self.session_details[id]=updated;
                             }
                         }
-                        self.publish();
                     }
                     self.start_tab_details();
+                    self.publish();
                 },
                 result=async {match &mut self.pane_catalog_task {Some(task)=>task.await,None=>pending().await}}=>{
                     self.pane_catalog_task=None;
@@ -872,7 +1014,7 @@ impl Actor {
                     match result {
                         Ok(value)=>{
                             let next=if value["full"]==true {
-                                self.activity_panes=value["panes"].clone();value["items"].clone()
+                                self.activity_panes=value["panes"].clone();crate::activity::full_scan_items(&value,&self.activity)
                             } else {
                                 let replaced:BTreeSet<_>=value["replace"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
                                 let mut items:Vec<_>=self.activity.as_array().into_iter().flatten().filter(|item|
@@ -898,9 +1040,10 @@ impl Actor {
                     self.program_task=None;
                     if let Ok(details)=result {self.apply_program_details(details);self.publish();}
                 },
-                _=async {if active {let deadline=if self.dirty && self.visible {render_at}else{maintenance_at};
-                    let deadline=retry_due.map_or(deadline,|at|deadline.min(at));
-                    tokio::time::sleep_until(animation_at.filter(|_|self.visible).map_or(deadline,|image|image.min(deadline))).await;}else{pending::<()>().await;}}=>{
+                _=async {match maintenance_deadline.filter(|_| active) {
+                    Some(at)=>tokio::time::sleep_until(at).await,
+                    None=>pending::<()>().await,
+                }}=>{
                     let now=tokio::time::Instant::now();
                     render_at=now+Duration::from_millis(16);
                     maintenance_at=now+Duration::from_secs(1);
@@ -974,6 +1117,7 @@ impl Actor {
         }
     }
     async fn disconnect(&mut self) {
+        self.host_subscription=None;self.shared_events=None;self.retained_events=None;
         self.background_disconnect_at = None;
         self.program_resume = None;
         self.server_version.clear();
@@ -1014,6 +1158,7 @@ impl Actor {
         self.owned_blocks.clear();
     }
     fn lose_connections(&mut self) {
+        self.retained_events=None;self.shared_events=None;
         self.background_disconnect_at = None;
         self.program_resume = None;
         self.server_version.clear();
@@ -1059,12 +1204,26 @@ impl Actor {
             }) {
                 self.last_data_resume_attempt = Some((nonce, now));
                 let resume = self.data.take().expect("active terminal stream").disconnect();
-                match tokio::time::timeout(FAST_RESUME_TIMEOUT, resume.clone().connect(endpoint)).await {
+                let endpoint = endpoint.clone();
+                self.publish_terminal_status(true);
+                match tokio::time::timeout(FAST_RESUME_TIMEOUT, resume.clone().connect(&endpoint)).await {
                     Ok(Ok(data)) => {
                         self.data = Some(data);
+                        self.publish();
                         return;
                     }
-                    _ => self.data_resume = Some(resume),
+                    outcome => {
+                        self.data_resume = Some(resume);
+                        // A pane that closes ends its stream before the session reports it. Only that pane is gone, not the connection.
+                        let block = self.selected_block.clone();
+                        if outcome.is_ok()
+                            && matches!(tokio::time::timeout(FAST_RESUME_TIMEOUT, self.refresh_close_view()).await, Ok(Ok(_)))
+                            && self.selected_block != block
+                        {
+                            self.publish();
+                            return;
+                        }
+                    }
                 }
             }
         }
@@ -1122,8 +1281,12 @@ impl Actor {
     }
 
     async fn resume(&mut self) {
+        self.retained_events=None;
         if !self.paused {return;}
         if self.background_disconnect_at.take().is_some_and(|at| at>tokio::time::Instant::now()) {
+            // Focus that moved in the background is not followed on return.
+            self.seen_focus.clear();
+            self.follow_focus = None;
             let refreshed = tokio::time::timeout(Duration::from_secs(3),async {
                 // Reconcile changes made on the desktop while the app was paused.
                 self.refresh_session_catalog().await?;
@@ -1209,12 +1372,21 @@ impl Actor {
         let welcome = control.welcome();
         let resumed = welcome["client"]["resumed"] == true;
         self.supports_undo_close = welcome["api_revision"].as_u64().is_some_and(|revision| revision >= UNDO_CLOSE_API_REVISION);
+        if !self.monitoring && self.open_url.is_some() {
+            // Older servers may not implement client.keymap. Browsing is optional.
+            let _ = control.call("client.keymap", json!({"actions":[
+                {"name":"session.select","title":"Select session","args":{"type":"object",
+                    "properties":{"session_id":{"type":"string"},"window_id":{"type":"string"}},"required":["session_id"]}},
+                {"name":"client.url.open","title":"Open URL","args":{"type":"object",
+                    "properties":{"url":{"type":"string"}},"required":["url"]}}
+            ]})).await;
+        }
         self.control_token = control.token().map(str::to_owned);
         self.sessions = control
             .call("session.attach_all", json!({"event_scope":"all"}))
-            .await?["sessions"]
+            .await.context("workspace session list")?["sessions"]
             .clone();
-        let who = control.call("server.whoami", json!({})).await?;
+        let who = control.call("server.whoami", json!({})).await.context("workspace identity lookup")?;
         self.identity = who["principal"]["display"]
             .as_str()
             .unwrap_or("Connected")
@@ -1233,6 +1405,8 @@ impl Actor {
         self.activity_full=true;self.activity_refresh=tokio::time::Instant::now();
         self.error.clear();self.error_source="";self.error_kind="";self.dial_failures=0;
         self.backoff = 1;
+        self.seen_focus.clear();
+        self.follow_focus = None;
         if !self.selected_session.is_empty() {
             let session = self.selected_session.clone();
             let attached = match self.control.as_mut().unwrap().attach(&session).await {
@@ -1245,6 +1419,7 @@ impl Actor {
                 Err(error) => return Err(error),
             };
             self.set_view(&attached["view"]);
+            self.replace_closed = None;
             if !self.visible && !self.owned_blocks.is_empty() {
                 self.release_session_panes().await?;
             }
@@ -1290,6 +1465,14 @@ impl Actor {
         Ok(())
     }
     fn set_view(&mut self, view: &Value) {
+        if let Some(control) = self.control.as_mut() {
+            let ids = view["windows"].as_array().into_iter().flatten()
+                .flat_map(|w| w["layers"].as_array().into_iter().flatten())
+                .flat_map(|l| l["blocks"].as_array().into_iter().flatten())
+                .filter(|b| b["flavor"] == "com.superlogical.fs.browser")
+                .filter_map(|b| b["block_id"].as_str().map(str::to_owned)).collect();
+            control.set_browser_blocks(ids);
+        }
         self.stale_session.clear();
         self.other_owner=false;
         self.other_owned_blocks.clear();
@@ -1308,7 +1491,7 @@ impl Actor {
             let mut splits=Vec::new();
             for (index,layer) in window["layers"].as_array().into_iter().flatten().enumerate() {
                 let ids=layer["blocks"].as_array().into_iter().flatten()
-                    .filter(|b|b["creator_name"]=="com.superlogical.terminal")
+                    .filter(|b| workspace_block(b))
                     .filter_map(|b|b["block_id"].as_str()).collect();
                 let start=layout.len();
                 collect_pane_layout(&layer["layout"],&ids,index,layer["kind"]!="tiled",0,&mut layout);
@@ -1324,7 +1507,7 @@ impl Actor {
                 }
                 if layer["kind"]=="tiled" {collect_splits(&layer["layout"],&ids,0,&mut splits);}
                 for block in layer["blocks"].as_array().into_iter().flatten() {
-                    if block["creator_name"] != "com.superlogical.terminal" {
+                    if !workspace_block(block) {
                         continue;
                     }
                     let id = block["block_id"].as_str().unwrap_or("");
@@ -1345,15 +1528,25 @@ impl Actor {
                         if self.controlled {clear_ownership_error(&mut self.error);}
                     }
                     blocks.push(
-                        json!({"id":id,"label":block["label"].as_str().unwrap_or("Terminal")}),
+                        json!({"id":id,"host":block["host_id"],"label":block["label"].as_str().unwrap_or("Terminal")}),
                     );
                 }
             }
             // Rex draws a zoomed block over its whole window; layouts keep their normal sizes.
-            windows.push(json!({"id":window["window_id"],"label":window["label"],"blocks":blocks,"layout":layout,"splits":splits,
+            let browsers: Vec<_> = window["layers"].as_array().into_iter().flatten()
+                .flat_map(|layer| layer["blocks"].as_array().into_iter().flatten())
+                .filter(|block| block["flavor"] == "com.superlogical.fs.browser")
+                .filter_map(|block| Some(json!({"id":block["block_id"].as_str()?, "label":block["label"]}))).collect();
+            windows.push(json!({"browsers":browsers,"id":window["window_id"],"label":window["label"],"blocks":blocks,"layout":layout,"splits":splits,
                 "zoomed":window["zoomed_block_id"].as_str().unwrap_or(""),"focused":window["focused_block_id"]}));
         }
         let next = json!(windows);
+        if self.follow_enabled && let Some(block) = focus_to_follow(&self.seen_focus, &next, &self.selected_block) {
+            self.follow_focus = Some(block);
+        }
+        self.seen_focus = next.as_array().into_iter().flatten()
+            .filter_map(|w| Some((w["id"].as_str()?.to_owned(), w["focused"].as_str().map(str::to_owned))))
+            .collect();
         let ids = |windows: &Value| -> BTreeSet<String> {
             windows
                 .as_array()
@@ -1374,6 +1567,9 @@ impl Actor {
             self.directories = json!({});self.titles=json!({});self.working=json!([]);self.title_owners=json!({});self.title_events.clear();self.process_events.clear();
             self.program_refresh = tokio::time::Instant::now();
         }
+        // Closing a pane from the phone picks its neighbour instead.
+        let replacement = (!self.selected_block.is_empty() && !selected_exists && !self.creating)
+            .then(|| closed_pane_replacement(&self.windows, &next, &self.selected_block)).flatten();
         self.windows = next;
         let live: BTreeSet<_>=self.windows.as_array().into_iter().flatten().flat_map(|w|w["blocks"].as_array().into_iter().flatten()).filter_map(|b|b["id"].as_str().map(str::to_owned)).collect();
         if self.retained_floating.as_ref().is_some_and(|p|!live.contains(&p.block)) {self.retained_floating=None;}
@@ -1392,6 +1588,7 @@ impl Actor {
             self.selected_block.clear();
             self.controlled = false;
             self.notice = "That terminal has closed".into();
+            self.replace_closed = replacement;
         }
     }
     async fn refresh_view(&mut self) -> Result<()> {
@@ -1406,6 +1603,16 @@ impl Actor {
             self.set_view(&view);
             if self.retained_floating.as_ref().is_some_and(|pane| minimized_pane(&self.windows, &pane.block).is_some()) {
                 self.close_retained_floating().await;
+            }
+            if let Some(block) = self.replace_closed.take() {
+                self.followed = Some((self.selected_session.clone(), block.clone(), self.navigation_id));
+                match self.open_block_stream(block, false).await {
+                    // It closed as well; the next view names another.
+                    Err(error) if missing_terminal(&error) => {}
+                    outcome => outcome?,
+                }
+                switched_pane = true;
+                continue;
             }
             if minimized_pane(&self.windows, &self.selected_block).is_none() { break; }
             if attempt == MAX_VIEW_ATTEMPTS {
@@ -1422,7 +1629,11 @@ impl Actor {
         }
         self.publish();
         if switched_pane && self.controlled {
-            self.focus_selected().await?;
+            match self.focus_selected().await {
+                // It closed as well; its close event brings the next view.
+                Err(error) if missing_terminal(&error) => {}
+                outcome => outcome?,
+            }
         }
         Ok(())
     }
@@ -1466,8 +1677,61 @@ impl Actor {
             _=>()
         }
     }
+    async fn select_requested_session(&mut self, args: &Value) -> Result<()> {
+        ensure!(self.allow_session_switching, "Enable session and tab switching in Workspace settings");
+        ensure!(self.visible && !self.monitoring && !self.paused && self.phase == "connected" && !self.creating,
+            "This host is not available for navigation");
+        let session = args["session_id"].as_str().filter(|id| !id.is_empty()).context("session_id required")?;
+        let view = self.control.as_mut().context("not connected")?
+            .call("session.view", json!({"session_id":session})).await?;
+        let block = requested_terminal(&view, args)?;
+        ensure!(self.navigation_id >= self.latest_navigation.load(Ordering::Acquire), "Another navigation is pending");
+        if self.selected_session == session && self.selected_block == block {
+            return Ok(());
+        }
+        self.focus_moved = Some((session.to_owned(), block.to_owned(), self.navigation_id));
+        self.followed = self.focus_moved.clone();
+        if self.selected_session == session {
+            self.open_block(block.to_owned()).await?;
+        } else {
+            self.command(json!({"type":"session","id":session,"block":block,"navigationId":self.navigation_id})).await?;
+        }
+        ensure!(self.selected_session == session && self.selected_block == block, "The requested pane is unavailable");
+        Ok(())
+    }
+    async fn control_event(&mut self, event: Value) -> Result<()> {
+        // Addressed browser requests need an answer even on a retained socket.
+        if event["payload"]["type"] == "client_perform_requested" &&
+            event["payload"]["payload"]["action"] == "client.url.open" {
+            return self.event(event).await;
+        }
+        if let Some(source) = &self.retained_events { source.forward(event); }
+        else if !self.paused { return self.event(event).await; }
+        Ok(())
+    }
     async fn event(&mut self, event: Value) -> Result<()> {
         let event = &event["payload"];
+        if event["type"] == "client_perform_requested" {
+            let request = &event["payload"];
+            let mut reply = json!({"call_id":request["call_id"]});
+            if request["action"] == "client.url.open" {
+                let opened = self.visible && !self.paused && !self.monitoring &&
+                    request["args"]["url"].as_str().zip(self.open_url.as_ref())
+                        .is_some_and(|(url, open)| open(url).unwrap_or(false));
+                if opened { reply["result"] = Value::Null; }
+                else { reply["error"] = json!({"code":"refused","message":"Open an HTTP(S) link in a foreground Rexling workspace"}); }
+            } else if request["action"] != "session.select" {
+                reply["error"] = json!({"code":"not_supported","message":"Unsupported Rexling action"});
+            } else if let Err(error) = self.select_requested_session(&request["args"]).await {
+                reply["error"] = json!({"code":"refused","message":error.to_string()});
+            } else {
+                reply["result"] = Value::Null;
+            }
+            return match self.control.as_mut().context("not connected")?.call("client.reply",reply).await {
+                Err(error) if !missing_terminal(&error) => Err(error),
+                _ => Ok(()),
+            };
+        }
         if event["type"] == "session_destroyed"
             && event["payload"]["session_id"].as_str() == Some(self.selected_session.as_str())
         {
@@ -1478,12 +1742,12 @@ impl Actor {
             Some("session_created" | "session_destroyed" | "session_changed")
         ) {
             self.activity_full=true;
-            self.refresh_session_catalog().await?;
+            if !self.monitoring {self.refresh_session_catalog().await?;}
         }
         if event["type"] == "session_event" {
             let inner = &event["payload"]["event"];
             if inner["type"]=="session_label_changed" {
-                self.sessions=self.control.as_mut().context("not connected")?.call("session.list",json!({})).await?["sessions"].clone();
+                if !self.monitoring {self.refresh_session_catalog().await?;}
                 self.activity_full=true;
             }
             if inner["type"]=="block_event" {
@@ -1528,8 +1792,11 @@ impl Actor {
             if matches!(
                 inner["type"].as_str(),
                 Some("session_view_changed" | "block_owner_changed" | "block_closed")
-            ) {
-                self.refresh_close_view().await?;
+            ) && self.refresh_close_view().await?
+                && let Some(block) = self.take_follow()
+                && let Err(error) = self.follow_to(block).await
+            {
+                self.command_error(error, None, false);
             }
         }
         self.publish();
@@ -1624,7 +1891,22 @@ impl Actor {
         // Unlike terminal.write, block.event is serialized by Rex on this connection.
         // An unidentified key with text preserves our already-encoded input bytes;
         // it bypasses Lua bindings, matching the previous raw-write behavior.
+        if click && self.follow_enabled {self.focus_tapped_pane().await?;}
+        self.last_input=Some((if click {LastInput::Tap} else {LastInput::Keys},tokio::time::Instant::now()));
         self.start_input(target,value["type"]=="paste",text).await
+    }
+    /// Focuses the pane a tap lands in, as a click in a desktop app does. A program that answers the tap by
+    /// moving focus then makes a move to follow, even back to the pane that had it before.
+    async fn focus_tapped_pane(&mut self)->Result<()> {
+        let Some(tab)=pane_window(&self.windows,&self.selected_block)
+            .filter(|w|w["focused"]!=self.selected_block).and_then(|w|w["id"].as_str()).map(str::to_owned) else {return Ok(());};
+        match self.control.as_mut().context("not connected")?.call("session.focus_block",
+            json!({"session_id":self.selected_session,"block_id":self.selected_block})).await {
+            // Record it here: one refresh can cover this move and the program's own.
+            Ok(_)=>{self.seen_focus.insert(tab,Some(self.selected_block.clone()));Ok(())}
+            Err(error) if error.is::<rex_core::control::RpcError>()=>Ok(()),
+            Err(error)=>Err(error),
+        }
     }
     async fn start_input(&mut self,target:Target,paste:bool,text:&str)->Result<()> {
         let payload=json!({"session_id":target.session,"block_id":target.block,"event":input_event(paste,text)});
@@ -1720,6 +2002,7 @@ impl Actor {
             "monitor" => {
                 // Irreversible for this handle. Must be enabled before connecting or selecting a pane.
                 ensure!(self.endpoint.is_none() && self.selected_session.is_empty() && self.data.is_none(),"Enable monitoring before connecting");
+                self.monitor_host=value["host"].as_str().unwrap_or("").to_owned();
                 self.monitoring=true;self.visible=false;self.activity_open=false;
                 self.publish();
             }
@@ -1729,18 +2012,14 @@ impl Actor {
                     .context("server required")?
                     .trim()
                     .to_owned();
-                ensure!(
-                    server.starts_with("https://")
-                        || server.starts_with("http://")
-                        || server.starts_with("wss://")
-                        || server.starts_with("ws://")
-                        || server.starts_with("ssh://"),
-                    "Enter a complete HTTP(S), WS(S), or SSH server URL"
-                );
                 let endpoint = Endpoint::new(&server, Duration::from_secs(10))?;
+                ensure!(cfg!(test) || !endpoint.is_unix(), "Use a network endpoint in the Android app");
                 self.disconnect().await;
                 self.endpoint = Some(endpoint);
                 self.server = server;
+                if self.monitoring && !self.monitor_host.is_empty() {
+                    self.host_subscription=Some(crate::host_events::Subscription::new(&self.monitor_host,&self.server));
+                }
                 self.selected_session.clear();
                 self.selected_block.clear();
                 self.windows = json!([]);
@@ -1834,6 +2113,7 @@ impl Actor {
                             self.endpoint.clone().context("no server")?, self.sessions.clone(), own, false,
                         ));
                     }
+                    self.publish();
                 }
             }
             "pane_catalog" => {
@@ -2115,6 +2395,8 @@ impl Actor {
                         .and_then(|blocks|blocks.get(old_pane).or_else(||blocks.last())).and_then(|b|b["id"].as_str()).map(str::to_owned);
                     if let Some(block)=fallback {self.open_block(block).await?;}
                 }
+                // Focus that Rex moved off the closed pane is not a move to follow.
+                self.follow_focus=None;
                 self.creating=false;self.notice=if tab {"Tab closed"} else {"Pane closed"}.into();self.publish();
             }
             "undo_close" => {
@@ -2315,6 +2597,16 @@ impl Actor {
             "pause" => {
                 let seconds = value["keepAliveSeconds"].as_u64().unwrap_or(0).min(30*60);
                 self.pause(Duration::from_secs(seconds)).await;
+                if self.background_disconnect_at.is_some() && self.retained_events.is_none()
+                    && let Some(host)=value["alertHost"].as_str().filter(|id| !id.is_empty()) {
+                    // Navigation may have detached previously viewed sessions. Alerts cover the whole host.
+                    if let Some(control)=self.control.as_mut()
+                        && matches!(tokio::time::timeout(Duration::from_secs(2),
+                            control.call("session.attach_all",json!({"event_scope":"all"}))).await,Ok(Ok(_)))
+                        && self.background_disconnect_at.is_some_and(|at| at>tokio::time::Instant::now()) {
+                        self.retained_events=Some(crate::host_events::Publisher::new(host,&self.server));
+                    }
+                }
             }
             "resume" => {
                 // Android's elapsed time includes device sleep. The runtime timer can stop during suspend.
@@ -2386,6 +2678,36 @@ impl Actor {
         Ok(())
     }
 
+    fn shows(&self, opened: &Option<(String, String, u64)>) -> bool {
+        opened.as_ref().is_some_and(|(session, block, navigation)| {
+            *session == self.selected_session && *block == self.selected_block && *navigation == self.navigation_id
+        })
+    }
+    fn last_input_age(&self) -> Option<(LastInput, Duration)> {
+        self.last_input.map(|(input, at)| (input, at.elapsed()))
+    }
+    fn take_follow(&mut self) -> Option<String> {
+        let block = self.follow_focus.take()?;
+        let focused = pane_window(&self.windows, &block).is_some_and(|window| window["focused"] == block);
+        let held = self.controlled && typing_holds_pane(self.last_input_age(), self.typing);
+        // The multi-pane layout already shows the tab's other panes.
+        let on_screen = self.mirror.wants(&self.selected_session, &block);
+        (self.visible && focused && !held && !on_screen).then_some(block)
+    }
+    async fn follow_to(&mut self, block: String) -> Result<()> {
+        let shown = self.selected_block.clone();
+        self.focus_moved = Some((self.selected_session.clone(), block.clone(), self.navigation_id));
+        let before = self.followed.take();
+        self.followed = self.focus_moved.clone();
+        match self.open_block(block).await {
+            // The followed pane closed before it opened; nobody chose another pane, so keep showing this one.
+            Err(error) if missing_terminal(&error) && !shown.is_empty() => {
+                self.followed = before;
+                self.open_block(shown).await
+            }
+            outcome => outcome,
+        }
+    }
     async fn restore_minimized(&mut self, block: &str) -> Result<()> {
         if let Some((_, pane)) = minimized_pane(&self.windows, block) {
             let layer = pane["layerId"].as_str().context("Floating layer is unavailable")?.to_owned();
@@ -2440,6 +2762,9 @@ impl Actor {
         }
     }
     async fn open_block_stream(&mut self, block: String, keep_tiled: bool) -> Result<()> {
+        self.follow_focus = None;
+        self.replace_closed = None;
+        self.last_input = None;
         let minimized = minimized_pane(&self.windows, &self.selected_block).is_some();
         let window=pane_window(&self.windows,&self.selected_block);
         let floating=window.is_some_and(|w|pane_layout(w).any(|p|p["id"]==self.selected_block && p["floating"]==true));
@@ -2541,6 +2866,7 @@ impl Actor {
     async fn take_selected(&mut self) -> Result<()> {
         ensure!(!self.selected_block.is_empty(),"Choose a terminal first");
         self.mark("take");
+        self.followed = None;
         self.control.as_mut().context("not connected")?.call("session.own_block",json!({"session_id":self.selected_session,"block_ids":[self.selected_block],"mode":"take"})).await?;
         // Owned now: let typing start without waiting for the view round trip that follows.
         self.owned_blocks.insert(self.selected_block.clone());
@@ -2811,6 +3137,23 @@ fn program_task(endpoint: Endpoint, session: String, ids: Vec<String>) -> Progra
         .context("program metadata timed out")?
     })
 }
+fn workspace_block(block: &Value) -> bool {
+    block["creator_name"] == "com.superlogical.terminal" || block["flavor"] == "com.superlogical.fs.browser"
+}
+fn requested_terminal<'a>(view: &'a Value, args: &Value) -> Result<&'a str> {
+    let window_id = args.get("window_id").unwrap_or(&view["active_window_id"])
+        .as_str().filter(|id| !id.is_empty()).context("A valid tab ID is required")?;
+    let window = view["windows"].as_array().into_iter().flatten()
+        .find(|window| window["window_id"] == window_id).context("The requested tab is unavailable")?;
+    let mut terminals = window["layers"].as_array().into_iter().flatten()
+        .filter(|layer| layer["state"] != "minimized")
+        .flat_map(|layer| layer["blocks"].as_array().into_iter().flatten())
+        .filter(|block| workspace_block(block))
+        .filter_map(|block| block["block_id"].as_str());
+    let first = terminals.next().context("The requested tab has no visible terminal")?;
+    Ok(terminals.find(|id| window["focused_block_id"] == *id).unwrap_or(first))
+}
+
 fn tab_terminal_ids(window: &Value) -> Vec<&str> {
     window["layers"].as_array().into_iter().flatten()
         .flat_map(|layer| layer["blocks"].as_array().into_iter().flatten())
@@ -3099,6 +3442,73 @@ fn frame_value(frame: &Frame) -> Value {
 }
 
 #[cfg(test)]
+mod follow_focus_tests {
+    use super::*;
+    fn tab(focused: &str) -> Value {
+        json!([{"id":"w1","focused":focused,"blocks":[{"id":"rail"},{"id":"agent"}]},
+               {"id":"w2","focused":"other","blocks":[{"id":"other"}]}])
+    }
+    fn seen(focused: &str) -> BTreeMap<String, Option<String>> {
+        [("w1".to_owned(), Some(focused.to_owned()))].into_iter().collect()
+    }
+    #[test]
+    fn follows_focus_another_client_moves_within_the_shown_tab() {
+        assert_eq!(focus_to_follow(&seen("rail"), &tab("agent"), "rail"), Some("agent".to_owned()));
+    }
+    #[test]
+    fn stays_when_focus_did_not_move() {
+        // The phone swiped away from Rex's focused pane; later views repeat the same focus.
+        assert_eq!(focus_to_follow(&seen("agent"), &tab("agent"), "rail"), None);
+    }
+    #[test]
+    fn stays_on_first_view_of_a_tab() {
+        assert_eq!(focus_to_follow(&BTreeMap::new(), &tab("agent"), "rail"), None);
+    }
+    #[test]
+    fn ignores_focus_on_a_non_terminal_pane() {
+        assert_eq!(focus_to_follow(&seen("rail"), &tab("browser"), "rail"), None);
+    }
+    #[test]
+    fn ignores_focus_moves_in_other_tabs() {
+        let mut before = seen("rail");
+        before.insert("w2".into(), Some("elsewhere".into()));
+        assert_eq!(focus_to_follow(&before, &tab("rail"), "rail"), None);
+    }
+    #[test]
+    fn follows_the_first_focus_in_a_tab_that_had_none() {
+        let before = [("w1".to_owned(), None)].into_iter().collect();
+        assert_eq!(focus_to_follow(&before, &tab("agent"), "rail"), Some("agent".to_owned()));
+    }
+    #[test]
+    fn typing_holds_the_pane_until_a_tap() {
+        let secs = Duration::from_secs;
+        assert!(typing_holds_pane(Some((LastInput::Keys, secs(1))), false));
+        assert!(!typing_holds_pane(Some((LastInput::Keys, TYPING_PAUSE)), false));
+        assert!(typing_holds_pane(Some((LastInput::Keys, TYPING_PAUSE)), true));
+        assert!(!typing_holds_pane(Some((LastInput::Tap, secs(1))), true));
+        assert!(typing_holds_pane(Some((LastInput::Tap, TAP_SETTLE)), true));
+        assert!(!typing_holds_pane(None, false));
+    }
+    #[test]
+    fn replaces_a_closed_pane_with_the_focused_terminal_in_its_tab() {
+        let before = tab("agent");
+        let after = json!([{"id":"w1","focused":"rail","blocks":[{"id":"rail"}]},
+                           {"id":"w2","focused":"other","blocks":[{"id":"other"}]}]);
+        assert_eq!(closed_pane_replacement(&before, &after, "agent"), Some("rail".to_owned()));
+    }
+    #[test]
+    fn replaces_nothing_when_the_closed_pane_was_the_last_in_its_tab() {
+        let after = json!([{"id":"w2","focused":"other","blocks":[{"id":"other"}]}]);
+        assert_eq!(closed_pane_replacement(&tab("agent"), &after, "agent"), None);
+    }
+    #[test]
+    fn ignores_focus_on_a_minimized_pane() {
+        let windows = json!([{"id":"w1","focused":"agent","blocks":[{"id":"rail"},{"id":"agent"}],
+            "layout":[{"id":"agent","floating":true,"minimized":true}]}]);
+        assert_eq!(focus_to_follow(&seen("rail"), &windows, "rail"), None);
+    }
+}
+#[cfg(test)]
 mod split_tests {
     use super::*;
     #[test]
@@ -3129,6 +3539,17 @@ mod tests {
     fn navigation_actor()->Actor {
         let shared=Arc::new(Mutex::new(Shared {revision:0,json:String::new(),activity:Arc::default(),pending_previews:BTreeMap::new(),frame:None,key:String::new(),wire:crate::updates::WireBase::default()}));
         Actor::new(shared,Arc::new(crate::updates::Updates::default()))
+    }
+    #[test]
+    fn stream_recovery_is_reported_separately_from_host_connection() {
+        let mut actor = navigation_actor();
+        actor.phase = "connected".into();
+        for resuming in [true, false] {
+            if resuming { actor.publish_terminal_status(true); } else { actor.publish(); }
+            let state: Value = serde_json::from_str(&actor.shared.lock().unwrap().json).unwrap();
+            assert_eq!(state["phase"], "connected");
+            assert_eq!(state["resumingTerminalStream"], resuming);
+        }
     }
     #[test] fn navigation_intent_is_published_only_for_accepted_navigation() {
         let (tx,mut rx)=mpsc::channel(1);
@@ -3278,6 +3699,7 @@ mod tests {
     #[test]
     fn split_arguments_keep_the_anchor_side_shell_and_desktop_focus_for_both_directions() {
         for direction in ["horizontal","vertical"] {
+            assert_eq!(new_split_arguments("s","b",&json!({"direction":direction,"side":"before"})).unwrap()["side"],"before");
             let args=new_split_arguments("session:one","block:current",&json!({"direction":direction})).unwrap();
             assert_eq!(args,json!({"session_id":"session:one","anchor_id":"block:current","direction":direction,"side":"after",
                 "layout":{"block":{"flavor":"com.superlogical.terminal.shell"}},"focus":false}));
@@ -3964,6 +4386,41 @@ mod tests {
         result.unwrap();
     }
     #[test]
+    #[ignore = "requires a disposable Rex session"]
+    fn live_shared_files_pane() {
+        let app=Session::spawn().unwrap();
+        let session=std::env::var("REX_TEST_SESSION").unwrap();
+        let anchor=std::env::var("REX_TEST_ANCHOR").unwrap();
+        let directory=std::env::var("REX_TEST_DIRECTORY").unwrap();
+        app.command(json!({"type":"connect","server":std::env::var("REX_TEST_SERVER").unwrap()})).unwrap();
+        wait(&app,|v|v["phase"]=="connected");
+        app.command(json!({"type":"session","id":session})).unwrap();
+        wait(&app,|v|v["selectedSession"]==session);
+        app.command(json!({"type":"block","id":anchor})).unwrap();
+        wait(&app,|v|v["selectedBlock"]==anchor && !v["screen"].is_null());
+        app.command(json!({"type":"new_pane","session":session,"anchor":anchor,"files":true,
+            "directory":directory,"keepTiled":true})).unwrap();
+        let opened=wait(&app,|v|v["windows"][0]["browsers"][0]["id"].is_string() &&
+            v["selectedBlock"]==v["windows"][0]["browsers"][0]["id"] && !v["screen"].is_null());
+        assert_eq!(opened["windows"][0]["layout"].as_array().unwrap().len(),2);
+        assert_eq!(opened["error"],"");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let endpoint = Endpoint::new(&std::env::var("REX_TEST_SERVER").unwrap(), Duration::from_secs(10)).unwrap();
+        let browser = opened["selectedBlock"].as_str().unwrap();
+        let folder = runtime.block_on(rex_core::download::browser_folder(endpoint.clone(), &session, browser, &directory, "")).unwrap();
+        assert!(folder["entries"].as_array().unwrap().iter().any(|entry| entry["name"]=="notes.txt"));
+        let nested = format!("{directory}/nested");
+        let folder = runtime.block_on(rex_core::download::browser_folder(endpoint.clone(), &session, browser, &nested, "")).unwrap();
+        assert!(folder["path"].as_str().unwrap().ends_with("/nested"));
+        assert_eq!(folder["truncated"], true);
+        let matches = runtime.block_on(rex_core::download::browser_folder(endpoint.clone(), &session, browser, &nested, "ITEM 4999")).unwrap();
+        assert_eq!(matches["entries"][0]["name"], "item 4999.txt");
+        assert_eq!(matches["truncated"], false);
+        let reopened = runtime.block_on(rex_core::download::browser_folder(endpoint, &session, browser, "", "")).unwrap();
+        assert_eq!(reopened["path"],folder["path"]);
+        app.command(json!({"type":"disconnect"})).unwrap();
+    }
+    #[test]
     #[ignore = "requires an explicitly supplied owned Rex server"]
     fn live_actor_creates_tabs_and_panes_and_rejects_stale_targets() {
         let server = std::env::var("REX_TEST_SERVER").expect("set REX_TEST_SERVER");
@@ -4191,6 +4648,119 @@ mod tests {
         let list=runtime.block_on(writer.call("session.list",json!({}))).unwrap();
         if list["sessions"].as_array().unwrap().iter().any(|s|s["session_id"]==id) {runtime.block_on(writer.call("session.destroy",json!({"session_id":id}))).unwrap();}
         runtime.block_on(writer.close()).unwrap();result.unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires an explicitly supplied owned server"]
+    fn live_focus_moves_are_followed_except_while_typing() {
+        let endpoint=std::env::var("REX_TEST_SERVER").expect("set REX_TEST_SERVER");
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut desktop=runtime.block_on(Control::connect(Endpoint::new(&endpoint,Duration::from_secs(10)).unwrap(),None,Trace::default())).unwrap();
+        // Mouse tracking on, so a tap reaches the program.
+        let layout=json!({"block":{"flavor":"com.superlogical.terminal.shell","options":{"shell":"none","command":["/bin/sh","-c","stty -echo; printf '\\033[?1000hFOCUS_READY'; exec cat >/dev/null"]}}});
+        let created=runtime.block_on(desktop.call("session.create",json!({"label":format!("rexling-focus-test-{}",std::process::id()),"initial_windows":[{"layout":layout}]}))).unwrap();
+        let id=created["session_id"].as_str().unwrap();
+        let tab=&created["initial_windows"][0]["window_id"];
+        let rail=created["initial_windows"][0]["block_ids"][0].as_str().unwrap();
+        runtime.block_on(desktop.attach(id)).unwrap();
+        let mut split=|focus:bool| runtime.block_on(desktop.call("session.new_split",json!({"session_id":id,"anchor_id":rail,"direction":"horizontal","side":"after","layout":layout,"focus":focus})))
+            .unwrap()["block_ids"][0].as_str().unwrap().to_owned();
+        let (agent,side)=(split(false),split(false));
+        let (agent,side)=(agent.as_str(),side.as_str());
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut call=|method:&str,mut args:Value| {args["session_id"]=json!(id);runtime.block_on(desktop.call(method,args)).unwrap()};
+            let app=Session::spawn().unwrap();
+            let state=||->Value {serde_json::from_str(&app.poll(0).unwrap()).unwrap()};
+            let shows=|block:&str| wait(&app,|v|v["selectedBlock"]==block && text(v).contains("FOCUS_READY"));
+            let settled=|| {std::thread::sleep(Duration::from_millis(700));state()};
+            let navigation=std::cell::Cell::new(0);
+            let swipe_to=|block:&str| {
+                navigation.set(navigation.get()+1);
+                app.command(json!({"type":"block","id":block,"navigationId":navigation.get()})).unwrap();shows(block);
+                app.command(json!({"type":"take"})).unwrap();wait(&app,|v|v["controlled"]==true);
+            };
+            call("session.focus_block",json!({"block_id":rail}));
+            app.command(json!({"type":"connect","server":endpoint})).unwrap();wait(&app,|v|v["phase"]=="connected");
+            app.command(json!({"type":"session","id":id})).unwrap();wait(&app,|v|v["selectedSession"]==id);
+            app.command(json!({"type":"block","id":rail})).unwrap();shows(rail);
+
+            call("session.focus_block",json!({"block_id":side}));
+            assert_eq!(settled()["selectedBlock"],rail);
+            app.command(json!({"type":"follow_rex_focus","enabled":true})).unwrap();
+            // Another client's move is followed while viewing, and while controlling without typing.
+            call("session.focus_block",json!({"block_id":agent}));
+            let followed=shows(agent);assert_eq!(followed["followed"],true);assert_eq!(followed["focusMoved"],true);assert_eq!(followed["controlled"],false);
+            swipe_to(rail);assert_eq!(state()["followed"],false);assert_eq!(state()["focusMoved"],false);
+            call("session.focus_block",json!({"block_id":side}));
+            assert_eq!(shows(side)["followed"],true);
+
+            // A followed pane the user takes stays taken: the app may claim it again after a pause.
+            app.command(json!({"type":"take"})).unwrap();
+            assert_eq!(wait(&app,|v|v["controlled"]==true)["followed"],false);
+
+            // Not while typing: just after a key, or with the keyboard open.
+            swipe_to(rail);
+            app.command(json!({"type":"input","text":"x"})).unwrap();settled();
+            call("session.focus_block",json!({"block_id":agent}));
+            assert_eq!(settled()["selectedBlock"],rail);
+            swipe_to(side);
+            app.command(json!({"type":"typing","typing":true})).unwrap();settled();
+            call("session.focus_block",json!({"block_id":rail}));
+            assert_eq!(settled()["selectedBlock"],side);
+
+            // A tap focuses its pane, so the program's answer is followed each time, even with the keyboard open.
+            call("session.focus_block",json!({"block_id":agent}));
+            for _ in 0..2 {
+                swipe_to(rail);
+                app.command(json!({"type":"click","col":1,"row":1,"cw":10,"ch":20})).unwrap();
+                wait(&app,|v|v["windows"][0]["focused"]==rail);
+                call("session.focus_block",json!({"block_id":agent}));
+                let answered=shows(agent);assert_eq!(answered["followed"],true);assert_eq!(answered["focusMoved"],true);
+            }
+            app.command(json!({"type":"typing","typing":false})).unwrap();
+
+            // The phone's own navigation stays put, whatever else changes in the tab, as does closing another pane.
+            swipe_to(side);
+            let other=call("session.new_split",json!({"anchor_id":rail,"direction":"horizontal","side":"after","layout":layout,"focus":false}))["block_ids"][0].clone();
+            app.command(json!({"type":"input","text":"x"})).unwrap();settled();
+            call("session.focus_block",json!({"block_id":other}));settled();
+            swipe_to(side);
+            app.command(json!({"type":"close_pane","session":id,"id":other})).unwrap();
+            wait(&app,|v|v["creating"]==false && v["windows"][0]["blocks"].as_array().is_some_and(|b|b.len()==3));
+            assert_eq!(settled()["selectedBlock"],side);
+            call("session.set_window_label",json!({"window_id":tab,"label":"Renamed"}));
+            wait(&app,|v|v["windows"][0]["label"]=="Renamed");
+            assert_eq!(settled()["selectedBlock"],side);
+
+            // Nor does focus that moved in the background count on return.
+            app.command(json!({"type":"pause","keepAliveSeconds":60})).unwrap();wait(&app,|v|v["phase"]=="paused");
+            call("session.focus_block",json!({"block_id":rail}));
+            app.command(json!({"type":"resume"})).unwrap();wait(&app,|v|v["phase"]=="connected" && v["windows"][0]["focused"]==rail);
+            call("session.set_window_label",json!({"window_id":tab,"label":"Back"}));
+            wait(&app,|v|v["windows"][0]["label"]=="Back");
+            assert_eq!(settled()["selectedBlock"],side);
+
+            // A focused pane that closes at once leaves a live pane on screen.
+            for _ in 0..5 {
+                let short=call("session.new_split",json!({"anchor_id":rail,"direction":"horizontal","side":"after","layout":layout,"focus":true}));
+                let short=&short["block_ids"][0];
+                call("block.close",json!({"block_id":short}));
+                let kept=settled();
+                assert_ne!(kept["selectedBlock"],*short);assert_eq!(kept["error"],"");assert!(text(&kept).contains("FOCUS_READY"),"{kept}");
+            }
+
+            // When the shown pane closes, Rex's focused pane takes its place without being claimed.
+            swipe_to(side);
+            app.command(json!({"type":"input","text":"x"})).unwrap();settled();
+            call("session.focus_block",json!({"block_id":agent}));
+            assert_eq!(settled()["selectedBlock"],side);
+            let epoch=state()["connectionEpoch"].clone();
+            call("block.close",json!({"block_id":side}));
+            let replaced=shows(agent);
+            assert_eq!(replaced["followed"],true);assert_eq!(replaced["connectionEpoch"],epoch);
+        }));
+        let _=runtime.block_on(desktop.call("session.destroy",json!({"session_id":id})));
+        runtime.block_on(desktop.close()).unwrap();result.unwrap();
     }
 
     #[test]
@@ -4656,6 +5226,62 @@ while True:
         let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(actor.command(json!({"type":"resize","columns":40,"rows":30}))).unwrap();
         assert_eq!(runtime.block_on(actor.command(json!({"type":"input","text":"x"}))).unwrap_err().to_string(),"Take control before typing");
+    }
+
+    #[test]
+    #[ignore = "requires an explicitly supplied owned Rex server"]
+    fn live_addressed_session_selection() {
+        use futures_util::FutureExt;
+        let server = std::env::var("REX_TEST_SERVER").unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let endpoint = Endpoint::new(&server, Duration::from_secs(5)).unwrap();
+            let mut caller = Control::connect_workspace(endpoint.clone(), None).await.unwrap();
+            let layout = json!({"layout":{"block":{"flavor":"com.superlogical.terminal.shell"}}});
+            let created = caller.call("session.create", json!({"initial_windows":[layout,layout]})).await.unwrap();
+            let session = &created["session_id"];
+            caller.attach(session.as_str().unwrap()).await.unwrap();
+            let original = caller.call("session.create", json!({"initial_windows":[layout]})).await.unwrap();
+            let windows = &created["initial_windows"];
+            let mut app = navigation_actor();
+            app.endpoint = Some(endpoint.clone());
+            app.connected(Control::connect_workspace(endpoint, None).await.unwrap()).await.unwrap();
+            app.command(json!({"type":"session","id":original["session_id"],"block":original["initial_windows"][0]["block_ids"][0]})).await.unwrap();
+            let client = app.control.as_ref().unwrap().client_id().unwrap().to_owned();
+            let result = std::panic::AssertUnwindSafe(async {
+                for (enabled, window, succeeds) in [(false, &windows[1]["window_id"], false),
+                    (true, &windows[1]["window_id"], true), (true, &json!("missing"), false),
+                    (true, &windows[0]["window_id"], true)] {
+                    app.allow_session_switching = enabled;
+                    let previous = app.selected_block.clone();
+                    let (reply, ()) = tokio::join!(
+                        caller.call("client.perform",json!({"client_id":client,"action":"session.select",
+                            "args":{"session_id":session,"window_id":window}})),
+                        async {
+                            loop {
+                                let message = app.control.as_mut().unwrap().next_message().await.unwrap();
+                                if message["payload"]["type"] == "client_perform_requested" {
+                                    app.event(message).await.unwrap();
+                                    break;
+                                }
+                            }
+                        }
+                    );
+                    assert_eq!(reply.is_ok(), succeeds, "{reply:?}");
+                    if succeeds {
+                        assert_eq!(&app.selected_session, session.as_str().unwrap());
+                        let target = windows.as_array().unwrap().iter().find(|w| &w["window_id"] == window).unwrap();
+                        assert_eq!(app.selected_block, target["block_ids"][0].as_str().unwrap());
+                    } else {
+                        assert_eq!(app.selected_block, previous);
+                    }
+                }
+            }).catch_unwind().await;
+            caller.call("session.destroy",json!({"session_id":session})).await.unwrap();
+            caller.attach(original["session_id"].as_str().unwrap()).await.unwrap();
+            caller.call("session.destroy",json!({"session_id":original["session_id"]})).await.unwrap();
+            if let Err(panic) = result { std::panic::resume_unwind(panic); }
+        });
     }
 
     #[test] fn confirmed_ownership_clears_only_the_stale_ownership_error() {

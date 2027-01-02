@@ -119,6 +119,7 @@ pub struct Control {
     endpoint: Endpoint,
     welcome: Value,
     next_id: u64,
+    browser_blocks: std::collections::BTreeSet<String>,
     pending: BTreeMap<String, WaitingCall>,
     pub events: VecDeque<Value>,
     pub rpc_timings: VecDeque<(String, u32, u64)>,
@@ -135,6 +136,12 @@ impl Control {
     /// Uploads use their own connection so revision 11 never changes the live terminal contract.
     pub async fn connect_upload(endpoint: Endpoint) -> Result<Self> {
         Self::connect_revision(endpoint, None, Trace::default(), 11).await
+    }
+    pub async fn connect_reply(endpoint: Endpoint) -> Result<Self> {
+        Self::connect_revision(endpoint, None, Trace::default(), 35).await
+    }
+    pub async fn connect_file_browser(endpoint: Endpoint) -> Result<Self> {
+        Self::connect_revision(endpoint, None, Trace::default(), 65).await
     }
     pub async fn connect_download(endpoint: Endpoint) -> Result<Self> {
         Self::connect_revision(endpoint, None, Trace::default(), 19).await
@@ -187,6 +194,7 @@ impl Control {
             endpoint,
             welcome,
             next_id: 1,
+            browser_blocks: Default::default(),
             pending: BTreeMap::new(),
             rpc_timings: VecDeque::new(),
             events: VecDeque::new(),
@@ -347,6 +355,10 @@ impl Control {
         self.call("session.attach", json!({"session_id":session}))
             .await
     }
+    pub fn set_browser_blocks(&mut self, ids: std::collections::BTreeSet<String>) { self.browser_blocks = ids; }
+    pub fn block_interface(&self, block: &str) -> &'static str {
+        if self.browser_blocks.contains(block) { "com.superlogical.fs" } else { "com.superlogical.terminal" }
+    }
     pub async fn terminal(
         &mut self,
         session: &str,
@@ -355,7 +367,7 @@ impl Control {
         args: Value,
     ) -> Result<Value> {
         self.call(
-            &format!("com.superlogical.terminal.{method}"),
+            &format!("{}.{method}", self.block_interface(block)),
             json!({"session_id":session,"block_id":block,"args":args}),
         )
         .await

@@ -24,7 +24,7 @@ class PortForwardSheetTest {
             }
         }
 
-        ui.onNodeWithContentDescription("Add port forward").performTouchInput {click()}
+        ui.onNodeWithContentDescription("Forward port").performTouchInput {click()}
         ui.onNodeWithText(first.profile.label,useUnmergedTree=true).performTouchInput {click()}
         ui.onNodeWithText(second.profile.label).assertIsDisplayed().performTouchInput {click()}
         ui.onNodeWithText(second.profile.label,useUnmergedTree=true).assertIsDisplayed()

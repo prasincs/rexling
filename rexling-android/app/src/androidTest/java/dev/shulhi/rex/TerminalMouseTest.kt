@@ -17,6 +17,21 @@ class TerminalMouseTest {
     }
     private fun frame(flags: Int=1)=TerminalScreen(40,12,null,null,-1,0,emptyList(),TerminalScroll(12,0,12),inputFlags=flags)
     private fun view()=TerminalView(instrumentation.targetContext).apply {screen=frame();controlled=true;layout(0,0,1600,1000)}
+    @Test fun horizontalHunkWheelTakesPriorityOverExpressivePaneSwitch() {
+        instrumentation.runOnMainSync {
+            val terminal=view()
+            var steps=0
+            var paneDrags=0
+            terminal.reservePaneSwipeEdges=true
+            terminal.onHorizontalWheel={delta,_,_,_,_->steps+=delta}
+            terminal.onPaneDrag={_,active->if(active) paneDrags++}
+            event(terminal,MotionEvent.ACTION_DOWN,800f,300f,0)
+            event(terminal,MotionEvent.ACTION_MOVE,440f,300f,50)
+            event(terminal,MotionEvent.ACTION_UP,440f,300f,100)
+            assertTrue(steps>0)
+            assertEquals(0,paneDrags)
+        }
+    }
     @Test fun semanticInputTapFocusesShellInputButNotOutputOrHistory() {
         instrumentation.runOnMainSync {
             val metrics=TerminalFonts(instrumentation.targetContext).configure(Paint(),10f)

@@ -39,6 +39,7 @@ type sshCredential struct {
 	Key string `json:"key"`
 }
 type configuration struct {
+	Paired        map[string]pairedHost    `json:"paired"`
 	Suspended     bool                     `json:"built_in_suspended"`
 	Enabled       bool                     `json:"built_in_enabled"`
 	Routes        map[string]string        `json:"routes"`
@@ -672,6 +673,9 @@ func dial(ctx context.Context, endpoint string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	if u.Scheme == "pair" {
+		return dialPaired(ctx, endpoint)
+	}
 	if u.Scheme == "ssh" {
 		client, err := sshClient(ctx, u)
 		if err != nil {
@@ -734,6 +738,9 @@ func dialProbe(ctx context.Context, endpoint string, options probeOptions) (net.
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return nil, err
+	}
+	if u.Scheme == "pair" {
+		return dialPaired(ctx, endpoint)
 	}
 	if u.Scheme != "ssh" {
 		return dialNetwork(ctx, options.BuiltIn, options.Tailnet, serverAddress(u))
@@ -1043,6 +1050,8 @@ func importSSHKey(text, passphrase string) (map[string]any, error) {
 //export rexnet_command
 func rexnet_command(raw *C.char) *C.char {
 	var request struct {
+		Name       string
+		Credential pairedHost
 		Type       string          `json:"type"`
 		Endpoint   string          `json:"endpoint"`
 		Tailnet    string          `json:"tailnet"`
@@ -1056,6 +1065,10 @@ func rexnet_command(raw *C.char) *C.char {
 	err := json.Unmarshal([]byte(C.GoString(raw)), &request)
 	if err == nil {
 		switch request.Type {
+		case "pair_start":
+			result, err = startPair(request.Endpoint, request.Name)
+		case "pair_verify":
+			result = map[string]bool{"approved": verifyPair(request.Credential)}
 		case "configure":
 			if request.Scoped {
 				err = configureNetwork(request.Config, true)

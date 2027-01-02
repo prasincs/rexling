@@ -23,61 +23,6 @@ class StartupTabsTest {
         windows=listOf(WindowItem("w","window-123abc",listOf(BlockItem("p","shell")))),
         programs=program?.let {mapOf("p" to it)}.orEmpty(),titles=title?.let {mapOf("p" to it)}.orEmpty())
 
-    @Test fun initialTabsWaitForContentWithoutMovingActionsOrFlickeringDuringRefresh() {
-        val cache=WorkspacePresentation()
-        val chrome=mutableStateOf(cache.present(state()))
-        val ready=mutableStateOf(false)
-        val session=mutableStateOf("s")
-        ui.setContent {RexTheme(false,ThemeCatalog.defaults[1]) {
-            Box(Modifier.width(360.dp)) {
-                TerminalTabs(chrome.value.windows,"w",true,{},
-                    panePrograms={w->w.blocks.map {chrome.value.programs.getValue(it.id)}},selectedPane={0},
-                    paneTitle={w,p->chrome.value.titles[w.blocks[p].id].orEmpty()},reorderKey=session.value,contentReady=ready.value,
-                    actions={TerminalActions(true,true,{},{})})
-            }
-        }}
-        ui.onNodeWithContentDescription("Tab Loading…, Loading…").assertDoesNotExist()
-        ui.onNodeWithContentDescription("Tabs").assertDoesNotExist()
-        val actions=ui.onNodeWithContentDescription("Activity").fetchSemanticsNode().boundsInRoot
-        ui.onAllNodes(hasContentDescription("shell",substring=true)).assertCountEquals(0)
-        ui.onAllNodes(hasText("window-123abc",substring=true)).assertCountEquals(0)
-        ui.runOnIdle {
-            val fresh=state(codex,"Investigate protocol")
-            cache.observe(fresh);chrome.value=cache.present(fresh)
-            ready.value=true
-        }
-        ui.onNodeWithContentDescription("Tab Investigate protocol, Codex").assertIsDisplayed()
-        ui.onAllNodes(hasText("Loading…")).assertCountEquals(0)
-        assertEquals(actions,ui.onNodeWithContentDescription("Activity").fetchSemanticsNode().boundsInRoot)
-        ui.runOnIdle {ready.value=false}
-        ui.onNodeWithContentDescription("Tab Investigate protocol, Codex").assertIsDisplayed()
-        ui.runOnIdle {session.value="another-session"}
-        ui.onNodeWithContentDescription("Tabs").assertDoesNotExist()
-        assertEquals(actions,ui.onNodeWithContentDescription("Activity").fetchSemanticsNode().boundsInRoot)
-    }
-
-    @Test fun sidebarUsesSharpFallbacksAndKeepsKnownIconsDuringReconnect() {
-        val cache=WorkspacePresentation()
-        val chrome=mutableStateOf(cache.present(state().copy(phase="connecting")))
-
-        ui.setContent {RexTheme(false,ThemeCatalog.defaults[1]) {
-            TerminalTabRail(chrome.value.windows,"w",chrome.value.connected,{},panePrograms={window->
-                window.blocks.map {chrome.value.programs.getValue(it.id)}
-            },selectedPane={0},side=TabBarPosition.LEFT,style=TabRailStyle.ICONS) {}
-        }}
-
-        val generic=hasContentDescription(ProgramIdentity.Terminal.label, substring=false)
-        ui.onNode(generic,useUnmergedTree=true).assertIsDisplayed()
-        ui.runOnIdle {
-            val connected=state(codex)
-            cache.observe(connected)
-            chrome.value=cache.present(connected)
-        }
-        ui.onNodeWithContentDescription("Codex",useUnmergedTree=true).assertIsDisplayed()
-        ui.runOnIdle {chrome.value=cache.present(state().copy(phase="reconnecting"))}
-        ui.onNodeWithContentDescription("Codex",useUnmergedTree=true).assertIsDisplayed()
-    }
-
     @Test fun savedMetadataSurvivesRecreationIsEndpointScopedAndFlushesLatestTitle() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val prefs=context.getSharedPreferences("startup-tabs-test",0)

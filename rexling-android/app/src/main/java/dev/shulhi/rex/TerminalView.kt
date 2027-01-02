@@ -5,7 +5,6 @@ import dev.shulhi.rex.metrics.ScrollSink
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -260,7 +259,7 @@ class TerminalView(context: Context) : View(context) {
     private val textColors = TerminalTextColors()
     private val fonts = TerminalFonts(context)
     private val terminalImages=TerminalImages()
-    private data class RecordedRow(val cells: List<TerminalCell>,val recording: TerminalRowRecording,val links: List<TerminalLink>,
+    private data class RecordedRow(var cells: List<TerminalCell>,val recording: TerminalRowRecording,val links: List<TerminalLink>,
         val paddingCursorColumn: Int?) {
         val contentHash by lazy(LazyThreadSafetyMode.NONE) { rowContentHash(cells) }
         fun atRow(y: Int): RecordedRow = if(links.isEmpty()) this else copy(links=links.map {it.copy(row=y)})
@@ -282,14 +281,15 @@ class TerminalView(context: Context) : View(context) {
     private var draggedKeyboardViewport=false
     private val linkIndex=TerminalLinks.Index()
     private var recorded= arrayOfNulls<RecordedRow>(0)
-    private var rowGeometry=""
+    private class RowGeometry(val width: Int, val height: Int, val columns: Int, val visibleColumns: Int, val hardware: Boolean)
+    private var rowGeometry: RowGeometry? = null
     private val advances=object: LinkedHashMap<Pair<Int,String>,Float>(256,.75f,true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Int,String>,Float>?)=size>4096
     }
     internal var recordedRowCount=0;private set
     private fun clearRows() {
         recordedOffset=null;recordedApplicationLines=null;applicationHeaderRows=emptyList()
-        recorded.forEach {it?.recording?.release()};recorded=arrayOfNulls(0);rowGeometry=""
+        recorded.forEach {it?.recording?.release()};recorded=arrayOfNulls(0);rowGeometry=null
     }
     private fun advance(text: String,style: Int): Float=advances.getOrPut(style to text){paint.measureText(text)}
     private var cellWidth = 1f
@@ -320,11 +320,11 @@ class TerminalView(context: Context) : View(context) {
         set(value) {if(field!=value) {field=value;invalidate()}}
     private val contentWidth: Float get() = (width - insetHorizontal * 2).coerceAtLeast(1f)
     private val contentHeight: Float get() = (height - insetTop - insetBottom).coerceAtLeast(1f)
-    fun setTerminalPaddingDp(horizontal: Int, top: Int, bottom: Int,headerGutter: Int=0) {
+    fun setTerminalPaddingDp(horizontal: Int, top: Int, bottom: Int,headerGutter: Int=0,bottomDensity: Float=resources.displayMetrics.density) {
         val density = resources.displayMetrics.density
         val h = (horizontal * density).roundToInt().toFloat()
         val t = (top * density).roundToInt().toFloat()+headerGutter
-        val b = (bottom * density).roundToInt().toFloat()
+        val b = (bottom * bottomDensity).roundToInt().toFloat()
         if(this.headerGutter!=headerGutter) {
             this.headerGutter=headerGutter
             if(!headerLayoutPending) {
@@ -376,8 +376,15 @@ class TerminalView(context: Context) : View(context) {
         android.os.Trace.beginSection("Rexlet.drawTerminal")
         val token=frameTraceToken.takeIf {selection==null}
         if(token!=null) android.os.Trace.beginSection("Rexlink.draw.$token")
-        val geometry="$width:$height:${frame.columns}:$visibleColumns:$visibleRows:$insetHorizontal:$insetTop:$insetBottom:${canvas.isHardwareAccelerated}"
-        if(geometry!=rowGeometry) {clearRows();recorded=arrayOfNulls(visibleRows);rowGeometry=geometry}
+        // Padding and font changes clear the recordings at their setters.
+        val geometry = rowGeometry
+        if (geometry == null || geometry.width != width || geometry.height != height ||
+            geometry.columns != frame.columns || geometry.visibleColumns != visibleColumns ||
+            recorded.size != visibleRows || geometry.hardware != canvas.isHardwareAccelerated) {
+            clearRows()
+            recorded = arrayOfNulls(visibleRows)
+            rowGeometry = RowGeometry(width, height, frame.columns, visibleColumns, canvas.isHardwareAccelerated)
+        }
         android.os.Trace.beginSection("Rexlink.linkIndex")
         val rowLinks=try {linkIndex.update(frame)} finally {android.os.Trace.endSection()}
         // Content that only moved keeps its recording: reuse rows by content
@@ -432,6 +439,10 @@ class TerminalView(context: Context) : View(context) {
                     target.restore()
                 }
                 row=RecordedRow(cells,recording,links,cursor?.x);recorded[y]=row;recordedRowCount++
+            } else if (row.cells !== cells) {
+                // The replacement has identical drawing content. Remember its identity
+                // so cursor blinks and fractional scroll frames skip the cell comparison.
+                row.cells = cells
             }
             canvas.save()
             if(y==0 && (extendTop || headerGutter>0)) {
@@ -769,35 +780,8 @@ class TerminalView(context: Context) : View(context) {
             frame.lines.getOrNull(row)?.any {it.width>0 && it.text.isNotBlank()}==true
         }
     }
-    internal fun launchCursor(): LaunchCursor? {
-        if (!interactive || !isAttachedToWindow || !isShown || selection != null) return null
-        val frame = screen ?: return null
-        // A TUI can hide its cursor while still reporting the insertion cell.
-        val column = frame.cursorX ?: frame.cursorAnchorX ?: return null
-        val row = frame.cursorY ?: frame.cursorAnchorY ?: return null
-        if (frame.scroll.below != 0L) return null
-
-        val cell = frame.lines.getOrNull(row)?.firstOrNull { it.x == column && it.width > 0 }
-        val left = insetHorizontal + column * cellWidth
-        val top = insetTop + row * cellHeight - slideFor(frame)
-        val bounds = RectF(left, top, left + max(1, cell?.width ?: 1) * cellWidth, top + cellHeight)
-        when (frame.cursorStyle) {
-            0 -> bounds.right = bounds.left + cursorThickness
-            2 -> bounds.top = bounds.bottom - cursorThickness
-        }
-        val visible = Rect()
-        if (!getLocalVisibleRect(visible) ||
-            !bounds.intersect(insetHorizontal, insetTop, width - insetHorizontal, height - insetBottom) ||
-            !bounds.intersect(visible.left.toFloat(), visible.top.toFloat(), visible.right.toFloat(), visible.bottom.toFloat())
-        ) return null
-
-        val location = IntArray(2)
-        getLocationOnScreen(location)
-        bounds.offset(location[0].toFloat(), location[1].toFloat())
-        return LaunchCursor(bounds, palette.accent)
-    }
-
     internal val scrollTranslation: Float get()=screen?.let {slideFor(it)} ?: 0f
+
     private fun slideFor(frame: TerminalScreen): Float {
         // Image placements outside the viewport are not yet available. Keep their
         // existing whole-row rendering rather than expose an incomplete image edge.
@@ -921,17 +905,17 @@ class TerminalView(context: Context) : View(context) {
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(safe)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(context,"No app can open this web link",Toast.LENGTH_SHORT).show()
+            showRexMessage(context,"No app can open this web link")
         } catch (_: SecurityException) {
-            Toast.makeText(context,"Could not open this web link",Toast.LENGTH_SHORT).show()
+            showRexMessage(context,"Could not open this web link")
         }
     }
     private fun shareWebLink(url: String) {
         val safe=TerminalLinks.webUrl(url) ?: return
         val send=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,safe)
         try {context.startActivity(Intent.createChooser(send,"Share link").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
-        catch (_: ActivityNotFoundException) {Toast.makeText(context,"No app can share this link",Toast.LENGTH_SHORT).show()}
-        catch (_: SecurityException) {Toast.makeText(context,"Could not share this link",Toast.LENGTH_SHORT).show()}
+        catch (_: ActivityNotFoundException) {showRexMessage(context,"No app can share this link")}
+        catch (_: SecurityException) {showRexMessage(context,"Could not share this link")}
     }
     internal fun selectedLinkAction(action: TerminalLinkAction): Boolean {
         val url=selectionLink?.url?.let(TerminalLinks::openableUrl) ?: return false
@@ -995,7 +979,7 @@ class TerminalView(context: Context) : View(context) {
                         }
                     }
                     if (draggingApplicationHorizontally && applicationWheel != null) {
-                        // Hunk pans several columns per Shift-wheel tick. Keep partial movement
+                        // Applications pan several columns per wheel tick. Keep partial movement
                         // until it reaches a tick and send steps in the direction content moves.
                         val steps = (-dx / (4 * cellWidth.coerceAtLeast(1f))).toInt()
                         val delta = (steps - horizontalWheelSteps).coerceIn(-32, 32)

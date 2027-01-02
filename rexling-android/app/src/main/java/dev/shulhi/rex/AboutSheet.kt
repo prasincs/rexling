@@ -8,7 +8,6 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -23,7 +22,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
@@ -50,23 +48,23 @@ internal data class AppBuildInfo(val version: String,val number: Int,val type: S
         AboutContent(AppBuildInfo.current,onClose,onCopy={text->
             (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Rexling build",text))
         },onOpen={url->
-            runCatching {uri.openUri(url)}.onFailure {Toast.makeText(context,"No browser available",Toast.LENGTH_SHORT).show()}
-        },showHeader=false,updates={ AboutUpdates() })
+            runCatching {uri.openUri(url)}.onFailure {showRexMessage(context,"No browser available")}
+        },showHeader=false)
     }
 }
 
-@Composable internal fun AboutContent(info: AppBuildInfo,onClose: ()->Unit,onCopy: (String)->Unit,onOpen: (String)->Unit,showHeader: Boolean=true,updates: @Composable () -> Unit = {}) {
-    Column(Modifier.fillMaxWidth().heightIn(max=600.dp).settingsVerticalScroll().padding(horizontal=16.dp).padding(top=8.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+@Composable internal fun AboutContent(info: AppBuildInfo,onClose: ()->Unit,onCopy: (String)->Unit,onOpen: (String)->Unit,showHeader: Boolean=true) {
+    Column(Modifier.fillMaxWidth().settingsVerticalScroll().padding(horizontal=16.dp).padding(top=8.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         if(showHeader) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Text("About",Modifier.weight(1f),style=SettingsType.title)
+            Text("About",Modifier.weight(1f),style=PreferenceType.title)
             ChromeButton(ChromeIcon.CLOSE,"Close about",onClick=onClose)
         }
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
             Image(painterResource(R.drawable.rexlink_dinosaur),contentDescription=null,
-                modifier=Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)).background(Color.White).padding(4.dp))
+                modifier=Modifier.size(64.dp).padding(4.dp))
             Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                Text(stringResource(R.string.app_name),style=SettingsType.title)
-                Text(stringResource(R.string.app_subtitle),style=SettingsType.row,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.app_name),style=PreferenceType.title)
+                Text(stringResource(R.string.app_subtitle),style=PreferenceType.row,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.45f)).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -74,27 +72,26 @@ internal data class AppBuildInfo(val version: String,val number: Int,val type: S
             BuildInfoRow("Build","${info.number} · ${info.type}")
             BuildInfoRow("Commit",info.commit)
         }
-        updates()
-        OutlinedButton(onClick={onCopy(info.description)}) {ChromeSymbol(ChromeIcon.COPY,Modifier.size(16.dp));Spacer(Modifier.width(8.dp));Text("Copy build info")}
+        AboutUpdates(onCopy={onCopy(info.description)})
         Column {
             TextButton(onClick={onOpen(AppBuildInfo.repository)}) {Text("Source code on GitHub")}
             TextButton(onClick={onOpen("${AppBuildInfo.repository}/blob/main/LICENSE")}) {Text("Apache License 2.0")}
             TextButton(onClick={onOpen("${AppBuildInfo.repository}/blob/main/THIRD_PARTY_NOTICES.md")}) {Text("Open-source notices")}
         }
-        Text("Built with Kotlin, Jetpack Compose, Rust and libghostty-vt.",style=SettingsType.row,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("Provided on a best-effort basis, without warranty.",style=SettingsType.row,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Built with Kotlin, Jetpack Compose, Rust and libghostty-vt.",style=PreferenceType.row,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Provided on a best-effort basis, without warranty.",style=PreferenceType.row,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable private fun BuildInfoRow(label: String,value: String) {
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp),verticalAlignment=Alignment.Top) {
-        Text(label,Modifier.width(64.dp),style=SettingsType.row,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value,style=SettingsType.row)
+        Text(label,Modifier.width(64.dp),style=PreferenceType.row,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value,style=PreferenceType.row)
     }
 }
 
 
-@Composable private fun AboutUpdates() {
+@Composable private fun AboutUpdates(onCopy: () -> Unit) {
     val context = LocalContext.current
     val uri = LocalUriHandler.current
     val scope = rememberCoroutineScope()
@@ -132,25 +129,38 @@ internal data class AppBuildInfo(val version: String,val number: Int,val type: S
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        OutlinedButton(enabled = !busy, onClick = {
-            busy = true
-            message = "Checking GitHub…"
-            update = null
-            apk = null
-            scope.launch {
-                try {
-                    update = RexlingUpdates.check(BuildConfig.VERSION_CODE)
-                    message = update?.let { "Rexling ${it.version}, build ${it.build}, is available." }
-                        ?: "Rexling is up to date."
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    message = error.message ?: "Couldn’t check for updates."
-                } finally {
-                    busy = false
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            val padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                OutlinedButton(contentPadding = padding, enabled = !busy, onClick = {
+                    busy = true
+                    message = "Checking GitHub…"
+                    update = null
+                    apk = null
+                    scope.launch {
+                        try {
+                            update = RexlingUpdates.check(BuildConfig.VERSION_CODE)
+                            message = update?.let { "Rexling ${it.version}, build ${it.build}, is available." }
+                                ?: "Rexling is up to date."
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            message = error.message ?: "Couldn’t check for updates."
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }) { Text("Check for updates") }
+            }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                OutlinedButton(onClick = onCopy, contentPadding = padding) {
+                    ChromeSymbol(ChromeIcon.COPY, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Copy build info")
                 }
             }
-        }) { Text("Check for updates") }
+        }
 
         update?.let { release ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -181,6 +191,6 @@ internal data class AppBuildInfo(val version: String,val number: Int,val type: S
                 }) { Text("Release notes") }
             }
         }
-        message?.let { Text(it, style = SettingsType.detail, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        message?.let { Text(it, style = PreferenceType.detail, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }

@@ -1,4 +1,5 @@
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:insetLeft="16.5%" android:insetTop="21.5%" android:insetRight="16.5%" android:insetBottom="11.5%">
+    android:insetLeft="19%" android:insetRight="17%"
+    android:insetTop="16%" android:insetBottom="20%">
     <bitmap android:src="@drawable/rexlink_dinosaur" android:gravity="fill" android:filter="true"/>
 </inset>

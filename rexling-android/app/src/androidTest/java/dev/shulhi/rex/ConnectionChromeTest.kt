@@ -1,4 +1,6 @@
 package dev.shulhi.rex
+
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,6 +30,98 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ConnectionChromeTest {
     @get:Rule val ui=createComposeRule()
+    @Test fun inlineExpressiveFailureKeepsDetailAndRetryInBothThemes() {
+        var dark by mutableStateOf(false)
+        var retries=0
+        val detail="The host did not complete the connection."
+        ui.setContent { RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
+            ConnectionNotice(ConnectionFeedback(ConnectionNoticeKind.FAILED,detail),{retries++})
+        }}
+        for(night in listOf(false,true)) {
+            ui.runOnIdle {dark=night}
+            ui.onNodeWithText("Connection failed").assertIsDisplayed()
+            ui.onNodeWithText(detail).assertIsDisplayed()
+            captureExpressiveScreen("inline-connection-error-$night")
+            ui.onNodeWithText("Retry").performClick()
+        }
+        ui.runOnIdle {assertEquals(2,retries)}
+    }
+
+    @Test fun expressiveFailureOffersHostManagementAndRetry() {
+        var retries=0
+        var hosts=0
+        val host=ServerProfile.create("Workstation","https://work.example","work")
+        ui.setContent { RexTheme(true,ThemeCatalog.defaults[0]) {
+            ConnectionNotice(ConnectionFeedback(ConnectionNoticeKind.FAILED,"Host not found"),
+                {retries++},host=host,onHosts={hosts++})
+        }}
+        ui.onNodeWithText("Workstation").assertIsDisplayed()
+        ui.onNodeWithText("Host not found").assertIsDisplayed()
+        ui.onNodeWithText(serverCheckAdvice("Host not found")).assertIsDisplayed()
+        ui.onNodeWithText("Retry").performClick()
+        ui.onNodeWithText("Remote hosts").performClick()
+        ui.runOnIdle {assertEquals(1,retries);assertEquals(1,hosts)}
+    }
+    @Test fun expressiveUndoCentersAndClearsTopActionsAtNarrowWidths() {
+        var width by mutableStateOf(220.dp)
+        var undo=0
+        ui.setContent { Box(Modifier.size(width,180.dp).testTag("Workspace")) {
+            ClosedTerminalNotice(false,remember {HazeState()},{undo++},{},
+                Modifier.align(Alignment.TopCenter).clearTopActions(width==220.dp,true).testTag("Undo pill"))
+            ExpressiveTopActions(width==220.dp,true,{},{},Modifier.align(Alignment.TopEnd))
+        }}
+        for(w in listOf(220.dp,360.dp)) {
+            ui.runOnIdle {width=w}
+            val area=ui.onNodeWithTag("Workspace").getUnclippedBoundsInRoot()
+            val pill=ui.onNodeWithTag("Undo pill").getUnclippedBoundsInRoot()
+            assertEquals((area.left+area.right).value/2,(pill.left+pill.right).value/2,.5f)
+            val menu=ui.onNodeWithContentDescription("Terminal menu").getUnclippedBoundsInRoot()
+            if(w==220.dp) assertTrue(pill.top>=menu.bottom) else assertEquals(area.top,pill.top)
+            ui.onNodeWithText("Undo").assertIsDisplayed().performClick()
+        }
+        ui.runOnIdle {assertEquals(2,undo)}
+    }
+
+    @Test fun expressiveStatusAndTransferPillsShareTheSingleLineHeight() {
+        val target = ImageTarget("fixture", "https://fixture", "s", "b", 1, 1, ProgramKind.CODEX, "Fixture")
+        ui.setContent {
+            Column {
+                ConnectionNotice(ConnectionFeedback(ConnectionNoticeKind.OFFLINE), {}, Modifier.testTag("status"))
+                ImageUploadOverlay(ImageUploadStatus(target, ImagePhase.SUCCESS), {}, {}, Modifier.testTag("upload"))
+                ClosedTerminalNotice(false, remember { HazeState() }, {}, {}, Modifier.testTag("undo"))
+            }
+        }
+        for (tag in listOf("status", "upload", "undo")) {
+            val pixels = ui.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.height
+            assertEquals(with(ui.density) { 40.dp.toPx() }, pixels, 1f)
+        }
+    }
+
+    @Test fun expressiveActionNoticesMatchAndWrapWhenThePaneNarrows() {
+        var width by mutableStateOf(360.dp)
+        var taken = false
+        ui.setContent {
+            Column(Modifier.size(width, 240.dp)) {
+                ClosedTerminalNotice(false, remember { HazeState() }, {}, {}, Modifier.testTag("undo"))
+                OtherOwnerNotice("pane", true, true, 120 to 40, { taken = true }, Modifier.testTag("take"))
+            }
+        }
+        ui.mainClock.advanceTimeBy(500)
+        fun height(tag: String) = ui.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.height
+        fun labelLayout(): TextLayoutResult {
+            val layouts = mutableListOf<TextLayoutResult>()
+            ui.onNodeWithText("Sized elsewhere 120×40").performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            return layouts.single()
+        }
+        assertEquals(height("undo"), height("take"), 1f)
+        assertEquals(1, labelLayout().lineCount)
+        ui.runOnIdle { width = 180.dp }
+        assertTrue(labelLayout().lineCount > 1)
+        assertFalse(labelLayout().hasVisualOverflow)
+        ui.onNodeWithText("Take over").performClick()
+        ui.runOnIdle { assertTrue(taken) }
+    }
+
     @Test fun closedTerminalNoticeKeepsCompactLabelsAndInlineUndo() {
         var undos = 0
         var dismisses = 0
@@ -71,7 +165,7 @@ class ConnectionChromeTest {
         ui.setContent {MaterialTheme {
             Column {
                 Box(Modifier.size(310.dp,56.dp).testTag("Header"))
-                Box(Modifier.size(310.dp,160.dp).underWorkspaceHeader {overlap}) {
+                Box(Modifier.size(310.dp,160.dp).offset(y=(-24).dp)) {
                     OtherOwnerNotice("b",true,true,67 to 25,{},
                         modifier=otherOwnerNoticePosition({overlap},cornerClearance.value).testTag("Takeover pill"))
                 }
@@ -88,6 +182,29 @@ class ConnectionChromeTest {
         assertEquals(pill.top+with(ui.density) {44.dp.toPx()},belowControls.top,1f)
         assertEquals(pill.right,belowControls.right,1f)
     }
+    private fun expressiveTakeover(dark: Boolean) {
+        val inset=with(ui.density) {32.dp.roundToPx()}
+        var takes=0
+        ui.setContent {
+            RexTheme(dark,ThemeCatalog.defaults[if(dark) 0 else 1]) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("Workspace")) {
+                    OtherOwnerNotice("a",true,true,80 to 24,{takes++},
+                        otherOwnerNoticePosition({inset},0.dp,start=true).testTag("Takeover"))
+                }
+            }
+        }
+        ui.mainClock.advanceTimeBy(500)
+        val workspace=ui.onNodeWithTag("Workspace").getUnclippedBoundsInRoot()
+        val notice=ui.onNodeWithTag("Takeover").getUnclippedBoundsInRoot()
+        assertTrue(notice.top-workspace.top in 37.dp..39.dp)
+        assertTrue(notice.left-workspace.left in 11.dp..13.dp)
+        captureExpressiveScreen("takeover-$dark")
+        ui.onNodeWithText("Take over").performClick()
+        ui.runOnIdle {assertEquals(1,takes)}
+    }
+    @Test fun lightExpressiveTakeoverClearsStatusBar()=expressiveTakeover(false)
+    @Test fun darkExpressiveTakeoverClearsStatusBar()=expressiveTakeover(true)
+
     @Test fun cancelledOwnershipNoticeDoesNotResurrectAfterItsDelay() {
         val other=mutableStateOf(true)
         ui.setContent {MaterialTheme {OtherOwnerNotice("b",other.value,true,67 to 25,{})}}
